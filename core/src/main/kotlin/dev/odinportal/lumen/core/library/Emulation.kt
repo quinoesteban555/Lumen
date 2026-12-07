@@ -25,6 +25,14 @@ sealed interface EmulatorLaunch {
         val categories: List<String> = emptyList(),
         val clearTask: Boolean = false,
     ) : EmulatorLaunch
+
+    /** An activity given the ROM's file path on storage in a string [extra] (ES-DE's `%ROM%`). */
+    data class FilePath(
+        override val packageName: String,
+        val activity: String,
+        val extra: String,
+        val clearTask: Boolean = false,
+    ) : EmulatorLaunch
 }
 
 /** A console the ROMs folder can hold: its ES-DE folder names, file types and the emulators that play it, best first. */
@@ -50,9 +58,35 @@ object Emulation {
     }
     private val DUCKSTATION = EmulatorLaunch.Saf("com.github.stenzek.duckstation", "com.github.stenzek.duckstation.EmulationActivity", Intent.ACTION_MAIN, "bootPath", clearTask = true)
     private val NETHERSX2 = EmulatorLaunch.Saf("xyz.aethersx2.android", "xyz.aethersx2.android.EmulationActivity", Intent.ACTION_MAIN, "bootPath", clearTask = true)
+    // ARMSX2 takes the disc image as the intent's data, as ES-DE launches it
+    private val ARMSX2 = EmulatorLaunch.Saf("com.armsx2", "com.armsx2.MainActivity")
     private val MELONDS = EmulatorLaunch.Saf("me.magnum.melonds", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melonds.LAUNCH_ROM", "uri")
+    // melonDS DualDS (a melonDS fork under its own package): melonDS's activity, with the action the fork declares
+    private val MELONDS_DUALDS = EmulatorLaunch.Saf("me.magnum.melondualds", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.LAUNCH_ROM", "uri")
     private val FLYCAST = EmulatorLaunch.Saf("com.flycast.emulator", "com.flycast.emulator.MainActivity")
     private val AZAHAR = EmulatorLaunch.Saf("org.azahar_emu.azahar", "org.citra.citra_emu.activities.EmulationActivity")
+    // XenDroid+ (the fork) first, as ES-DE lists it; both take the disc image as the intent's data
+    private val XENDROID = listOf("xendroid.compose.fork", "xendroid.compose").map { EmulatorLaunch.Saf(it, "xendroid.compose.EmulatorHostActivity") }
+    // Winlator Cmod and its builds: a .desktop shortcut Winlator made (it names the container) opens by its file path
+    private val WINLATOR = listOf("com.winlator.cmod", "com.winlator.vanilla", "com.ludashi.benchmark").map {
+        EmulatorLaunch.FilePath(it, "com.winlator.cmod.XServerDisplayActivity", "shortcut_path", clearTask = true)
+    }
+    // Eden and its builds take the game as the intent's data, with the action ES-DE uses; then Kenji-NX and Skyline. (Not
+    // the Eden builds ES-DE also lists under Genshin Impact's package name: that would make the real game an emulator.)
+    private val SWITCH = listOf(
+        "dev.eden.eden_emulator", "dev.legacy.eden_emulator", "dev.eden.eden_emulator.nightly", "dev.legacy.eden_emulator.nightly",
+    ).map { EmulatorLaunch.Saf(it, "org.yuzu.yuzu_emu.activities.EmulationActivity", "android.nfc.action.TECH_DISCOVERED") } + listOf(
+        EmulatorLaunch.Saf("org.kenjinx.android", "org.kenjinx.android.MainActivity", "org.kenjinx.android.LAUNCH_GAME", "bootPath"),
+        EmulatorLaunch.Saf("skyline.emu", "emu.skyline.EmulationActivity"),
+    )
+    private val CEMU = listOf("info.cemu.cemu", "info.cemu.Cemu").map { EmulatorLaunch.Saf(it, "$it.emulation.EmulationActivity") }
+    // aPS3e opens an ISO by its document; ARMSX3 and EmuCoreC by its path
+    private val PS3 = listOf("aenu.aps3e.premium", "aenu.aps3e").map {
+        EmulatorLaunch.Saf(it, "aenu.aps3e.EmulatorActivity", "aenu.intent.action.APS3E", "iso_uri")
+    } + listOf(
+        EmulatorLaunch.FilePath("com.armsx3", "com.armsx2.Main", "path"),
+        EmulatorLaunch.FilePath("com.sbro.emucorec", "com.sbro.emucorec.core.ps3.Emulator", "gamePath"),
+    )
 
     val systems: List<EmuSystem> = listOf(
         EmuSystem("nes", "NES", setOf("nes", "famicom"), setOf("nes", "fds", "unf", "unif"), retroArch("fceumm"), setOf("nes")),
@@ -61,12 +95,19 @@ object Emulation {
         EmuSystem("gb", "Game Boy", setOf("gb"), setOf("gb"), retroArch("gambatte"), setOf("gb")),
         EmuSystem("gbc", "Game Boy Color", setOf("gbc"), setOf("gbc"), retroArch("gambatte"), setOf("gbc")),
         EmuSystem("gba", "Game Boy Advance", setOf("gba"), setOf("gba"), retroArch("mgba"), setOf("gba")),
-        EmuSystem("nds", "Nintendo DS", setOf("nds"), setOf("nds"), listOf(MELONDS) + retroArch("melondsds"), setOf("nds")),
+        EmuSystem("nds", "Nintendo DS", setOf("nds"), setOf("nds"), listOf(MELONDS, MELONDS_DUALDS) + retroArch("melondsds"), setOf("nds")),
         EmuSystem("n3ds", "Nintendo 3DS", setOf("n3ds", "3ds"), setOf("3ds", "cci", "cxi", "3dsx", "app"), listOf(AZAHAR), setOf("3ds")),
         EmuSystem("gc", "GameCube", setOf("gc", "gamecube"), setOf("iso", "gcm", "gcz", "rvz", "ciso"), DOLPHIN, setOf("ngc")),
         EmuSystem("wii", "Wii", setOf("wii"), setOf("iso", "wbfs", "wad", "rvz"), DOLPHIN, setOf("wii")),
         EmuSystem("psx", "PlayStation", setOf("psx", "ps1", "playstation"), setOf("chd", "cue", "pbp", "m3u", "ccd", "iso", "img"), listOf(DUCKSTATION) + retroArch("swanstation"), setOf("ps")),
-        EmuSystem("ps2", "PlayStation 2", setOf("ps2"), setOf("chd", "iso", "cso", "gz"), listOf(NETHERSX2), setOf("ps2")),
+        EmuSystem("ps2", "PlayStation 2", setOf("ps2"), setOf("chd", "iso", "cso", "gz"), listOf(NETHERSX2, ARMSX2), setOf("ps2")),
+        // disc images only: an unpacked game's folder isn't one file to list
+        EmuSystem("ps3", "PlayStation 3", setOf("ps3"), setOf("iso"), PS3, setOf("ps3")),
+        // games and homebrew; a game's .nca pieces aren't games of their own
+        EmuSystem("switch", "Nintendo Switch", setOf("switch"), setOf("nsp", "xci", "nro"), SWITCH, setOf("switch")),
+        EmuSystem("wiiu", "Wii U", setOf("wiiu"), setOf("wua", "wud", "wux", "wuhb", "rpx"), CEMU, setOf("wiiu")),
+        // disc images only: an unpacked game's .xex files (one per mode or mod) would each show as a game
+        EmuSystem("xbox360", "Xbox 360", setOf("xbox360"), setOf("iso", "zar"), XENDROID, setOf("xbox360")),
         EmuSystem("psp", "PSP", setOf("psp"), setOf("iso", "cso", "pbp", "chd"), PPSSPP + retroArch("ppsspp"), setOf("psp")),
         EmuSystem("megadrive", "Mega Drive", setOf("megadrive", "genesis"), setOf("md", "gen", "smd", "bin"), retroArch("genesis_plus_gx"), setOf("genesis-slash-megadrive")),
         EmuSystem("mastersystem", "Master System", setOf("mastersystem", "sms"), setOf("sms"), retroArch("genesis_plus_gx"), setOf("sms")),
@@ -78,6 +119,7 @@ object Emulation {
         EmuSystem("arcade", "Arcade", setOf("arcade", "fbneo", "mame"), setOf("zip", "7z"), retroArch("fbneo"), setOf("arcade")),
         EmuSystem("ngp", "Neo Geo Pocket", setOf("ngp", "ngpc"), setOf("ngp", "ngc"), retroArch("mednafen_ngp"), setOf("neo-geo-pocket", "neo-geo-pocket-color")),
         EmuSystem("wonderswan", "WonderSwan", setOf("wonderswan", "wonderswancolor", "ws", "wsc"), setOf("ws", "wsc"), retroArch("mednafen_wswan"), setOf("wonderswan", "wonderswan-color")),
+        EmuSystem("windows", "Windows", setOf("windows"), setOf("desktop"), WINLATOR, setOf("win")),
     )
 
     private val byFolder: Map<String, EmuSystem> = systems.flatMap { s -> s.folders.map { it to s } }.toMap()
@@ -103,7 +145,10 @@ object Emulation {
     /** A ROM's name without its tags and type: `Nova the Squirrel (USA) [!].nes` is `Nova the Squirrel`. */
     fun titleOf(fileName: String): String {
         val base = fileName.substringBeforeLast('.')
-        val cleaned = base.replace(Regex("\\s*[\\[(][^\\])]*[\\])]"), "").replace('_', ' ').trim()
+        val cleaned = base.replace(Regex("\\s*[\\[(][^\\])]*[\\])]"), "").replace('_', ' ')
+            // a Switch title id outside brackets (`Cuphead__0100A5C00D162000`)
+            .replace(Regex("\\b01[0-9A-Fa-f]{14}\\b"), "")
+            .replace(Regex("\\s{2,}"), " ").trim()
         return cleaned.ifEmpty { base }
     }
 
@@ -138,9 +183,24 @@ object Emulation {
         packageName == "org.dolphinemu.dolphinemu" || packageName == "org.mm.jr" -> "Dolphin"
         packageName == "com.github.stenzek.duckstation" -> "DuckStation"
         packageName == "xyz.aethersx2.android" -> "NetherSX2"
+        packageName == "com.armsx2" -> "ARMSX2"
         packageName == "me.magnum.melonds" -> "melonDS"
+        packageName == "me.magnum.melondualds" -> "melonDS DualDS"
         packageName == "com.flycast.emulator" -> "Flycast"
         packageName == "org.azahar_emu.azahar" -> "Azahar"
+        packageName == "xendroid.compose.fork" -> "XenDroid+"
+        packageName == "xendroid.compose" -> "XenDroid"
+        packageName.contains("eden_emulator") && packageName.endsWith(".nightly") -> "Eden Nightly"
+        packageName.contains("eden_emulator") -> "Eden"
+        packageName == "org.kenjinx.android" -> "Kenji-NX"
+        packageName == "skyline.emu" -> "Skyline"
+        packageName.startsWith("info.cemu.") -> "Cemu"
+        packageName.startsWith("aenu.aps3e") -> "aPS3e"
+        packageName == "com.armsx3" -> "ARMSX3"
+        packageName == "com.sbro.emucorec" -> "EmuCoreC"
+        packageName == "com.winlator.cmod" -> "Winlator Cmod"
+        packageName == "com.winlator.vanilla" -> "Winlator"
+        packageName == "com.ludashi.benchmark" -> "Winlator Ludashi"
         else -> packageName
     }
 
@@ -185,6 +245,13 @@ object Emulation {
             }
             if (emulator.clearTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        is EmulatorLaunch.FilePath -> {
+            val path = requireNotNull(storagePath(documentId)) { "$title isn't on this device's storage, so ${emulatorName(emulator.packageName)} can't open it" }
+            Intent(Intent.ACTION_MAIN)
+                .setComponent(ComponentName(emulator.packageName, emulator.activity))
+                .putExtra(emulator.extra, path)
+                .apply { if (emulator.clearTask) addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP) }
         }
     }
 
@@ -237,11 +304,15 @@ class EmulationSource(
             file.name.endsWith(".m3u", ignoreCase = true) || Emulation.titleOf(file.name).lowercase() !in playlists
         }
         if (depth >= MAX_DEPTH) return kept
-        return kept + children.filter { it.isDirectory }.flatMap { collect(tree, it.id, system, depth + 1) }
+        return kept + children.filter { it.isDirectory && !isAddOnFolder(it.name) }.flatMap { collect(tree, it.id, system, depth + 1) }
     }
 
     companion object {
         private const val LABEL = "ROMs"
+        private val ADD_ON_FOLDERS = setOf("dlc", "update", "updates")
+
+        /** A folder of DLC or updates (`switch/DLC/`): its files add to games, they aren't games to list. */
+        fun isAddOnFolder(name: String): Boolean = name.lowercase() in ADD_ON_FOLDERS
 
         /** The library entry for one ROM: it plays in [Emulation.resolveEmulator]'s pick from [choices]. */
         fun entry(

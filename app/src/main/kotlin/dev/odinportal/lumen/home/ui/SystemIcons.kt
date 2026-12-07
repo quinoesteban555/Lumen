@@ -40,8 +40,12 @@ private val SYSTEM_BADGES = listOf(
     SystemBadge("n3ds", "3DS", "Nintendo 3DS", SystemShape.CLAMSHELL),
     SystemBadge("gc", "GC", "Nintendo GameCube", SystemShape.PAD_ROUND),
     SystemBadge("wii", "Wii", "Wii", SystemShape.REMOTE),
+    SystemBadge("wiiu", "Wii U", "Wii U", SystemShape.HANDHELD_WIDE),
+    SystemBadge("switch", "Switch", "Nintendo Switch", SystemShape.HANDHELD_WIDE),
     SystemBadge("psx", "PS1", "PlayStation", SystemShape.DISC),
     SystemBadge("ps2", "PS2", "PlayStation 2", SystemShape.DISC),
+    SystemBadge("ps3", "PS3", "PlayStation 3", SystemShape.DISC),
+    SystemBadge("xbox360", "360", "Xbox 360", SystemShape.PAD_ROUND),
     SystemBadge("psp", "PSP", "PlayStation Portable", SystemShape.HANDHELD_WIDE),
     SystemBadge("megadrive", "MD", "Mega Drive / Genesis", SystemShape.PAD_ROUND),
     SystemBadge("mastersystem", "SMS", "Master System", SystemShape.PAD),
@@ -54,6 +58,7 @@ private val SYSTEM_BADGES = listOf(
     SystemBadge("arcade", "Arcade", "Arcade", SystemShape.JOYSTICK),
     SystemBadge("ngp", "NGP", "Neo Geo Pocket", SystemShape.HANDHELD_WIDE),
     SystemBadge("wonderswan", "WS", "WonderSwan", SystemShape.HANDHELD_WIDE),
+    SystemBadge("windows", "PC", "Windows", SystemShape.PAD_ROUND),
 ).associateBy { it.id }
 
 /** The badge for a ROM's system id (`Emulation.EXTRA_SYSTEM`: "nes", "gbc", "psx"); null for one Lumen doesn't know. */

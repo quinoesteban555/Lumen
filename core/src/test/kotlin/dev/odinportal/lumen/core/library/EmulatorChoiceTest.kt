@@ -3,6 +3,7 @@ package dev.odinportal.lumen.core.library
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Which emulator a ROM plays in: its own choice, then its system's, then the first installed. */
@@ -72,6 +73,120 @@ class EmulatorChoiceTest {
         assertEquals(map, EmulatorChoices.decode(EmulatorChoices.encode(map)))
         assertEquals(emptyMap<String, String>(), EmulatorChoices.decode(setOf("broken", "=x", "y=")))
         assertEquals(emptyMap<String, String>(), EmulatorChoices.decode(null))
+    }
+
+    @Test
+    fun xbox360DiscImagesPlayInXenDroidPlusThenXenDroid() {
+        val x360 = Emulation.systemForFolder("xbox360")!!
+        assertEquals("xbox360", x360.id)
+        assertTrue(Emulation.isGameFile(x360, "Forza Horizon (USA) (En,Ja,Fr).iso"))
+        assertTrue(Emulation.isGameFile(x360, "Game.zar"))
+        // an unpacked game's executables aren't listed: SvR's default.xex, defaultSVR07.xex... would each be a "game"
+        assertFalse(Emulation.isGameFile(x360, "default.xex"))
+        assertFalse(Emulation.isGameFile(x360, "defaultSVR07.xex"))
+        assertEquals(setOf("xbox360"), Emulation.igdbPlatformsFor(GameSource.EMULATION.name, mapOf(Emulation.EXTRA_SYSTEM to "xbox360")))
+
+        val fork = "xendroid.compose.fork"
+        val plain = "xendroid.compose"
+        assertEquals(fork, Emulation.resolveEmulator(x360, installed(plain, fork))?.packageName)
+        assertEquals(plain, Emulation.resolveEmulator(x360, installed(plain))?.packageName)
+        // both are launched like ES-DE does: the disc image as the intent's data, on XenDroid's own activity name
+        x360.emulators.forEach {
+            it as EmulatorLaunch.Saf
+            assertEquals("xendroid.compose.EmulatorHostActivity", it.activity)
+            assertNull(it.extra)
+        }
+        assertEquals("XenDroid+", Emulation.emulatorName(fork))
+        assertEquals("XenDroid", Emulation.emulatorName(plain))
+    }
+
+    @Test
+    fun ps2PlaysInArmsx2WhenNetherSx2IsMissingAndDsInMelonDsDualDs() {
+        val ps2 = Emulation.system("ps2")!!
+        val nether = "xyz.aethersx2.android"
+        val armsx2 = "com.armsx2"
+        assertEquals(armsx2, Emulation.resolveEmulator(ps2, installed(armsx2))?.packageName)
+        // both installed: NetherSX2 stays the default, ARMSX2 is a choice (the PS2 row in Settings > Emulators)
+        assertEquals(nether, Emulation.resolveEmulator(ps2, installed(nether, armsx2))?.packageName)
+        assertEquals(armsx2, Emulation.resolveEmulator(ps2, installed(nether, armsx2), systemChoice = armsx2)?.packageName)
+        // ES-DE's launch: ARMSX2's MainActivity with the disc image as the intent's data
+        val armsx2Launch = ps2.emulators.single { it.packageName == armsx2 } as EmulatorLaunch.Saf
+        assertEquals("com.armsx2.MainActivity", armsx2Launch.activity)
+        assertNull(armsx2Launch.extra)
+        assertEquals("ARMSX2", Emulation.emulatorName(armsx2))
+
+        val nds = Emulation.system("nds")!!
+        val dualds = "me.magnum.melondualds"
+        assertEquals(dualds, Emulation.resolveEmulator(nds, installed(dualds))?.packageName)
+        val dualdsLaunch = nds.emulators.single { it.packageName == dualds } as EmulatorLaunch.Saf
+        assertEquals("me.magnum.melonds.ui.emulator.EmulatorActivity", dualdsLaunch.activity)
+        assertEquals("me.magnum.melondualds.LAUNCH_ROM", dualdsLaunch.action)
+        assertEquals("uri", dualdsLaunch.extra)
+        assertEquals("melonDS DualDS", Emulation.emulatorName(dualds))
+    }
+
+    @Test
+    fun switchWiiUAndPs3PlayInTheirEmulatorsAsEsDeLaunchesThem() {
+        val switch = Emulation.systemForFolder("switch")!!
+        assertTrue(Emulation.isGameFile(switch, "Cuphead__0100A5C00D162000(axekin.fr).nsp"))
+        assertTrue(Emulation.isGameFile(switch, "Super Smash Bros. Ultimate (World) (Rev 1).xci"))
+        assertFalse(Emulation.isGameFile(switch, "systeminfo.txt"))
+        assertEquals("Cuphead", Emulation.titleOf("Cuphead__0100A5C00D162000(axekin.fr).nsp"))
+        assertEquals("Batman Arkham Asylum", Emulation.titleOf("Batman Arkham Asylum [0100E870163CA000][USA][v0](axekin.fr).nsp"))
+        // DLC and updates sit beside the games but aren't games
+        assertTrue(EmulationSource.isAddOnFolder("DLC"))
+        assertTrue(EmulationSource.isAddOnFolder("updates"))
+        assertFalse(EmulationSource.isAddOnFolder("Zelda"))
+
+        val nightly = "dev.eden.eden_emulator.nightly"
+        assertEquals(nightly, Emulation.resolveEmulator(switch, installed(nightly))?.packageName)
+        assertEquals("dev.eden.eden_emulator", Emulation.resolveEmulator(switch, installed(nightly, "dev.eden.eden_emulator"))?.packageName)
+        val eden = switch.emulators.single { it.packageName == nightly } as EmulatorLaunch.Saf
+        assertEquals("org.yuzu.yuzu_emu.activities.EmulationActivity", eden.activity)
+        assertEquals("android.nfc.action.TECH_DISCOVERED", eden.action)
+        assertNull(eden.extra)
+        assertEquals("Eden Nightly", Emulation.emulatorName(nightly))
+        assertEquals("Eden", Emulation.emulatorName("dev.eden.eden_emulator"))
+        // an Eden build under Genshin Impact's package isn't listed: the real game would turn into an emulator
+        assertFalse("com.miHoYo.Yuanshen" in Emulation.emulatorPackages)
+
+        val wiiu = Emulation.systemForFolder("wiiu")!!
+        assertTrue(Emulation.isGameFile(wiiu, "Mario Kart 8.wua"))
+        val cemu = Emulation.resolveEmulator(wiiu, installed("info.cemu.cemu")) as EmulatorLaunch.Saf
+        assertEquals("info.cemu.cemu.emulation.EmulationActivity", cemu.activity)
+        assertNull(cemu.extra)
+        assertEquals("Cemu", Emulation.emulatorName("info.cemu.cemu"))
+
+        val ps3 = Emulation.systemForFolder("ps3")!!
+        assertTrue(Emulation.isGameFile(ps3, "Demon's Souls.iso"))
+        val aps3e = Emulation.resolveEmulator(ps3, installed("aenu.aps3e", "com.armsx3")) as EmulatorLaunch.Saf
+        assertEquals("aenu.intent.action.APS3E", aps3e.action)
+        assertEquals("iso_uri", aps3e.extra)
+        val armsx3 = Emulation.resolveEmulator(ps3, installed("aenu.aps3e", "com.armsx3"), systemChoice = "com.armsx3") as EmulatorLaunch.FilePath
+        assertEquals("path", armsx3.extra)
+        assertEquals("ARMSX3", Emulation.emulatorName("com.armsx3"))
+    }
+
+    @Test
+    fun windowsShortcutsPlayInWinlatorAndEachBuildIsAChoice() {
+        val windows = Emulation.systemForFolder("windows")!!
+        assertTrue(Emulation.isGameFile(windows, "MCC Launcher.desktop"))
+        assertFalse(Emulation.isGameFile(windows, "systeminfo.txt"))
+        assertEquals("MCC Launcher", Emulation.titleOf("MCC Launcher.desktop"))
+
+        val vanilla = "com.winlator.vanilla"
+        val ludashi = "com.ludashi.benchmark"
+        assertEquals(vanilla, Emulation.resolveEmulator(windows, installed(vanilla, ludashi))?.packageName)
+        assertEquals(ludashi, Emulation.resolveEmulator(windows, installed(vanilla, ludashi), gameChoice = ludashi)?.packageName)
+        windows.emulators.forEach {
+            it as EmulatorLaunch.FilePath
+            assertEquals("com.winlator.cmod.XServerDisplayActivity", it.activity)
+            assertEquals("shortcut_path", it.extra)
+        }
+        assertEquals("Winlator", Emulation.emulatorName(vanilla))
+        assertEquals("Winlator Ludashi", Emulation.emulatorName(ludashi))
+        // Winlator is an emulator, not an Android game
+        assertTrue(vanilla in Emulation.emulatorPackages)
     }
 
     @Test

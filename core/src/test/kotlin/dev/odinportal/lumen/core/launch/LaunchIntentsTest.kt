@@ -223,6 +223,32 @@ class LaunchIntentsTest {
         assertEquals("com.retroarch.aarch64", LaunchIntents.build(rom, app.packageManager).component?.packageName)
     }
 
+    /** A Windows shortcut opens in Winlator as ES-DE opens it: the .desktop file's path in `shortcut_path`, a fresh task. */
+    @Test
+    fun aWindowsShortcutOpensInWinlatorByItsFilePath() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply { packageName = "com.winlator.vanilla" })
+        val shortcut = game(
+            GameSource.EMULATION,
+            "com.winlator.vanilla",
+            extras = mapOf(
+                Emulation.EXTRA_SYSTEM to "windows",
+                Emulation.EXTRA_DOCUMENT_ID to "A60D-BCE9:ROMs/windows/MCC Launcher.desktop",
+                Emulation.EXTRA_DOCUMENT_URI to "content://com.android.externalstorage.documents/document/A60D-BCE9%3AROMs%2Fwindows%2FMCC%20Launcher.desktop",
+                Emulation.EXTRA_EMULATOR to "com.winlator.vanilla",
+            ),
+        )
+        val clear = Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+
+        val launch = LaunchIntents.build(shortcut, app.packageManager)
+
+        assertEquals(ComponentName("com.winlator.vanilla", "com.winlator.cmod.XServerDisplayActivity"), launch.component)
+        assertEquals("/storage/A60D-BCE9/ROMs/windows/MCC Launcher.desktop", launch.getStringExtra("shortcut_path"))
+        assertEquals(clear, launch.flags and clear)
+        assertEquals(null, launch.data)
+        assertEquals(0, LaunchIntents.resume(shortcut, app.packageManager).flags and clear)
+    }
+
     /** Nova the Squirrel opened RetroArch on a black screen; a ROM Lumen can't read now fails with a reason instead. */
     @Test
     fun aRomThatIsGoneOrUnreadableFailsWithAReasonAndStartsNothing() {
