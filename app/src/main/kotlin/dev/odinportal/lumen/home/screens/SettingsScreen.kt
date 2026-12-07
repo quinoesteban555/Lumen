@@ -128,8 +128,9 @@ object SettingsKeys {
 internal const val EMULATOR_AUTOMATIC = "Automatic"
 
 /**
- * Settings > Games > Emulators: a choice for each system with more than one emulator installed ([installed], packages
- * by system id, best first): Automatic, then each installed one. [select] gets the system and the package (null: Automatic).
+ * Settings > Games > Emulators: a row for each system with an emulator installed ([installed], packages by system id,
+ * best first), so every system shows what plays it (user, 2026-12-07): Automatic, naming the one it picks, then each
+ * installed one. [select] gets the system and the package (null: Automatic).
  */
 internal fun emulatorItems(
     installed: Map<String, List<String>>,
@@ -137,11 +138,12 @@ internal fun emulatorItems(
     select: (String, String?) -> Unit,
 ): List<SettingsItem.Choice> = Emulation.systems.mapNotNull { system ->
     val packages = installed[system.id].orEmpty()
-    if (packages.size < 2) return@mapNotNull null
+    if (packages.isEmpty()) return@mapNotNull null
+    val labels = packages.map { Emulation.emulatorLabel(it, packages) }
     SettingsItem.Choice(
         key = SettingsKeys.emulator(system.id),
         label = system.name,
-        options = listOf(EMULATOR_AUTOMATIC) + packages.map { Emulation.emulatorLabel(it, packages) },
+        options = listOf("$EMULATOR_AUTOMATIC (${labels.first()})") + labels,
         // a choice that's no longer installed shows (and plays) as Automatic
         selected = packages.indexOf(systemChoices[system.id]) + 1,
         onSelect = { i -> select(system.id, packages.getOrNull(i - 1)) },
