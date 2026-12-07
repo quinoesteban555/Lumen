@@ -149,7 +149,7 @@ class ArtBookModeTest {
     fun lumenSectionsMapToTheThemesNames() {
         // every console Lumen knows has the theme's panel and logo, but those the theme has none for: they show a game's
         // art and a wordmark (its "windows" panel stands for DroidDeck, not Winlator's shortcuts)
-        val noThemeArt = setOf("ps3", "wiiu", "xbox360", "windows")
+        val noThemeArt = setOf("ps3", "wiiu", "xbox360", "xbox", "windows")
         for (system in Emulation.systems) {
             val expected = system.id.takeIf { it !in noThemeArt }
             assertEquals("console ${system.id}", expected, ArtBookAssets.nameFor("system:${system.id}"))

@@ -91,13 +91,37 @@ class EmulatorChoiceTest {
         assertEquals(fork, Emulation.resolveEmulator(x360, installed(plain, fork))?.packageName)
         assertEquals(plain, Emulation.resolveEmulator(x360, installed(plain))?.packageName)
         // both are launched like ES-DE does: the disc image as the intent's data, on XenDroid's own activity name
-        x360.emulators.forEach {
+        x360.emulators.filter { it.packageName.startsWith("xendroid") }.forEach {
             it as EmulatorLaunch.Saf
             assertEquals("xendroid.compose.EmulatorHostActivity", it.activity)
             assertNull(it.extra)
         }
         assertEquals("XenDroid+", Emulation.emulatorName(fork))
         assertEquals("XenDroid", Emulation.emulatorName(plain))
+        // then aX360e (the document in game_uri) and Xenra, as ES-DE lists them
+        val ax360e = Emulation.resolveEmulator(x360, installed("aenu.ax360e")) as EmulatorLaunch.Saf
+        assertEquals("aenu.intent.action.AX360E", ax360e.action)
+        assertEquals("game_uri", ax360e.extra)
+        assertEquals("Xenra", Emulation.emulatorName(Emulation.resolveEmulator(x360, installed("Ali.Xanite"))!!.packageName))
+    }
+
+    @Test
+    fun originalXboxDiscsPlayInHakuXAndVita3kIsAnEmulatorNotAGame() {
+        val xbox = Emulation.systemForFolder("xbox")!!
+        assertTrue(Emulation.isGameFile(xbox, "Halo (USA).iso"))
+        assertTrue(Emulation.isGameFile(xbox, "Halo 2.xiso"))
+        val haku = Emulation.resolveEmulator(xbox, installed("com.rfandango.haku_x", "Ali.Xanite")) as EmulatorLaunch.Saf
+        assertEquals("com.rfandango.haku_x", haku.packageName)
+        assertEquals("com.rfandango.haku_x.LauncherActivity", haku.activity)
+        assertNull(haku.extra)
+        assertEquals("hakuX", Emulation.emulatorName(haku.packageName))
+        // a 360 disc stays a 360 game: the folders are apart
+        assertEquals("xbox360", Emulation.systemForFolder("xbox360")!!.id)
+
+        // Vita3K+ can't start a game from Lumen yet, but it's an emulator: kept out of the Android tab
+        assertTrue("org.vita3kplus.emulator" in Emulation.emulatorPackages)
+        assertTrue(Emulation.systems.none { s -> s.emulators.any { it.packageName == "org.vita3kplus.emulator" } })
+        assertEquals("Vita3K+", Emulation.emulatorName("org.vita3kplus.emulator"))
     }
 
     @Test

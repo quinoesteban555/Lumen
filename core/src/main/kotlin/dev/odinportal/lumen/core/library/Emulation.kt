@@ -82,6 +82,17 @@ object Emulation {
     private val AZAHAR = EmulatorLaunch.Saf("org.azahar_emu.azahar", "org.citra.citra_emu.activities.EmulationActivity")
     // XenDroid+ (the fork) first, as ES-DE lists it; both take the disc image as the intent's data
     private val XENDROID = listOf("xendroid.compose.fork", "xendroid.compose").map { EmulatorLaunch.Saf(it, "xendroid.compose.EmulatorHostActivity") }
+    // Xenra plays both Xboxes: the disc image as the intent's data, on its launcher
+    private val XENRA = listOf("Ali.Xanite.green", "Ali.Xanite").map { EmulatorLaunch.Saf(it, "Ali.Xanite.LauncherActivity") }
+    // aX360e takes the disc image's document in the extra game_uri, with its own action
+    private val AX360E = listOf("aenu.ax360e", "aenu.ax360e.free").map {
+        EmulatorLaunch.Saf(it, "aenu.ax360e.EmulatorActivity", "aenu.intent.action.AX360E", "game_uri")
+    }
+    // the original Xbox: hakuX and X1 BOX take the disc image as the intent's data, on their launchers
+    private val XBOX = listOf(
+        EmulatorLaunch.Saf("com.rfandango.haku_x", "com.rfandango.haku_x.LauncherActivity"),
+        EmulatorLaunch.Saf("com.izzy2lost.x1box", "com.izzy2lost.x1box.LauncherActivity"),
+    ) + XENRA
     // Winlator Cmod and its builds: a .desktop shortcut Winlator made (it names the container) opens by its file path
     private val WINLATOR = listOf("com.winlator.cmod", "com.winlator.vanilla", "com.ludashi.benchmark").map {
         EmulatorLaunch.Path(it, "com.winlator.cmod.XServerDisplayActivity", "shortcut_path", clearTask = true)
@@ -136,7 +147,8 @@ object Emulation {
         EmuSystem("ps3", "PlayStation 3", setOf("ps3"), setOf("iso"), PS3, setOf("ps3")),
         EmuSystem("wiiu", "Wii U", setOf("wiiu"), setOf("wua", "wud", "wux", "wuhb", "rpx"), CEMU, setOf("wiiu")),
         // disc images only: an unpacked game's .xex files (one per mode or mod) would each show as a game
-        EmuSystem("xbox360", "Xbox 360", setOf("xbox360"), setOf("iso", "zar"), XENDROID, setOf("xbox360")),
+        EmuSystem("xbox360", "Xbox 360", setOf("xbox360"), setOf("iso", "zar"), XENDROID + AX360E + XENRA, setOf("xbox360")),
+        EmuSystem("xbox", "Xbox", setOf("xbox"), setOf("iso", "xiso"), XBOX, setOf("xbox")),
         EmuSystem("psp", "PSP", setOf("psp"), setOf("iso", "cso", "pbp", "chd"), PPSSPP + retroArch("ppsspp"), setOf("psp")),
         EmuSystem("megadrive", "Mega Drive", setOf("megadrive", "genesis"), setOf("md", "gen", "smd", "bin"), retroArch("genesis_plus_gx"), setOf("genesis-slash-megadrive")),
         EmuSystem("mastersystem", "Master System", setOf("mastersystem", "sms"), setOf("sms"), retroArch("genesis_plus_gx"), setOf("sms")),
@@ -154,7 +166,14 @@ object Emulation {
     private val byFolder: Map<String, EmuSystem> = systems.flatMap { s -> s.folders.map { it to s } }.toMap()
 
     /** Emulator apps: games run in them, they aren't games themselves (kept out of the Android tab). */
-    val emulatorPackages: Set<String> = systems.flatMap { s -> s.emulators.map { it.packageName } }.toSet()
+    val emulatorPackages: Set<String> = systems.flatMap { s -> s.emulators.map { it.packageName } }.toSet() + PENDING_EMULATORS
+
+    /**
+     * Emulators Lumen can't start a game in yet, kept out of the Android tab all the same: Vita3K's builds and EmuCoreV
+     * (ES-DE boots an installed Vita game by the title id in a `.psvita` file, not by a ROM).
+     */
+    private val PENDING_EMULATORS: Set<String>
+        get() = setOf("org.vita3k.emulator", "org.vita3k.emulator.ikhoeyZX", "org.vita3kplus.emulator", "com.sbro.emucorev")
 
     fun system(id: String): EmuSystem? = systems.firstOrNull { it.id == id }
 
@@ -228,6 +247,13 @@ object Emulation {
         packageName == EDEN_DUO -> "Eden Duo"
         packageName == "xendroid.compose.fork" -> "XenDroid+"
         packageName == "xendroid.compose" -> "XenDroid"
+        packageName.startsWith("Ali.Xanite") -> "Xenra"
+        packageName.startsWith("aenu.ax360e") -> "aX360e"
+        packageName == "com.rfandango.haku_x" -> "hakuX"
+        packageName == "com.izzy2lost.x1box" -> "X1 BOX"
+        packageName == "org.vita3kplus.emulator" -> "Vita3K+"
+        packageName.startsWith("org.vita3k.emulator") -> "Vita3K"
+        packageName == "com.sbro.emucorev" -> "EmuCoreV"
         packageName.contains("eden_emulator") && packageName.endsWith(".nightly") -> "Eden Nightly"
         packageName.contains("eden_emulator") -> "Eden"
         packageName == "org.kenjinx.android" -> "Kenji-NX"
