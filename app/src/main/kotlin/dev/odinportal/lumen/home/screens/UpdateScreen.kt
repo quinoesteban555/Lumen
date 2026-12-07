@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,7 +41,7 @@ import dev.odinportal.lumen.home.ui.SeleneLoadingMark
 import dev.odinportal.lumen.home.update.plainNotes
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.launch
 
 private const val ASKING = 0
 private const val DOWNLOADING = 1
@@ -150,7 +149,7 @@ fun UpdateScreen(controller: ShellController, entry: BackStackEntry) {
             )
             Box(
                 Modifier.padding(top = (30f * k).su).fillMaxWidth().heightIn(max = (540f * k).su)
-                    .background(colors.glassAt(0.86f), RoundedCornerShape((18f * k).su))
+                    .background(colors.glassAt(0.86f), Lumen.shapes.dialog)
                     .padding(horizontal = (28f * k).su, vertical = (22f * k).su),
             ) {
                 Column(Modifier.verticalScroll(notesScroll)) {
@@ -165,9 +164,9 @@ fun UpdateScreen(controller: ShellController, entry: BackStackEntry) {
             LText(status, type.label.copy(fontSize = scale.sp(19f * k)), Modifier.padding(top = (26f * k).su), maxLines = 2, color = colors.ink75, textAlign = TextAlign.Center)
             Box(
                 Modifier.padding(top = (18f * k).su).width((620f * k).su).graphicsLayer { alpha = barAlpha }
-                    .background(colors.inkAt(0.15f), RoundedCornerShape((3f * k).su)),
+                    .background(colors.inkAt(0.15f), Lumen.shapes.chip),
             ) {
-                Box(Modifier.width((620f * k * fill).su).padding(vertical = (3f * k).su).background(colors.focus, RoundedCornerShape((3f * k).su)))
+                Box(Modifier.width((620f * k * fill).su).padding(vertical = (3f * k).su).background(colors.focus, Lumen.shapes.chip))
             }
         }
     }

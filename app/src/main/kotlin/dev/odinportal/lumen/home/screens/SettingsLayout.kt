@@ -5,20 +5,24 @@ import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.SettingsItem
 
 /**
- * Selene's settings groups (`SettingsScreen.Listed` and its icons): Search and Changed, then the groups that hold Lumen
- * settings.
+ * Settings' groups (after Selene's `SettingsScreen.Listed` and its icons): the groups that hold Lumen settings, Home
+ * first, then Recently Changed and Search.
  */
 enum class SettingsGroup(val label: String, val icon: LumenIcon) {
-    SEARCH("Search", LumenIcon.SEARCH),
-    CHANGED("Changed", LumenIcon.HISTORY),
-    START_UP("Start-up", LumenIcon.START_UP),
-    SPOTLIGHT("Spotlight", LumenIcon.HOME),
-    LIBRARY("Library", LumenIcon.COLLECTION),
+    // Home first, then what changes the look and the games, accounts, alerts and sound, then the system; Search and
+    // Recently Changed, which gather the rest, at the foot (user, 2026-12-07: "first one should be home")
+    START_UP("Home Screen", LumenIcon.HOME),
+    LOOK("Theme and Display", LumenIcon.THEME),
+    GAMES("Games and Emulators", LumenIcon.EMULATION),
+    STORE("Store", LumenIcon.STORE),
+    ACCOUNTS("Users and Accounts", LumenIcon.ACCOUNT),
     NOTIFICATIONS("Notifications", LumenIcon.NOTIFICATIONS),
-    SOUND("Sound & music", LumenIcon.SOUND),
-    LOOK("Look", LumenIcon.THEME),
-    GAMES("Games", LumenIcon.EMULATION),
-    ADVANCED("Advanced", LumenIcon.BUILD),
+    SOUND("Sound", LumenIcon.SOUND),
+    ACCESSIBILITY("Accessibility", LumenIcon.ACCESSIBILITY),
+    DOWNLOADS("Art and Downloads", LumenIcon.DOWNLOADING),
+    ADVANCED("System", LumenIcon.SETTINGS),
+    CHANGED("Recently Changed", LumenIcon.HISTORY),
+    SEARCH("Search", LumenIcon.SEARCH),
     ;
 
     /** A group of settings rows (not Search or Changed, which gather them). */
@@ -40,28 +44,50 @@ class SettingsSection(val title: String?, val keys: List<String>)
 
 /** Where every Lumen setting lives: its group, and the section within it. A row not listed here goes under Advanced > More. */
 val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
+    SettingsGroup.ACCESSIBILITY to listOf(
+        SettingsSection("Display", listOf("text_size", SettingsKeys.HIGH_CONTRAST, "reduced_motion")),
+        SettingsSection("Controller", listOf("swap_ab")),
+    ),
+    SettingsGroup.ACCOUNTS to listOf(
+        SettingsSection("Steam", listOf(SettingsKeys.STEAM_ACCOUNT, SettingsKeys.STEAM_WEB_API_KEY, SettingsKeys.STEAM_WEB_API_KEY_REMOVE, SettingsKeys.STEAM_AUTO_SYNC, SettingsKeys.STEAM_SIGN_OUT)),
+        SettingsSection("RetroAchievements", listOf(SettingsKeys.RA_ACCOUNT, SettingsKeys.RA_SIGN_OUT)),
+        SettingsSection("Profiles", listOf(SettingsKeys.PROFILES, SettingsKeys.PROFILE_EDIT, SettingsKeys.WHO_AT_START)),
+    ),
     SettingsGroup.START_UP to listOf(
         SettingsSection(
-            null,
-            listOf(
-                "use_as_home", "home_view", SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.WHO_AT_START,
-                SettingsKeys.START_UP_ANIMATION, SettingsKeys.START_UP_SOUND,
-            ),
+            "Home",
+            listOf("use_as_home", "home_view", SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.COLLECTION_ORDER),
         ),
-    ),
-    SettingsGroup.SPOTLIGHT to listOf(
+        SettingsSection("Start-up", listOf(SettingsKeys.START_UP_ANIMATION, SettingsKeys.START_UP_SOUND)),
+        // a section per layout (user, 2026-12-07)
         SettingsSection(
-            "Row",
+            "Spotlight",
             listOf(
-                "spotlight_order", SpotlightSettingsKeys.BACKGROUND_SHADE,
+                "spotlight_order", SpotlightSettingsKeys.BACKGROUND_SHADE, SpotlightSettingsKeys.ACHIEVEMENTS,
+                SpotlightSettingsKeys.STATS, SpotlightSettingsKeys.SCREENSHOTS, SpotlightSettingsKeys.TRAILER_DELAY,
                 SpotlightSettingsKeys.IDLE_SCREEN,
             ),
         ),
-        SettingsSection("Cards", SpotlightSettingsKeys.CARDS + SpotlightSettingsKeys.CARD_PICTURES),
-        SettingsSection("Trailers", listOf(SpotlightSettingsKeys.TRAILER_DELAY)),
+        SettingsSection("Spotlight cards", SpotlightSettingsKeys.CARDS + SpotlightSettingsKeys.CARD_PICTURES),
+        SettingsSection("Library", listOf(GridSettingsKeys.TILE_SIZE, GridSettingsKeys.NAMES, GridSettingsKeys.BACKGROUND, GridSettingsKeys.DIM)),
+        SettingsSection(
+            "Shelf",
+            listOf(LibrarySettingsKeys.LOGOS, LibrarySettingsKeys.STATS, LibrarySettingsKeys.GENRES, LibrarySettingsKeys.ACHIEVEMENTS, LibrarySettingsKeys.TRAILERS),
+        ),
+        SettingsSection(
+            "Art Book",
+            listOf(ArtBookSettingsKeys.PANEL_ART, ArtBookSettingsKeys.LOGOS, ArtBookSettingsKeys.SPEED, ArtBookSettingsKeys.SOURCES, ArtBookSettingsKeys.SYSTEMS),
+        ),
     ),
-    SettingsGroup.LIBRARY to listOf(
-        SettingsSection(null, listOf(SettingsKeys.COLLECTION_ORDER, LibrarySettingsKeys.TRAILERS, LibrarySettingsKeys.GENRES, LibrarySettingsKeys.ACHIEVEMENTS)),
+    SettingsGroup.GAMES to listOf(
+        SettingsSection("Game sources", listOf(SettingsKeys.GAME_SOURCES, SettingsKeys.IMPORT_ES_DE, SettingsKeys.HIDDEN_GAMES)),
+        // only systems with more than one emulator installed have a row
+        SettingsSection("Emulators", Emulation.systems.map { SettingsKeys.emulator(it.id) }),
+        SettingsSection("Collections", listOf(SettingsKeys.COLLECTIONS)),
+        SettingsSection("Launching", listOf("launch_cover")),
+    ),
+    SettingsGroup.STORE to listOf(
+        SettingsSection(null, listOf(SettingsKeys.STORE_START_TAB, "store_trailers", SettingsKeys.STORE_HIDE_OWNED, SettingsKeys.STORE_ART_BACKGROUND, "store_currency")),
     ),
     SettingsGroup.NOTIFICATIONS to listOf(
         SettingsSection(
@@ -75,43 +101,33 @@ val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
     SettingsGroup.SOUND to listOf(
         SettingsSection("Music", listOf("music_volume", SettingsKeys.BACKGROUND_MUSIC, "game_songs", "songs_without_trailers")),
         SettingsSection(
-            "Sounds",
+            "Sound effects",
             listOf(SettingsKeys.INTERFACE_SOUNDS, SettingsKeys.SOUND_VOLUME, SettingsKeys.TRAILER_SOUND),
         ),
     ),
     SettingsGroup.LOOK to listOf(
-        SettingsSection("Background", listOf("theme", "wallpapers_folder", "wallpapers_clear", "shuffle_wallpapers", "oled_black")),
-        SettingsSection("Display", listOf("ui_size", "text_size", SettingsKeys.HIGH_CONTRAST, "reduced_motion")),
+        SettingsSection("Theme and wallpaper", listOf("theme", "wallpaper_picture", "wallpapers_folder", "wallpapers_clear", "shuffle_wallpapers", "oled_black")),
+        SettingsSection("Display", listOf("ui_size", "refresh_rate", SettingsKeys.PARALLAX, SettingsKeys.PARALLAX_STRENGTH)),
         SettingsSection("Top bar", listOf(SettingsKeys.CLOCK_24_HOUR, "battery_percent")),
-        SettingsSection("Art", listOf(SettingsKeys.STEAMGRIDDB_KEY, SettingsKeys.STEAMGRIDDB_REMOVE, SettingsKeys.ART_SERVER)),
+        SettingsSection("Controls", listOf(SettingsKeys.HINTS_AUTO_HIDE)),
     ),
-    SettingsGroup.GAMES to listOf(
-        SettingsSection(
-            "Your library",
-            listOf(
-                SettingsKeys.STEAM_ACCOUNT, SettingsKeys.STEAM_WEB_API_KEY, SettingsKeys.STEAM_WEB_API_KEY_REMOVE,
-                SettingsKeys.STEAM_SIGN_OUT, SettingsKeys.RA_ACCOUNT, SettingsKeys.RA_SIGN_OUT,
-                SettingsKeys.GAME_SOURCES, SettingsKeys.HIDDEN_GAMES, SettingsKeys.IMPORT_ES_DE,
-            ),
-        ),
-        // only systems with more than one emulator installed have a row
-        SettingsSection("Emulators", Emulation.systems.map { SettingsKeys.emulator(it.id) }),
-        SettingsSection("Collections", listOf(SettingsKeys.COLLECTIONS)),
-        SettingsSection("Launching", listOf("launch_cover")),
-        SettingsSection("Store", listOf(SettingsKeys.STORE_START_TAB, "store_trailers", "store_currency")),
+    SettingsGroup.DOWNLOADS to listOf(
+        SettingsSection("Art", listOf(SettingsKeys.STEAMGRIDDB_KEY, SettingsKeys.STEAMGRIDDB_REMOVE, SettingsKeys.ART_SERVER)),
         SettingsSection(
             "Downloads",
             listOf(
-                DownloadSettingsKeys.MEDIA, DownloadSettingsKeys.GAME_ART, DownloadSettingsKeys.TRAILERS,
+                DownloadSettingsKeys.STATUS, DownloadSettingsKeys.MEDIA, DownloadSettingsKeys.PAUSE,
+                DownloadSettingsKeys.GAME_ART, DownloadSettingsKeys.TRAILERS, DownloadSettingsKeys.INSTALLED_ONLY,
                 DownloadSettingsKeys.TRAILER_CACHE, DownloadSettingsKeys.CLEAR,
             ),
         ),
     ),
     SettingsGroup.ADVANCED to listOf(
-        SettingsSection("Help", listOf(SettingsKeys.SYSTEM_STATUS, "setup_check", "usage_access", "check_updates", SettingsKeys.REPORT_PROBLEM, "about")),
-        SettingsSection("Performance", listOf("battery_saver", "refresh_rate")),
-        SettingsSection("Controls", listOf("swap_ab")),
-        SettingsSection("Backup", listOf("back_up", "restore")),
+        SettingsSection("System software", listOf("check_updates", "about")),
+        SettingsSection("Setup", listOf("setup_check", "usage_access", SettingsKeys.SYSTEM_STATUS)),
+        SettingsSection("Power saving", listOf("battery_saver")),
+        SettingsSection("Backup and restore", listOf("back_up", "restore")),
+        SettingsSection("Help", listOf(SettingsKeys.REPORT_PROBLEM)),
         SettingsSection("Reset", listOf(SettingsKeys.RESET)),
     ),
 )

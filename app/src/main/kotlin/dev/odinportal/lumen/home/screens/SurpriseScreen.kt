@@ -7,15 +7,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -155,7 +152,20 @@ fun SurpriseScreen(controller: ShellController, entry: BackStackEntry) {
         }
         true
     }
-    ScreenHints(controller, entry, HintSet(left = listOf(Hint(InputAction.BACK, "Back")), right = listOf(Hint(InputAction.ALT, "Spin again"))))
+    // Play and Show on Spotlight are in the button guide once it lands; Play also keeps its button (user, 2026-12-07)
+    val landedOn = pick?.takeIf { landed }
+    ScreenHints(
+        controller,
+        entry,
+        HintSet(
+            left = listOf(Hint(InputAction.BACK, "Back")),
+            right = listOfNotNull(
+                Hint(InputAction.ALT, "Spin again"),
+                landedOn?.let { Hint(InputAction.INFO, "Show on Spotlight") },
+                landedOn?.let { Hint(InputAction.CONFIRM, if (it.entry.installState == InstallState.NOT_INSTALLED) "Install" else "Play") },
+            ),
+        ),
+    )
 
     val colors = Lumen.colors
     val type = Lumen.typography
@@ -232,12 +242,14 @@ fun SurpriseScreen(controller: ShellController, entry: BackStackEntry) {
                             }
                             LText(parts.joinToString("  ·  "), type.label, Modifier.padding(top = 8.su), color = colors.ink70)
                         }
+                        // the Play button stays, without the A inside it; Show on Spotlight is X in the guide (user, 2026-12-07)
                         Rising(delayMillis = 180, fromSu = 10f, millis = 300) {
-                            Row(Modifier.padding(top = (26f * k).su), verticalAlignment = Alignment.CenterVertically) {
-                                SeleneActionPill(InputAction.CONFIRM, if (told.entry.installState == InstallState.NOT_INSTALLED) "Install" else "Play", main = true)
-                                Spacer(Modifier.width(10.su))
-                                SeleneActionPill(InputAction.INFO, "Show on Spotlight", main = false)
-                            }
+                            SeleneActionPill(
+                                InputAction.CONFIRM,
+                                if (told.entry.installState == InstallState.NOT_INSTALLED) "Install" else "Play",
+                                main = true,
+                                modifier = Modifier.padding(top = (26f * k).su),
+                            )
                         }
                     }
                 }
@@ -259,7 +271,7 @@ private fun SpinCover(game: GameView, rises: Boolean, k: Float) {
                 alpha = shown.value
                 translationY = scale.px(10f) * (1f - shown.value)
             }
-            .clip(RoundedCornerShape((17f * k).su)),
+            .clip(Lumen.shapes.tileClip),
         contentAlignment = Alignment.Center,
     ) {
         dev.odinportal.lumen.home.ui.ArtOrGeneratedCover(game, game.coverArt ?: game.tileArt, Modifier.fillMaxSize(), null, null)

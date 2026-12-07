@@ -290,8 +290,8 @@ class SystemKeyboardTest {
 
     private fun openSettingsSearch() {
         go(Destination.Settings)
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // Settings opens on Home Screen, under Search, Recently Changed, Accessibility and Users and Accounts
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_UP) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithText("Find a setting").assertExists()
     }

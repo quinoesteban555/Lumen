@@ -6,7 +6,9 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -242,25 +244,75 @@ class DialogDesignTest {
     }
 
     @Test
-    fun aNoticeHasNoAppLabelAndIsAsWideAsItsText() {
-        compose.runOnUiThread { controller.showNotice("Couldn't start BALL x PIT", "It closed as soon as it opened.") }
+    fun aNoticeHasNoAppLabel() {
+        compose.runOnUiThread { controller.showNotice("BALL x PIT", "Couldn't start") }
         compose.waitForIdle()
         compose.onNodeWithText("Lumen").assertDoesNotExist()
-        compose.onNodeWithText("Couldn't start BALL x PIT").assertExists()
-        val short = bounds(NOTICE_TAG).width
+        compose.onNodeWithText("Couldn't start").assertExists()
+    }
+
+    /** User, 2026-12-07 ("too much text", the PS5's): one line each; later as long as the PS5's bar, under half the screen. */
+    @Test
+    fun aNoticeIsCompactWithOneLineEach() {
         compose.runOnUiThread {
             controller.showNotice(
-                "Saved",
+                "A game with a long name",
                 "Your settings are saved and Lumen uses them from the next time it opens.",
                 NoticeKind.DONE,
             )
         }
         compose.waitForIdle()
-        val notice = bounds(NOTICE_TAG)
-        val body = layout(NOTICE_BODY_TAG)
-        assertTrue("a long line wraps to two, never more", body.lineCount in 1..2)
-        assertTrue("its width follows its text: $short then ${notice.width}", short < notice.width)
-        assertEquals("a short title stays on one line", 1, layout(NOTICE_TITLE_TAG).lineCount)
+        compose.onNodeWithText("Your settings are saved", substring = true).assertExists()
+        val long = bounds(NOTICE_TAG)
+        // user, 2026-12-07: never cut off with "…"; a long line wraps to a second one instead
+        assertTrue("the message wraps, at most two lines", layout(NOTICE_BODY_TAG).lineCount <= 2)
+        layout(NOTICE_BODY_TAG).let { assertTrue("the message is whole", !it.isLineEllipsized(it.lineCount - 1)) }
+        layout(NOTICE_TITLE_TAG).let { assertTrue("the title is whole", !it.isLineEllipsized(it.lineCount - 1)) }
+        val root = compose.onRoot().fetchSemanticsNode().size
+        assertTrue("narrow: ${long.width} of ${root.width}", long.width < root.width * 0.45f)
+    }
+
+    /** User, 2026-12-07: two notices overlapped. A second one waits; only one is ever drawn. */
+    @Test
+    fun twoNoticesNeverOverlap() {
+        compose.runOnUiThread {
+            controller.showNotice("Portal 2", "Updated", NoticeKind.DONE)
+            controller.showNotice("SteamGridDB", "Square art needs a key", NoticeKind.INFO)
+        }
+        compose.waitForIdle()
+        compose.onAllNodesWithTag(NOTICE_TAG).assertCountEquals(1)
+        compose.onNodeWithText("Portal 2").assertExists()
+        compose.onNodeWithText("SteamGridDB").assertDoesNotExist()
+        assertEquals(listOf("SteamGridDB"), controller.queuedNotices.map { it.title })
+    }
+
+    /** User, 2026-12-07 (PS5's): with a body, the title is a small dim line above it and the body is the message. */
+    @Test
+    fun aNoticeShowsItsTitleSmallAboveTheMessage() {
+        compose.runOnUiThread { controller.showNotice("Portal 2", "Updated", NoticeKind.DONE) }
+        compose.waitForIdle()
+        val title = bounds(NOTICE_TITLE_TAG)
+        val message = bounds(NOTICE_BODY_TAG)
+        assertTrue("the title sits above the message: $title, $message", title.bottom <= message.top + 1f)
+        assertTrue("the title is the smaller line", title.height < message.height)
+    }
+
+    @Test
+    fun aNoticeWithoutABodyShowsItsTitleAsTheMessage() {
+        compose.runOnUiThread { controller.showNotice("PIN set", "", NoticeKind.DONE) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(NOTICE_BODY_TAG).assertDoesNotExist()
+        assertEquals(1, layout(NOTICE_TITLE_TAG).lineCount)
+    }
+
+    /** User, 2026-12-07 (PS5's): a notice about a game shows the game's own picture in place of the kind's mark. */
+    @Test
+    fun aNoticeAboutAGameShowsItsPicture() {
+        val art = java.io.File.createTempFile("tile", ".png").apply { deleteOnExit() }.absolutePath
+        compose.runOnUiThread { controller.showNotice("Portal 2", "Updated", NoticeKind.DONE, art = art) }
+        compose.waitForIdle()
+        assertEquals(art, controller.notice?.art)
+        compose.onNodeWithTag(NOTICE_TITLE_TAG).assertExists()
     }
 
     /** QA 2026-12-05: a question's hints were drawn under its dim and looked greyed out; they come after it, on top. */
@@ -285,23 +337,22 @@ class DialogDesignTest {
     ).fetchSemanticsNodes().map { it.boundsInRoot }
 
     /**
-     * QA 2026-12-05: under the top bar a notice covered the row it was about, and bottom right above the hints it covered
-     * a list's toggle (the Kids' profile's games). It sits in the hint bar, between its left and right hints.
+     * User, 2026-12-06: a notice sits top right like the other cards. 2026-12-07 ("two notifications showing up"): one
+     * at a time; with the download card up, the notice takes its place and the card steps aside until it has gone.
      */
     @Test
-    fun aNoticeSitsInTheHintBarBetweenItsHintsClearOfTheDownloadCard() {
-        shell.mediaStorage.state.value = MediaDownloads(consent = MediaConsent.ALLOWED)
-        shell.metadata.ingest.value = IngestState.Running(done = 1, total = 4, currentTitle = "Game 1")
+    fun aNoticeSitsTopRightInTheDownloadCardsPlace() {
         compose.runOnUiThread { controller.showNotice("Couldn't load Steam art", "Steam didn't answer.") }
         compose.waitForIdle()
-        val card = bounds(DOWNLOAD_CARD_TAG)
-        val notice = bounds(NOTICE_TAG)
-        val hints = hintRects()
-        assertTrue("the hint bar shows", hints.isNotEmpty())
-        assertTrue("no overlap with the card: card $card, notice $notice", !notice.overlaps(card))
-        hints.forEach { assertTrue("clear of the hint $it: $notice", !notice.overlaps(it)) }
-        assertTrue("level with the hints: $notice, $hints", kotlin.math.abs(notice.center.y - hints.first().center.y) < 3f)
-        assertTrue("between the hints: $notice, $hints", hints.any { it.right <= notice.left } && hints.any { it.left >= notice.right })
+        val alone = bounds(NOTICE_TAG)
+        val root = compose.onRoot().fetchSemanticsNode().size
+        assertTrue("top half: $alone", alone.bottom < root.height / 2f)
+        assertTrue("right side: $alone", alone.right > root.width * 0.9f && alone.left > root.width / 2f)
+        shell.mediaStorage.state.value = MediaDownloads(consent = MediaConsent.ALLOWED)
+        shell.metadata.ingest.value = IngestState.Running(done = 1, total = 4, currentTitle = "Game 1")
+        compose.waitForIdle()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).assertDoesNotExist()
+        assertEquals("in the same place", alone.top, bounds(NOTICE_TAG).top, 0.5f)
     }
 
     private fun Rect.contains(other: Rect): Boolean =

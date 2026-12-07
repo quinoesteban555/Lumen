@@ -29,6 +29,12 @@ interface SessionDao {
     @Query("SELECT * FROM sessions WHERE endedAt IS NOT NULL ORDER BY startedAt")
     suspend fun closedSessions(): List<SessionEntity>
 
+    @Query("SELECT * FROM sessions ORDER BY startedAt")
+    suspend fun allSessions(): List<SessionEntity>
+
+    @Insert
+    suspend fun insertAll(sessions: List<SessionEntity>)
+
     @Query("SELECT * FROM play_stats WHERE gameId = :gameId")
     suspend fun playStats(gameId: String): PlayStats?
 }

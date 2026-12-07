@@ -30,11 +30,13 @@ class AndroidNativeSource(private val context: Context) : LibrarySource {
             PackageManager.ResolveInfoFlags.of(0),
         ).map { it.activityInfo.packageName }.toSet()
 
-        return launchers
+        val apps = launchers
             .filter { isGame(it.activityInfo.applicationInfo) }
             .filterNot { isExcluded(it.activityInfo.packageName, homeApps) }
             .distinctBy { it.activityInfo.packageName }
             .map { it.toDiscoveredGame(pm) }
+        // games that are another app's shortcut pinned to Lumen ([PinnedShortcuts]), kept by every scan
+        return apps + PinnedShortcuts.discover(context)
     }
 
     private fun isExcluded(packageName: String, homeApps: Set<String>): Boolean =
@@ -44,6 +46,15 @@ class AndroidNativeSource(private val context: Context) : LibrarySource {
             packageName in Integrations.NOT_GAMES ||
             packageName in Emulation.emulatorPackages ||
             Integrations.isProviderPackage(packageName)
+
+    /** [packageName] as a game whatever its category (the player adds it from Apps), or null when it has no launcher. */
+    fun entryFor(packageName: String): DiscoveredGame? {
+        val pm = context.packageManager
+        return pm.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(packageName),
+            PackageManager.ResolveInfoFlags.of(0),
+        ).firstOrNull()?.toDiscoveredGame(pm)
+    }
 
     private fun ResolveInfo.toDiscoveredGame(pm: PackageManager): DiscoveredGame {
         val activity = activityInfo

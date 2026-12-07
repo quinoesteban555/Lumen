@@ -8,7 +8,8 @@
 
 <p align="center">
   <b>A calm, console-style home launcher for Android devices</b>, made for the controller.<br>
-  <a href="https://github.com/mattxslv/Selene">Selene</a> on Android: your GameNative, DroidDeck, Moonlight, emulator and Android games in one library.
+  <a href="https://github.com/mattxslv/Selene">Selene</a> on Android: your GameNative, DroidDeck, Moonlight, emulator and Android games in one library,<br>
+  with four home layouts to choose from: Spotlight, Library, Shelf and Art Book.
 </p>
 
 <p align="center">
@@ -20,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/readme/intro.gif" alt="Lumen" width="100%">
+  <img src="docs/readme/layouts.gif" alt="Lumen's four home layouts: Spotlight, Library, Shelf and Art Book" width="100%">
 </p>
 
 ## Install
@@ -31,8 +32,15 @@
    access for play time, and the loading cover.
 3. To make it your home screen: Lumen's **Settings → Use Lumen as home**.
 
-Works on Android 13 or newer, best with a controller; built and tested on the AYN Odin 3. Nothing to root, unlock or
-flash. [Shizuku](https://shizuku.rikka.app) is optional.
+Works on Android 13 or newer, best with a controller; built and tested on the AYN Odin 3, and made to fit other
+handhelds too (Odin 2, Odin 2 Mini and Odin 2 Portal run Android 13, and the layout scales to smaller and larger
+screens). Nothing to root, unlock or flash. [Shizuku](https://shizuku.rikka.app) is optional.
+
+Where games come from: Android games and any app you add from Apps, GameNative, DroidDeck, PC streaming through
+Moonlight or Artemis (Sunshine, Apollo, Vibepollo, with Playnite and folder games added for you), a ROMs folder for
+emulators (RetroArch, Dolphin, DuckStation, NetherSX2, PPSSPP, melonDS, Azahar, Flycast, Eden, and Switch ports in
+Peanuts Native or Banana Native), a RomM server, and any app's home screen shortcuts. Group them your way with
+platforms of your own (Game options → Platform).
 
 Back to the stock launcher: Android **Settings → Apps → Default apps → Home app**. If Lumen stops several times in a
 row, a recovery screen opens instead. No account, no telemetry: [PRIVACY.md](PRIVACY.md) lists what goes online.
@@ -45,7 +53,7 @@ row, a recovery screen opens instead. No account, no telemetry: [PRIVACY.md](PRI
     <td width="50%"><img src="docs/readme/trailer.gif" alt="Trailers"><p align="center"><sub><b>Trailers</b> Rest on a game and its trailer plays</sub></p></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/readme/collection.gif" alt="Collection"><p align="center"><sub><b>Collection</b> The whole library, filtered with L2 / R2</sub></p></td>
+    <td width="50%"><img src="docs/readme/collection.gif" alt="Shelf"><p align="center"><sub><b>Shelf</b> The whole library on one row, filtered with L2 / R2</sub></p></td>
     <td width="50%"><img src="docs/readme/sources.gif" alt="Sources"><p align="center"><sub><b>Sources</b> L1 / R1: Android, GameNative, DroidDeck, Moonlight, emulators</sub></p></td>
   </tr>
   <tr>
@@ -60,20 +68,31 @@ row, a recovery screen opens instead. No account, no telemetry: [PRIVACY.md](PRI
 
 ## Screens
 
-![Collection](docs/screenshots/library.png)
+Four home layouts, picked in Settings → Home Screen → Layout (with a full-screen preview of each):
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/spotlight.png" alt="Spotlight"><p align="center"><sub><b>Spotlight</b></sub></p></td>
+    <td width="50%"><img src="docs/screenshots/spotlight.png" alt="Spotlight"><p align="center"><sub><b>Spotlight</b> Your cards and games on one row, the trailer beside the focused game</sub></p></td>
+    <td width="50%"><img src="docs/screenshots/library.png" alt="Library"><p align="center"><sub><b>Library</b> A PS5-style grid with the focused game's logo, figures and achievements</sub></p></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/shelf.png" alt="Shelf"><p align="center"><sub><b>Shelf</b> Selene's Collection: the game's art, logo and figures over a row of covers</sub></p></td>
+    <td width="50%"><img src="docs/screenshots/artbook.png" alt="Art Book"><p align="center"><sub><b>Art Book</b> Slanted pixel-art panels for every source, console and collection</sub></p></td>
+  </tr>
+</table>
+
+<table>
+  <tr>
     <td width="50%"><img src="docs/screenshots/details.png" alt="Game details"><p align="center"><sub><b>Details</b></sub></p></td>
-  </tr>
-  <tr>
     <td width="50%"><img src="docs/screenshots/store.png" alt="Store"><p align="center"><sub><b>Store</b></sub></p></td>
-    <td width="50%"><img src="docs/screenshots/profile-menu.png" alt="Profile menu"><p align="center"><sub><b>Profile menu</b></sub></p></td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/profile-menu.png" alt="Profile menu"><p align="center"><sub><b>Profile menu</b></sub></p></td>
     <td width="50%"><img src="docs/screenshots/achievements.png" alt="Achievements"><p align="center"><sub><b>Achievements</b></sub></p></td>
+  </tr>
+  <tr>
     <td width="50%"><img src="docs/screenshots/trophies.png" alt="A game's achievements"><p align="center"><sub><b>A game's achievements</b></sub></p></td>
+    <td width="50%"><img src="docs/readme/intro.gif" alt="Lumen starting up"><p align="center"><sub><b>Start-up</b></sub></p></td>
   </tr>
   <tr>
     <td width="50%"><img src="docs/screenshots/activity.png" alt="Activity"><p align="center"><sub><b>Activity</b></sub></p></td>
@@ -123,6 +142,12 @@ PServer connection is adapted from [ClusterTune](https://github.com/AurelioB/Clu
 (Apache-2.0) and the Shizuku API. Lumen is not affiliated with or endorsed by AYN, Valve/Steam, Sony, SQUARE ENIX,
 Microsoft, Epic Games or GOG. All trademarks and game art belong to their owners.
 
+The Art Book layout recreates [Art Book Next](https://github.com/anthonycaccese/art-book-next-es-de) by Anthony
+Caccese and ships its system artwork and logos (most logos modified from Dan Patrick's redrawn console logos; some
+artwork by theUnBurn) under [CC BY-NC-SA 2.0](https://creativecommons.org/licenses/by-nc-sa/2.0/), not MIT: see
+[app/src/main/assets/artbook/LICENSE.txt](app/src/main/assets/artbook/LICENSE.txt).
+
 ## License
 
-The code is [MIT](LICENSE). Copyright (c) 2026 Matthew Silva.
+The code is [MIT](LICENSE). Copyright (c) 2026 Matthew Silva. The Art Book artwork and logos in
+`app/src/main/assets/artbook/` are CC BY-NC-SA 2.0 (see Credits).

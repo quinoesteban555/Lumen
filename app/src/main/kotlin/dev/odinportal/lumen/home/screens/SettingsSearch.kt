@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -31,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.LumenSpacing
 import dev.odinportal.lumen.home.theme.su
@@ -42,6 +42,7 @@ import dev.odinportal.lumen.home.ui.TextEntryField
 import dev.odinportal.lumen.home.ui.isFocusable
 import dev.odinportal.lumen.home.ui.rowAbout
 import dev.odinportal.lumen.home.ui.rowLabel
+
 
 /** A setting found by name: its row's key, its name, and where it lives ("Group · Section"). */
 @Immutable
@@ -163,7 +164,7 @@ private fun HitRow(hits: List<SettingHit>, focused: Int, k: Float, onTap: (Int) 
         itemsIndexed(hits, key = { _, hit -> hit.key }) { index, hit ->
             val on = index == focused
             val grow by animateFloatAsState(if (on) 1.06f else 1f, motion.tween(180), label = "settingTile")
-            val shape = RoundedCornerShape(16.su)
+            val shape = Lumen.shapes.tileClip
             Column(
                 Modifier
                     .testTag(SettingsSearchKeys.hit(hit.key))
@@ -174,7 +175,7 @@ private fun HitRow(hits: List<SettingHit>, focused: Int, k: Float, onTap: (Int) 
                     }
                     .size((276f * k).su, (132f * k).su)
                     .background(colors.glassAt(0.85f), shape)
-                    .border(scale.strokeDp(if (on) 3f else 0f), if (on) colors.focus else Color.Transparent, shape)
+                    .focusGlow(on, fill = false)
                     .padding(horizontal = 20.su),
                 verticalArrangement = Arrangement.Center,
             ) {

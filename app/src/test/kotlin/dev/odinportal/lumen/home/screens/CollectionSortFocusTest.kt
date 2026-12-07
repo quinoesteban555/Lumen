@@ -61,7 +61,7 @@ class CollectionSortFocusTest(private val motion: Boolean) {
     fun setUp() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         shell = FakeShell(games = games, scope = scope)
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         shell.settings.state.value = shell.settings.state.value.copy(reducedMotion = !motion)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { false })
@@ -99,13 +99,13 @@ class CollectionSortFocusTest(private val motion: Boolean) {
         assertTrue("$key is on screen: $left..$right in 0..${root.width}", left >= -1f && right <= root.width + 1f && node.size.width > 0)
     }
 
+    /** The order [steps] along (the Library's sort menu sets it; the quick menu has no Sort any more). */
     private fun sortBy(steps: Int) {
-        press(KeyEvent.KEYCODE_BUTTON_START)
-        val menu = ControlCenter(controller)
-        val items = menu.items().map { it.key }
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, items.indexOf(SORT_ITEM) - menu.openIndex(menu.items()))
-        press(KeyEvent.KEYCODE_BUTTON_A, steps)
-        press(KeyEvent.KEYCODE_BUTTON_B)
+        compose.runOnUiThread {
+            val now = shell.preferences.collectionOrder.value
+            shell.preferences.setCollectionOrder(CollectionOrder.entries[(now.ordinal + steps) % CollectionOrder.entries.size])
+        }
+        compose.waitForIdle()
     }
 
     @Test

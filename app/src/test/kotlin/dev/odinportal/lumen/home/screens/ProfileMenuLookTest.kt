@@ -71,7 +71,9 @@ class ProfileMenuLookTest {
         router.sink = controller
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
         compose.waitForIdle()
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // the menu's profile item opens it (no avatar in the top bar): Start, Left from Achievements to it, A
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.mainClock.advanceTimeBy(1_000)
         compose.waitForIdle()

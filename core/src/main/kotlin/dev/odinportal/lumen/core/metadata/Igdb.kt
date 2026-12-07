@@ -20,6 +20,8 @@ data class IgdbGame(
     val genres: List<String>,
     val coverUrl: String?,
     val heroUrls: List<String>,
+    /** The part of [heroUrls] that is the game's own key art (IGDB artworks), before its screenshots. */
+    val keyArtUrls: List<String> = heroUrls,
     /**
      * Logo artworks, the ones IGDB flags see-through first. The flag is often missing on real transparent PNGs (Honkai:
      * Star Rail's), so the ingest's pixel check decides, not the flag.
@@ -206,6 +208,10 @@ object Igdb {
     private const val ANDROID_PLATFORM = "android"
     const val MIN_HERO_WIDTH = 1280
     const val MIN_HERO_ASPECT = 1.6
+
+    /** Key art fills the background cropped, so it may be narrower and squarer than a screenshot must be. */
+    const val MIN_ART_WIDTH = 1000.0
+    const val MIN_ART_ASPECT = 1.3
     private const val MAX_HEROES_PER_FIELD = 4
     private const val SCREENSHOT_RANK = 10
 
@@ -257,6 +263,7 @@ object Igdb {
             genres = data.optJSONArray("genres_expanded")?.objects()?.mapNotNull { it.optStringOrNull("name") }.orEmpty(),
             coverUrl = data.optJSONObject("cover_expanded")?.let { picture(it, "t_cover_big_2x", "jpg") },
             heroUrls = heroes(artworks, isArtwork = true) + heroes(screenshots, isArtwork = false),
+            keyArtUrls = heroes(artworks, isArtwork = true),
             logoUrls = logos(artworks),
             screenshotUrls = screenshots.mapNotNull { picture(it, "t_1080p", "jpg") },
             criticScore = score(data, "aggregated_rating"),
@@ -290,21 +297,27 @@ object Igdb {
      * see-through (logos, cut-out characters), narrower than 1280 px or squarer than 1.6:1 is never a background. A
      * `url` picture with no size given (RAWG's backgrounds, which are wide by design) is taken as it is.
      */
-    fun heroes(items: List<JSONObject>, isArtwork: Boolean): List<String> = items
-        .asSequence()
-        .filter { hasPicture(it) && !it.optBoolean("alpha_channel", false) }
-        .filter { item ->
-            if (fullUrl(item) != null && !item.has("width") && !item.has("height")) return@filter true
+    fun heroes(items: List<JSONObject>, isArtwork: Boolean): List<String> {
+        val usable = items.filter { hasPicture(it) && !it.optBoolean("alpha_channel", false) }
+        fun fits(item: JSONObject, minWidth: Double, minAspect: Double): Boolean {
+            if (fullUrl(item) != null && !item.has("width") && !item.has("height")) return true
             val width = item.optDouble("width", 0.0)
             val height = item.optDouble("height", 0.0)
-            width >= MIN_HERO_WIDTH && height > 0 && width / height >= MIN_HERO_ASPECT
+            return width >= minWidth && height > 0 && width / height >= minAspect
         }
-        .map { it to if (isArtwork) HERO_TYPES.indexOf(it.optInt("artwork_type", 1)) else SCREENSHOT_RANK }
-        .filter { it.second >= 0 }
-        .sortedWith(compareBy<Pair<JSONObject, Int>> { it.second }.thenByDescending { it.first.optDouble("width", 0.0) })
-        .take(MAX_HEROES_PER_FIELD)
-        .mapNotNull { picture(it.first, "t_1080p", "jpg") }
-        .toList()
+        fun ranked(list: List<JSONObject>) = list
+            .map { it to if (isArtwork) HERO_TYPES.indexOf(it.optInt("artwork_type", 1)) else SCREENSHOT_RANK }
+            .filter { it.second >= 0 }
+            .sortedWith(compareBy<Pair<JSONObject, Int>> { it.second }.thenByDescending { it.first.optDouble("width", 0.0) })
+            .map { it.first }
+        val full = usable.filter { fits(it, MIN_HERO_WIDTH.toDouble(), MIN_HERO_ASPECT) }
+        // a game's own key art is often less wide than a screen (BotW's, without its logo, is 1260 x 900, user
+        // 2026-12-07): it fills the background cropped, after any full-size one; a screenshot that narrow would be cut too much
+        val narrower = if (isArtwork) usable.filter { it !in full && fits(it, MIN_ART_WIDTH, MIN_ART_ASPECT) } else emptyList()
+        return (ranked(full) + ranked(narrower))
+            .take(MAX_HEROES_PER_FIELD)
+            .mapNotNull { picture(it, "t_1080p", "jpg") }
+    }
 
     private fun image(imageId: String, size: String, extension: String) = "$IMAGES$size/$imageId.$extension"
 

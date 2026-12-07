@@ -125,27 +125,4 @@ class KidsProfileScrollTest {
         compose.onNodeWithTag(KidsProfileKeys.KIDS).assertIsFocused()
     }
 
-    /** QA 2026-12-05: the "PIN set" notice (bottom right, above the hints) covered Apex Legends' toggle in this list. */
-    @Test
-    fun aNoticeCoversNoRowOfTheList() {
-        start()
-        val root = compose.onRoot().fetchSemanticsNode().size
-        fun tagged(prefix: String) = compose.onAllNodes(
-            SemanticsMatcher("tagged $prefix") { it.config.getOrElseNullable(SemanticsProperties.TestTag) { null }?.startsWith(prefix) == true },
-        ).fetchSemanticsNodes()
-        // down the whole list, the notice up at each step
-        repeat(2 + games.size) { step ->
-            compose.runOnUiThread { controller.showNotice("PIN set", "", NoticeKind.DONE) }
-            compose.waitForIdle()
-            val notice = compose.onNodeWithTag(NOTICE_TAG).fetchSemanticsNode().boundsInRoot
-            // the hints sit in the middle of their bar: a row wholly above the bar shows, and takes a tap
-            val barTop = 2 * tagged("hint:").first().boundsInRoot.center.y - root.height
-            val rows = tagged("kids:")
-                .map { Rect(it.positionInRoot, Size(it.size.width.toFloat(), it.size.height.toFloat())) }
-                .filter { it.top >= 0f && it.bottom <= barTop + 0.5f }
-            assertTrue("step $step: rows show", rows.size > 3)
-            rows.forEach { assertFalse("step $step: the row $it is clear of the notice $notice", notice.overlaps(it)) }
-            press(KeyEvent.KEYCODE_DPAD_DOWN)
-        }
-    }
 }

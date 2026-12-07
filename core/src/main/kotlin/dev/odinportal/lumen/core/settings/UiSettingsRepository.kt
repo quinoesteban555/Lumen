@@ -15,8 +15,14 @@ data class UiSettings(
     val highContrast: Boolean = false,
     /** The battery's percentage inside its icon in the top bar (user, 2026-12-05). */
     val batteryPercent: Boolean = true,
+    /** A little parallax: the focused tile's art shifts inside its frame, Art Book's art drifts (user, 2026-12-07). */
+    val parallax: Boolean = true,
+    /** How far the art moves as the Odin tilts (user, 2026-12-07: "a setting on how much intensity"). */
+    val parallaxStrength: ParallaxStrength = ParallaxStrength.MEDIUM,
     /** The top bar's clock: 24-hour (true), 12-hour (false), or as Android's own setting has it (null) (user, 2026-12-05). */
     val clock24Hour: Boolean? = null,
+    /** The bottom button guide: always shown, gone a moment after the last input, or never shown (user, 2026-12-07). */
+    val buttonGuide: ButtonGuide = ButtonGuide.AUTO_HIDE,
     /** One of Selene's palettes by id (`theme/Palettes`); unknown ids fall back to Selene's own. */
     val themeId: String = "selene",
     /**
@@ -32,13 +38,24 @@ data class UiSettings(
     val startUpSound: Boolean = true,
     val spotlight: SpotlightSettings = SpotlightSettings(),
     val library: LibrarySettings = LibrarySettings(),
+    val gameLibrary: GameLibrarySettings = GameLibrarySettings(),
+    val artBook: ArtBookSettings = ArtBookSettings(),
     val notifications: NotificationSettings = NotificationSettings(),
+    /** A signed-in Steam account's owned games are fetched again by themselves when the list is old. */
+    val steamAutoSync: Boolean = true,
+    /** The Store leaves out games already in the library. */
+    val storeHideOwned: Boolean = false,
+    /** The Store shows the focused game's art behind it. */
+    val storeArtBackground: Boolean = false,
 )
 
 /** Selene's Trailer delay (`trailerdelay`): how long a game stays selected before its trailer plays; [NEVER]: only when opened. */
 enum class TrailerDelay(val millis: Long?) { S1(1_000L), S2_5(2_500L), S5(5_000L), NEVER(null) }
 
 /** Selene's Idle screen (`idle`): game art after this long without input, or never. */
+/** When the bottom button guide shows. */
+enum class ButtonGuide { ALWAYS, AUTO_HIDE, OFF }
+
 enum class IdleScreenAfter(val millis: Long?) { NEVER(null), MIN_5(5 * 60_000L), MIN_10(10 * 60_000L), MIN_20(20 * 60_000L) }
 
 /** Selene's Spotlight group (`Features`, Group "Spotlight"): which cards lead the row, its shade and timers. */
@@ -54,9 +71,15 @@ data class SpotlightSettings(
     val idleScreen: IdleScreenAfter = IdleScreenAfter.NEVER,
     /** Selene's "Background shade" (`shade`): how much of the art's shade behind the text is drawn, 0 to 100 %. */
     val backgroundShade: Int = 100,
+    /** The focused game's achievements block beside its buttons. */
+    val achievements: Boolean = true,
+    /** Playtime, last played and platform under the buttons. */
+    val stats: Boolean = true,
+    /** The focused game's screenshots under the row. */
+    val screenshots: Boolean = true,
 )
 
-/** Settings > Library: what the Collection view shows around its row of covers. */
+/** Settings > Home Screen > Shelf: what the Shelf layout (Selene's Collection view) shows around its row of covers. */
 data class LibrarySettings(
     /** The focused cover's trailer in the box at the top right. */
     val trailers: Boolean = true,
@@ -64,6 +87,49 @@ data class LibrarySettings(
     val genres: Boolean = true,
     /** The game's RetroAchievements progress at the right. */
     val achievements: Boolean = true,
+    /** Playtime, last played, platform and release year above the covers. */
+    val stats: Boolean = true,
+    /** The game's logo above the covers; off, its name. */
+    val logos: Boolean = true,
+)
+
+/** How big the Library layout's tiles are: [columns] more (or fewer) tiles a row than the screen's usual. */
+enum class LibraryTileSize(val columns: Int) { SMALL(1), MEDIUM(0), LARGE(-1) }
+
+/** When the Library layout's tiles show the game's name and status. */
+enum class LibraryTileNames { FOCUSED, ALWAYS, OFF }
+
+/** What the Library layout shows behind its grid. */
+enum class LibraryBackground { WALLPAPER, GAME_ART }
+
+/** Settings > Theme and Display > Parallax strength: [scale] times the medium movement. */
+enum class ParallaxStrength(val scale: Float) { LOW(0.5f), MEDIUM(1f), HIGH(2f) }
+
+/** Settings > Home Screen > Library: the PS5-style grid. */
+data class GameLibrarySettings(
+    val tileSize: LibraryTileSize = LibraryTileSize.MEDIUM,
+    val names: LibraryTileNames = LibraryTileNames.FOCUSED,
+    val background: LibraryBackground = LibraryBackground.GAME_ART,
+    /** Games that aren't installed are drawn faded. */
+    val dimNotInstalled: Boolean = true,
+)
+
+/** What Art Book's panels show: the theme's own art where it has some, or always a game's. */
+enum class ArtBookPanelArt { THEME, GAMES }
+
+/** How fast Art Book's carousel slides from panel to panel. */
+enum class ArtBookSpeed(val slideMillis: Int) { SLOW(750), NORMAL(500), FAST(300) }
+
+/** Settings > Home Screen > Art Book. */
+data class ArtBookSettings(
+    val panelArt: ArtBookPanelArt = ArtBookPanelArt.THEME,
+    /** The theme's logos; off, every panel shows its name. */
+    val logos: Boolean = true,
+    val speed: ArtBookSpeed = ArtBookSpeed.NORMAL,
+    /** A panel per game source (Steam, GameNative...). */
+    val sources: Boolean = true,
+    /** A panel per console the ROMs are for. */
+    val systems: Boolean = true,
 )
 
 /** How long notices and the session card stay: a share of their usual time. */
@@ -105,13 +171,16 @@ enum class TrailerCacheSize(val bytes: Long) {
  * What Lumen may download for the library. Downloads run while [consent] is [MediaConsent.ALLOWED], which a fresh
  * install starts with (no stored choice); a stored choice (Not now, Stop downloads, or an older install's unanswered
  * question) is kept. [gameArt] covers covers, backgrounds, logos and screenshots, and [trailers] covers trailer lookups
- * and playback.
+ * and playback. [installedOnly] keeps art and trailers to installed games (the rest show their source's own art). [paused] holds the background download queue (consent and the switches stay as they are); trailers
+ * and art a screen asks for while browsing still play.
  */
 data class MediaDownloads(
     val consent: MediaConsent = MediaConsent.ALLOWED,
     val gameArt: Boolean = true,
     val trailers: Boolean = true,
     val trailerCache: TrailerCacheSize = TrailerCacheSize.MB_300,
+    val paused: Boolean = false,
+    val installedOnly: Boolean = false,
 ) {
     val allowed: Boolean get() = consent == MediaConsent.ALLOWED
     val artAllowed: Boolean get() = allowed && gameArt

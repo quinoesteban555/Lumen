@@ -63,11 +63,16 @@ class NotificationSettingsTest {
         assertNotNull(controller.notice)
         advance(1)
         assertNull(controller.notice)
+        advance(ShellController.NOTICE_GAP_MILLIS)
 
+        // Short still keeps a notice up at least 3.5 s (user, 2026-12-07: some went too fast)
         shell.notify { it.copy(time = NoticeTime.SHORT) }
         controller.showNotice("Settings backed up", "", NoticeKind.DONE)
-        advance(ShellController.NOTICE_MILLIS / 2)
+        advance(ShellController.NOTICE_MIN_MILLIS - 1)
+        assertNotNull("Short never goes under the minimum", controller.notice)
+        advance(1)
         assertNull(controller.notice)
+        advance(ShellController.NOTICE_GAP_MILLIS)
 
         shell.notify { it.copy(time = NoticeTime.LONG) }
         controller.showNotice("Settings backed up", "", NoticeKind.DONE)

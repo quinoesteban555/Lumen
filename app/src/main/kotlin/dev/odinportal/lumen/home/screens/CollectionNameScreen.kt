@@ -37,8 +37,10 @@ import dev.odinportal.lumen.home.ui.rememberTextEntry
  * ([collectionId] null) holds [gameId] once saved; a blank name saves nothing.
  */
 @Composable
-fun CollectionNameScreen(controller: ShellController, entry: BackStackEntry, collectionId: String?, gameId: String?) {
-    val editing = collectionId?.let(controller.collections::get)
+fun CollectionNameScreen(controller: ShellController, entry: BackStackEntry, collectionId: String?, gameId: String?, platform: Boolean = false) {
+    // a platform is named the same way, kept apart from the collections
+    val store = if (platform) controller.platforms else controller.collections
+    val editing = collectionId?.let(store::get)
     var name by rememberSaveable { mutableStateOf(editing?.name.orEmpty()) }
     val field = rememberTextEntry(controller.onKeyboardToggled)
 
@@ -54,12 +56,14 @@ fun CollectionNameScreen(controller: ShellController, entry: BackStackEntry, col
             return
         }
         if (editing != null) {
-            controller.collections.rename(editing.id, name)
+            store.rename(editing.id, name)
         } else {
-            val made = controller.collections.create(name, gameId)
+            val made = store.create(name, gameId)
+            // a game is in one platform at most: out of any other
+            if (platform && made != null && gameId != null) controller.setPlatform(gameId, made.id)
             if (made != null && gameId != null) {
                 val title = controller.deps.library.game(gameId)?.title
-                if (title != null) controller.showNotice("Added to ${made.name}", title, NoticeKind.DONE)
+                if (title != null) controller.showNotice(title, "Added to ${made.name}", NoticeKind.DONE)
             }
         }
         controller.back()
@@ -93,7 +97,10 @@ fun CollectionNameScreen(controller: ShellController, entry: BackStackEntry, col
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.align(Alignment.TopCenter).padding(top = (60f * k).su), horizontalAlignment = Alignment.CenterHorizontally) {
             LText(
-                if (editing != null) "Rename collection" else "New collection",
+                when {
+                    platform -> if (editing != null) "Rename platform" else "New platform"
+                    else -> if (editing != null) "Rename collection" else "New collection"
+                },
                 type.screenTitle.copy(fontSize = scale.sp(40f * k)),
                 Modifier.padding(bottom = (20f * k).su),
             )

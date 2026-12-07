@@ -266,6 +266,22 @@ class AndroidLibraryRepositoryTest {
         }
     }
 
+    /** A change in what Lumen knows GameNative installed rescans GameNative only (it may happen with a game in front). */
+    @Test
+    fun refreshGameNativeTouchesNoOtherSource() = runBlocking {
+        native.games = listOf(discovered("android:a", "Alpha"))
+        val repo = repository()
+        repo.refresh()
+        repo.games.awaitSize(1)
+        native.games = listOf(discovered("android:a", "Alpha"), discovered("android:b", "Beta"))
+        gameNative.games = listOf(discovered("gamenative:STEAM:620", "Portal 2", GameSource.GAMENATIVE).copy(installState = InstallState.INSTALLED))
+
+        repo.refreshGameNative()
+
+        val games = repo.games.awaitSize(2)
+        assertEquals(setOf("Alpha", "Portal 2"), games.map { it.title }.toSet())
+    }
+
     private fun repository(sources: List<LibrarySource> = listOf(native, gameNative)) = AndroidLibraryRepository(
         context = RuntimeEnvironment.getApplication(),
         database = db,

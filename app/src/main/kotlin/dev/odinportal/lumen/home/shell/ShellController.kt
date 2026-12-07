@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.home.shell
 
 import android.util.Log
+import dev.odinportal.lumen.home.screens.DownloadSettingsKeys
 import dev.odinportal.lumen.home.screens.PC_OFFLINE
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.library.Integrations
 import dev.odinportal.lumen.core.library.LibraryRepository
 import dev.odinportal.lumen.core.metadata.GameMetadata
+import dev.odinportal.lumen.core.metadata.IngestPolicy
 import dev.odinportal.lumen.core.metadata.IngestState
 import dev.odinportal.lumen.core.metadata.MetadataRepository
 import dev.odinportal.lumen.core.settings.MediaConsent
@@ -56,10 +58,12 @@ import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.label
 import dev.odinportal.lumen.privileged.PackageRunState
 import dev.odinportal.lumen.privileged.PrivilegedGateway
+import dev.odinportal.lumen.privileged.PrivilegedState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -67,7 +71,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import dev.odinportal.lumen.home.theme.SeleneWallpapers
 import dev.odinportal.lumen.home.update.UpdateStatus
-import dev.odinportal.lumen.core.library.LibraryFolderSetup
 import dev.odinportal.lumen.core.library.SafLocation
 import androidx.core.net.toUri
 import dev.odinportal.lumen.home.screens.treeFolderLabel
@@ -86,6 +89,8 @@ class ShellDependencies(
     val steam: SteamAccount,
     val mediaStorage: MediaStorage,
     val folderPicker: FolderPicker,
+    /** One picture from the system picker (Settings > Look > Choose a picture). */
+    val picturePicker: PicturePicker = NoPicturePicker,
     val launcher: GameLauncher,
     val uiSettingsRepository: UiSettingsRepository,
     val uiSettings: StateFlow<UiSettings>,
@@ -121,6 +126,8 @@ class ShellDependencies(
     val captureStore: CaptureStore = NoCaptures,
     /** Every play session, the open ones until the given time (which game a capture shows). */
     val sessions: suspend (Long) -> List<dev.odinportal.lumen.core.session.PlaySession> = { emptyList() },
+    /** The play history a settings backup carries and a restore merges in. */
+    val playHistory: dev.odinportal.lumen.core.session.PlayHistoryStore = dev.odinportal.lumen.core.session.NoPlayHistory,
     /** Selene's Store: free games, sales and new releases from the stores (keyless feeds); null in tests. */
     val store: dev.odinportal.lumen.core.store.StoreCatalog? = null,
     val deviceControls: DeviceControls = NoDeviceControls,
@@ -135,12 +142,17 @@ class ShellDependencies(
     val profileStore: ProfileStore = MemoryProfileStore(),
     /** The signed-in player's own collections. */
     val collectionStore: CollectionStore = MemoryCollectionStore(),
+    /** The player's own platforms ("PS4", "Switch ports"): tabs of their own on the home, a game in one at most. */
+    val platformStore: CollectionStore = MemoryCollectionStore(),
+    val romm: RomMPort = NoRomM,
     /** Selene's update check against the public repository's releases; null in tests. */
     val updates: dev.odinportal.lumen.home.update.UpdateCheck? = null,
     val updateInstaller: dev.odinportal.lumen.home.update.UpdateInstaller? = null,
     val ownWallpapers: OwnWallpapers = NoOwnWallpapers,
     val avatars: AvatarPictures = NoAvatarPictures,
     val gameDownloads: GameDownloads = NoGameDownloads,
+    /** Which GameNative games are installed, worked out without Frontend Sync (downloads, launches, its screens). */
+    val gameNativeDetection: GameNativeDetection = NoGameNativeDetection,
     /** The parent's PIN for kids' profiles, as its salted hash. */
     val parentalPin: PinStore = MemoryPinStore(),
     /** The optional RetroAchievements account: ROMs' achievements. */
@@ -151,6 +163,12 @@ class ShellDependencies(
     val pcHosts: dev.odinportal.lumen.core.pchost.PcHosts = dev.odinportal.lumen.core.pchost.NoPcHosts,
 )
 
+/** The Steam sign-in reminder's line: "Sign in by 3 Jun". */
+internal fun steamSignInByNotice(atMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
+    val date = java.time.Instant.ofEpochMilli(atMillis).atZone(zone).toLocalDate()
+    return "Sign in by " + java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH).format(date)
+}
+
 /** A hint shown in the hint bar: a glyph for [action] and its label. */
 /** [hold]: what holding the button does, small under the label (Selene's "Hold: Search"). */
 data class Hint(val action: InputAction, val label: String, val hold: String? = null)
@@ -160,12 +178,39 @@ data class HintSet(val left: List<Hint>, val right: List<Hint>)
 /** What a notice says by its mark: a problem (!), something done (a tick) or news (i). */
 enum class NoticeKind { ALERT, DONE, INFO }
 
-data class Notice(val id: Long, val title: String, val body: String, val kind: NoticeKind = NoticeKind.ALERT)
+/** [art]: a game's tile picture, [packageName]: an app, shown in place of the kind's mark when the notice is about one. */
+data class Notice(
+    val id: Long,
+    val title: String,
+    val body: String,
+    val kind: NoticeKind = NoticeKind.ALERT,
+    val art: String? = null,
+    val packageName: String? = null,
+    /** Notices sharing a key replace each other instead of queueing. */
+    val key: String? = null,
+    /** Where the View button takes the player while the notice is up (PS5's "press PS to open"), or nothing. */
+    val open: Destination? = null,
+) {
+    /** The same notice again (any id): it is not shown twice in a row. */
+    fun sameAs(other: Notice): Boolean = copy(id = 0) == other.copy(id = 0)
+}
 
 /** Selene's progress card (ProgressToast) for the media download: what is being fetched, how far, then "Downloaded". */
-data class DownloadCard(val title: String, val line: String, val count: String, val done: Int, val total: Int, val finished: Boolean) {
+data class DownloadCard(
+    val title: String,
+    val line: String,
+    val count: String,
+    val done: Int,
+    val total: Int,
+    val finished: Boolean,
+    /** The player paused the media download (Settings > Downloads). */
+    val paused: Boolean = false,
+) {
     val fraction: Float get() = if (total <= 0) 0f else (done.toFloat() / total).coerceIn(0f, 1f)
 }
+
+/** A media pass's place as "12 of 40": the game being fetched (or next), [done] of [total] being finished. */
+fun mediaCount(done: Int, total: Int): String = "${(done + 1).coerceAtMost(total)} of $total"
 
 fun interface ScreenInputHandler {
     /** Returns true when the action was handled by the screen. */
@@ -182,10 +227,15 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     /** The Settings row last focused; Settings opens on it again (Selene's `lastKey`), for as long as Lumen runs. */
     var lastSettingsKey: String? = null
 
+    /** The one notice on screen; the rest wait in [noticeQueue] and follow it, one at a time (as on the PS5). */
     var notice by mutableStateOf<Notice?>(null)
         private set
     private var noticeJob: Job? = null
     private var nextNoticeId = 0L
+    private val noticeQueue = ArrayDeque<Notice>()
+
+    /** The notices waiting their turn, oldest first. */
+    internal val queuedNotices: List<Notice> get() = noticeQueue.toList()
 
     private var refreshJob: Job? = null
 
@@ -194,6 +244,10 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         private set
 
     var downloadCard by mutableStateOf<DownloadCard?>(null)
+        private set
+
+    /** The media download's state (once per game, not per file) for Settings > Downloads' status row. */
+    var mediaIngest by mutableStateOf<IngestState>(IngestState.Idle)
         private set
 
     /** A game GameNative is downloading (its notification's progress), and its finishing line for a moment after. */
@@ -231,7 +285,10 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     /** Every Steam game's achievements together (Selene's Achievements card and hub). */
     val achievementsHub = dev.odinportal.lumen.home.screens.AchievementsHubData(deps.scope, deps.steam, deps.achievementsSeen, games = {
         deps.library.games.value
-            .mapNotNull { game -> dev.odinportal.lumen.home.screens.steamAppIdOf(game.id)?.let { Triple(game.id, it, game.title) to (game.lastPlayedAtMillis ?: 0L) } }
+            .mapNotNull { game ->
+                dev.odinportal.lumen.home.screens.achievementAppIdOf(game.id, deps.metadata.all.value[game.id])
+                    ?.let { Triple(game.id, it, game.title) to (game.lastPlayedAtMillis ?: 0L) }
+            }
             .sortedByDescending { it.second }
             .map { it.first }
             .distinctBy { it.second }
@@ -239,6 +296,27 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
     /** The player's own collections (the home's filters after the built-in ones). */
     val collections = GameCollections(deps.collectionStore)
+
+    /**
+     * The player's own platforms (user, 2026-12-07, from a player who keeps recomps as shortcuts): each a tab on the home
+     * after the sources, named as the player likes, holding the games put in it from their options; a game is in one at
+     * most, and a platform left with no game goes.
+     */
+    val platforms = GameCollections(deps.platformStore)
+
+    init {
+        deps.scope.launch {
+            platforms.all.collect { list ->
+                dev.odinportal.lumen.home.screens.CustomPlatformNames.byGame = list.flatMap { p -> p.gameIds.map { it to p } }.toMap()
+            }
+        }
+    }
+
+    /** Puts [gameId] in platform [platformId] (null: in none), out of any other. */
+    fun setPlatform(gameId: String, platformId: String?) {
+        platforms.all.value.forEach { platform -> platforms.setMember(platform.id, gameId, platform.id == platformId) }
+        platforms.all.value.filter { it.gameIds.isEmpty() }.forEach { platforms.delete(it.id) }
+    }
 
     /** Selene's profiles: who's playing on this Odin. */
     val profiles = ProfileManager(deps, collections = { collections.all.value }) { profile ->
@@ -298,7 +376,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             kotlinx.coroutines.yield()
             val soon = deps.steam.state.first { (it as? dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn)?.signInByMillis != null }
             val at = (soon as dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn).signInByMillis ?: return@launch
-            showNotice("Steam sign-in", dev.odinportal.lumen.core.steam.SteamPlayerErrors.signInBy(at), NoticeKind.INFO)
+            showNotice("Steam", steamSignInByNotice(at), NoticeKind.INFO)
         }
         deps.scope.launch {
             val current = deps.uiSettingsRepository.settings.first().wallpaper
@@ -321,13 +399,20 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         // Settings > Spotlight's Trailer delay and Idle screen
         deps.scope.launch { deps.uiSettings.map { it.spotlight.trailerDelay }.distinctUntilChanged().collect(trailers::setAutoplayDelay) }
         deps.scope.launch { deps.uiSettings.map { it.spotlight.idleScreen }.distinctUntilChanged().collect(deps.idle::setIdleScreenAfter) }
+        deps.scope.launch { deps.uiSettings.map { it.buttonGuide }.distinctUntilChanged().collect(deps.idle::setButtonGuide) }
         deps.scope.launch {
             val ids = deps.library.games.map { games -> games.map { it.id } }.distinctUntilChanged()
             val allowed = deps.mediaStorage.downloads.map { it?.allowed == true }.distinctUntilChanged()
             combine(ids, allowed) { gameIds, downloadsAllowed -> if (downloadsAllowed) gameIds else emptyList() }
                 .collect { gameIds -> if (gameIds.isNotEmpty()) deps.metadata.requestIngest(gameIds) }
         }
-        deps.scope.launch { deps.metadata.ingestState.collect(::showDownloadProgress) }
+        deps.scope.launch {
+            deps.metadata.ingestState.collect { state ->
+                showDownloadProgress(state)
+                // asleep, downloads starting up again (after the screen went off between batches) keep the Odin awake too
+                if (!lumenInFront && asleep && state is IngestState.Running && !keptAwake) applyMetadataPause()
+            }
+        }
         deps.scope.launch {
             var previous = emptyList<ProviderDownload>()
             deps.gameDownloads.active.collect { now ->
@@ -345,15 +430,29 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             snapshotFlow {
                 val playing = trailers.state as? TrailerState.Playing
                 val card = playing != null && playing.showingFrames && playing.request.slot != TrailerSlot.VIEWER
-                card to (card && trailers.soundOn)
-            }.collect { (card, sound) -> music.setTrailer(card, sound) }
+                // a card trailer on its way (its delay, or loading): the song starts silent now, to begin with its picture
+                val request = (trailers.state as? TrailerState.Waiting)?.request ?: playing?.request
+                val coming = request != null && request.slot != TrailerSlot.VIEWER
+                Triple(card, card && trailers.soundOn, coming)
+            }.collect { (card, sound, coming) -> music.setTrailer(card, sound, coming) }
         }
+        // the trailer's picture waits for the game's song to start, so the two begin together (user, 2026-12-07)
+        deps.scope.launch { snapshotFlow { music.songStarting }.collect { trailers.holdFrames(it) } }
         deps.scope.launch {
             combine(deps.preferences.backgroundMusic, deps.preferences.musicVolume) { on, volume -> on to volume }
                 .collect { (on, volume) -> ambient.update { it.copy(enabled = on, volume = volume) } }
         }
         deps.scope.launch { deps.gamePause.paused.collect { paused -> ambient.update { it.copy(gamePaused = paused) } } }
         deps.scope.launch { deps.idle.state.collect { idle -> ambient.update { it.copy(idle = idle.screenDimmed || idle.idleScreen) } } }
+        // Shizuku connected (started after the first frame, or just allowed in setup): the loading screen can go on now
+        deps.scope.launch {
+            deps.privileged.state.map { it is PrivilegedState.Connected }.distinctUntilChanged().collect { connected ->
+                if (connected && firstFrameDrawn) {
+                    serviceChance++
+                    keepServiceOn()
+                }
+            }
+        }
         deps.scope.launch {
             snapshotFlow {
                 // any trailer heard (a card, the viewer, a Store page): Selene's music pauses under a trailer's sound
@@ -383,13 +482,14 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
 
     private fun showDownloadProgress(state: IngestState) {
+        mediaIngest = state
         when (state) {
             is IngestState.Running -> {
                 downloadCardHide?.cancel()
                 val shown = downloadCard
                 if (shown == null || shown.finished) downloadCardShownAt = deps.clock()
                 if (shown == null) playCardSound(UiSound.OPEN_PANEL)
-                val count = "${(state.done + 1).coerceAtMost(state.total)} of ${state.total}"
+                val count = mediaCount(state.done, state.total)
                 downloadCard = DownloadCard(
                     title = DOWNLOAD_CARD_TITLE,
                     line = listOfNotNull(state.currentTitle, count).joinToString(" · "),
@@ -402,6 +502,11 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             IngestState.Idle -> {
                 val shown = downloadCard ?: return
                 if (shown.finished) return
+                // stopped (or resumed with nothing left) while paused: nothing was just downloaded
+                if (shown.paused) {
+                    downloadCard = null
+                    return
+                }
                 downloadCard = shown.copy(line = "Downloaded", done = shown.total, finished = true)
                 val wait = maxOf(DOWNLOAD_CARD_AFTER_DONE_MILLIS, DOWNLOAD_CARD_MIN_SHOWN_MILLIS - (deps.clock() - downloadCardShownAt))
                 downloadCardHide = deps.scope.launch {
@@ -411,9 +516,30 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             }
             is IngestState.Paused -> {
                 downloadCardHide?.cancel()
-                downloadCard = null
+                // paused by the player mid-pass: the card stays and says so (a game, the screen or offline: it goes)
+                downloadCard = if (state.reason == IngestPolicy.PAUSE_USER && state.total > 0 && state.done < state.total) {
+                    val count = mediaCount(state.done, state.total)
+                    DownloadCard(DOWNLOAD_CARD_TITLE, "Paused · $count", count, state.done, state.total, finished = false, paused = true)
+                } else {
+                    null
+                }
             }
         }
+    }
+
+    /** A tap on a progress card: the media one opens Settings > Downloads (GameNative's has nothing to open). */
+    fun tapDownloadCard(card: DownloadCard) {
+        if (card.title == DOWNLOAD_CARD_TITLE) openDownloadSettings()
+    }
+
+    /** Settings opened on Downloads, on Pause / Resume (or the first row when downloads are off). */
+    fun openDownloadSettings() {
+        if (navigator.current.destination == Destination.Settings) return
+        navigate(Destination.Settings)
+        val entry = navigator.current
+        if (entry.destination != Destination.Settings) return
+        val allowed = deps.mediaStorage.downloads.value?.allowed == true
+        entry.focusKey = if (allowed) DownloadSettingsKeys.PAUSE else DownloadSettingsKeys.MEDIA
     }
 
     /** GameNative's download progress as a card like Game media's; a finished one says it's ready and the library rescans. */
@@ -504,7 +630,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 unasked = unasked,
                 onYes = { choices ->
                     sounds.play(UiSound.SUCCESS)
-                    updateDownloads { it.copy(consent = MediaConsent.ALLOWED, gameArt = choices[0], trailers = choices[1]) }
+                    updateDownloads { it.copy(consent = MediaConsent.ALLOWED, gameArt = choices[0], trailers = choices[1], paused = false) }
                 },
                 onNo = {
                     sounds.play(UiSound.BACK)
@@ -560,7 +686,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("Couldn't clear downloaded media", error.message ?: error::class.java.simpleName)
+                showNotice("Couldn't clear media", "")
             }
             refreshMediaBytes()
         }
@@ -573,7 +699,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("Couldn't measure downloaded media", error.message ?: error::class.java.simpleName)
+                showNotice("Couldn't measure media", "")
                 null
             }
         }
@@ -586,7 +712,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("Couldn't save the download settings", error.message ?: error::class.java.simpleName)
+                showNotice("Couldn't save settings", "")
             }
         }
     }
@@ -619,6 +745,16 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
         pinPad?.let { pad ->
             handlePin(pad, pad.handle(action, deps.processes.now()))
+            return
+        }
+        // a notice that opens something takes the View button while it is up (user, 2026-12-07: like the PS5's)
+        val opens = notice?.open
+        if (action == InputAction.OPTIONS && opens != null) {
+            if (!isRepeat) {
+                dismissNotice()
+                sounds.play(UiSound.CONFIRM)
+                navigate(opens)
+            }
             return
         }
         val entry = navigator.current
@@ -667,7 +803,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         if (!KidsRules.allows(destination, profiles.activeKids)) return
         sounds.play(
             when (destination) {
-                Destination.Settings, is Destination.Details, is Destination.GameOptions, is Destination.Achievements, Destination.Search, Destination.Activity, Destination.Surprise, Destination.Captures, is Destination.CaptureView, Destination.AchievementsHub, Destination.News, Destination.NewsFeeds, Destination.Store, is Destination.StoreGame, Destination.StoreApps, Destination.StoreCurrency, Destination.Update, is Destination.Who, is Destination.ProfileEdit, Destination.SetupCheck, Destination.GameSources, Destination.Capabilities, Destination.Collections, is Destination.CollectionName, is Destination.GameName -> UiSound.OPEN_PANEL
+                // the game page and its options open with the panel sound; everything else with Confirm, the sound of
+                // opening a game in Achievements (user 2026-12-07: "use in the achievements more")
+                is Destination.Details, is Destination.GameOptions -> UiSound.OPEN_PANEL
                 else -> UiSound.CONFIRM
             },
         )
@@ -739,12 +877,25 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
 
-    /** Downloads wait while a game runs, and on battery saver away from the charger. */
+    /** Lumen left the screen because the screen went off (the Odin is asleep), not for a game or another app. */
+    private var asleep = false
+    private var keptAwake = false
+
+    /**
+     * Downloads wait while a game runs, and on battery saver away from the charger. Asleep they carry on (user,
+     * 2026-12-07), with the Odin kept awake for them while they run.
+     */
     private fun applyMetadataPause() {
+        val battery = batterySaving && !batteryCharging
         when {
-            !lumenInFront -> deps.metadata.setPaused(true, "A game is running")
-            batterySaving && !batteryCharging -> deps.metadata.setPaused(true, "Battery saver")
+            !lumenInFront && !asleep -> deps.metadata.setPaused(true, "A game is running")
+            battery -> deps.metadata.setPaused(true, "Battery saver")
             else -> deps.metadata.setPaused(false)
+        }
+        val keepAwake = !lumenInFront && asleep && !battery && deps.metadata.ingestState.value is IngestState.Running
+        if (keepAwake != keptAwake) {
+            keptAwake = keepAwake
+            deps.systemActions.keepDownloadingAsleep(keepAwake)
         }
     }
 
@@ -774,7 +925,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             if (kids.limit != PlayLimit.OFF) {
                 deps.scope.launch {
                     if (PlayTime.reached(kids.limit, kidsPlayedToday())) {
-                        showNotice("Play time's up for today", "The daily limit is ${kids.limit.label}.", NoticeKind.INFO)
+                        showNotice("Play time's up", "Daily limit ${kids.limit.label}", NoticeKind.INFO)
                     } else {
                         startLaunch(game)
                     }
@@ -867,7 +1018,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         if (game.hostOffline) {
             // Moonlight would only show a connection error: the player hears it from Lumen instead
             val host = game.launchExtras[dev.odinportal.lumen.core.library.Integrations.MOONLIGHT_EXTRA_NAME]?.takeIf { it.isNotBlank() } ?: "the PC"
-            showNotice(PC_OFFLINE, "Turn on $host, then try again.")
+            showNotice(PC_OFFLINE, "Turn on $host")
             return
         }
         if (game.installState == InstallState.NOT_INSTALLED) {
@@ -876,7 +1027,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             return
         }
         if (serviceRestore?.isActive == true) return
-        if (turnServiceBackOn(thenLaunch = { launch(game) })) return
+        if (keepServiceOn(thenLaunch = { launch(game) })) return
         // taken for ended only on Lumen's return: if it was still open, its task comes back as it was (no reload)
         val resumeIntent = game.id == inferredEnd
         inferredEnd = null
@@ -888,53 +1039,140 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         // another game is paused behind Lumen: it is unfrozen first, as a frozen app can't take a launch
         deps.scope.launch {
             if (!deps.gamePause.end() && pausedPackage == game.packageName) {
-                showNotice("Couldn't start ${game.title}", "The game paused in the same app couldn't be resumed.")
+                showNotice(game.title, "Couldn't start", art = tileArtOf(game))
                 return@launch
             }
             play(game, resume = false)
         }
     }
 
-    /** A lost loading-screen service being turned back on (D-4); a launch waits for it. */
+    /** The loading-screen service being turned on (D-4); a launch waits for it. */
     private var serviceRestore: Job? = null
 
+    /** Lumen has drawn its first frame (the privileged backend is started then): until then nothing is tried. */
+    private var firstFrameDrawn = false
+
     /**
-     * D-4: Android turned Lumen's accessibility service off (it does when Lumen is force-stopped), so double-Home, the
-     * Guide button and the loading screen are gone. Lumen turns it back on through Shizuku with no question; only when it
-     * can't is the player asked (D-3's question). Once per start of Lumen. True while it is handled: [thenLaunch] (a
-     * launch waiting on it) runs once the service is back, or when the player answers Not now.
+     * Each chance Lumen gets to turn the service on itself: a resume, the first frame, Shizuku connecting. [keepServiceOn]
+     * tries once per chance, so a backend that can't write it isn't asked in a loop.
      */
-    private fun turnServiceBackOn(thenLaunch: (() -> Unit)? = null): Boolean {
-        if (dialog != null || !deps.launchCover.serviceLost()) return false
-        deps.launchCover.serviceLostAsked()
+    private var serviceChance = 0
+    private var serviceTriedAt = -1
+
+    /** Whether this start already asked the player to allow Lumen in Shizuku. */
+    private var shizukuAskedThisRun = false
+
+    private val serviceChecksFlow = MutableStateFlow(0)
+
+    /** Bumped whenever Lumen has turned the service on itself: the setup check and Settings read it again. */
+    val loadingScreenChecks: StateFlow<Int> = serviceChecksFlow
+
+    /** Lumen's first frame is drawn and the privileged backend started: the loading-screen service may be turned on. */
+    fun onFirstFrame() {
+        if (firstFrameDrawn) return
+        firstFrameDrawn = true
+        serviceChance++
+        keepServiceOn()
+    }
+
+    /**
+     * D-4: Lumen keeps its accessibility service (the loading screen, double-Home, the Guide button, Close game) on by
+     * itself through Shizuku whenever it finds it off: after a reinstall, a force-stop, or the player turning it off in
+     * Android's settings. Not when the player turned the loading screen off in Lumen's Settings. Once per chance (see
+     * [serviceChance]). Only when no backend could and the service was on before is the player asked, once per start
+     * (D-3's question). True while it is handled: [thenLaunch] (a launch waiting on it) runs once it is settled.
+     */
+    private fun keepServiceOn(thenLaunch: (() -> Unit)? = null): Boolean {
+        val cover = deps.launchCover
+        if (dialog != null || serviceRestore?.isActive == true) return false
+        if (!deps.preferences.loadingScreen.value || cover.isTurnedOn()) return false
+        val tryItself = cover.mayTurnOnItself() && serviceTriedAt != serviceChance
+        val mayAsk = cover.serviceLost()
+        if (!tryItself && !mayAsk) return false
+        if (tryItself) serviceTriedAt = serviceChance
+        if (mayAsk) cover.serviceLostAsked()
         serviceRestore = deps.scope.launch {
-            val backOn = deps.launchCover.turnBackOn()
+            val result = if (tryItself) cover.turnOn() else ServiceTurnOn.NO_BACKEND
             serviceRestore = null
+            if (result == ServiceTurnOn.ON) serviceChecksFlow.value++
+            // Shizuku is there but Lumen isn't allowed: asked once per start even when Lumen never saw the service on
+            // (a reinstall forgets that), or it would stay off without a word
+            val askShizuku = result == ServiceTurnOn.NEEDS_SHIZUKU_PERMISSION && !shizukuAskedThisRun
             when {
-                backOn -> thenLaunch?.invoke()
-                // something else asked meanwhile: the launch isn't held up by a second question
-                dialog != null -> thenLaunch?.invoke()
-                else -> askToTurnServiceBackOn(onNotNow = thenLaunch ?: {})
+                // on now, nothing to ask, or something else asked meanwhile: the launch isn't held up by a question
+                result == ServiceTurnOn.ON || (!mayAsk && !askShizuku) || dialog != null -> thenLaunch?.invoke()
+                else -> {
+                    if (askShizuku) shizukuAskedThisRun = true
+                    askToTurnServiceBackOn(needsShizuku = result == ServiceTurnOn.NEEDS_SHIZUKU_PERMISSION, onNotNow = thenLaunch ?: {})
+                }
             }
         }
         return true
     }
 
-    /** D-3's question, when Lumen couldn't turn the service back on itself. */
-    private fun askToTurnServiceBackOn(onNotNow: () -> Unit) {
+    /**
+     * The setup check's and Settings' Turn on: the player wants the loading screen. Lumen turns the service on itself when
+     * it can, asks Shizuku for permission when that is what's missing, and otherwise opens Android's accessibility settings.
+     */
+    fun turnOnLoadingScreen() {
+        deps.preferences.setLoadingScreen(true)
+        val cover = deps.launchCover
+        if (cover.isTurnedOn()) return
+        if (!cover.mayTurnOnItself()) {
+            openSystemScreen(cover::openWatchSettings)
+            return
+        }
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch {
+            when (cover.turnOn()) {
+                ServiceTurnOn.ON -> serviceChecksFlow.value++
+                ServiceTurnOn.NEEDS_SHIZUKU_PERMISSION -> turnOnOnceShizukuAllows()
+                ServiceTurnOn.NO_BACKEND -> if (!cover.openWatchSettings()) {
+                    showNotice("Android settings", "Not available")
+                }
+            }
+        }
+    }
+
+    /** Shizuku asks the player to allow Lumen; once it does, Lumen turns the service on itself (looked at for a while). */
+    private fun turnOnOnceShizukuAllows() {
+        val cover = deps.launchCover
+        cover.askShizukuPermission()
+        deps.scope.launch {
+            repeat(SHIZUKU_ALLOW_LOOKS) {
+                delay(SHIZUKU_ALLOW_LOOK_MILLIS)
+                if (!deps.preferences.loadingScreen.value) return@launch
+                if (cover.isTurnedOn() || cover.turnOn() == ServiceTurnOn.ON) {
+                    serviceChecksFlow.value++
+                    return@launch
+                }
+            }
+        }
+    }
+
+    /** D-3's question, when Lumen couldn't turn the service back on itself; with Shizuku there, it asks for its permission. */
+    private fun askToTurnServiceBackOn(needsShizuku: Boolean, onNotNow: () -> Unit) {
         openDialog(
             ShellDialog(
                 icon = LumenIcon.ACCESSIBILITY,
                 title = "Lumen loading screen is off",
-                body = "Double Home needs it too.",
-                yesLabel = "Turn on",
+                body = if (needsShizuku) "Allow Lumen in Shizuku and it turns on by itself. Double Home needs it too." else "Double Home needs it too.",
+                yesLabel = if (needsShizuku) "Allow" else "Turn on",
                 noLabel = "Not now",
                 warning = false,
                 widthSu = ShellDialog.WIDTH,
                 scrimAlpha = ShellDialog.DEEP_SCRIM,
                 startOnYes = true,
                 unasked = true,
-                onYes = { openSystemScreen(deps.launchCover::openWatchSettings) },
+                onYes = {
+                    if (needsShizuku) {
+                        sounds.play(UiSound.CONFIRM)
+                        turnOnOnceShizukuAllows()
+                        onNotNow()
+                    } else {
+                        openSystemScreen(deps.launchCover::openWatchSettings)
+                    }
+                },
                 onNo = {
                     sounds.play(UiSound.BACK)
                     onNotNow()
@@ -949,9 +1187,32 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         holdMusicForLaunch = true
         trailers.setResumed(false)
         val view = GameView(game, deps.metadata.all.value[game.id])
-        if (deps.launchCover.canCoverGames()) {
+        // the service on but not bound yet (Lumen just started): the cover waits a moment for it
+        if (deps.preferences.loadingScreen.value && !deps.launchCover.canCoverGames() && deps.launchCover.isTurnedOn()) {
+            if (waitingForCover) return
+            waitingForCover = true
+            deps.scope.launch {
+                val covers = try {
+                    deps.launchCover.awaitCover()
+                } finally {
+                    waitingForCover = false
+                }
+                launchBehindCover(game, view, resume, covers)
+            }
+            return
+        }
+        launchBehindCover(game, view, resume, deps.launchCover.canCoverGames())
+    }
+
+    /** A launch waiting for the loading-screen service ([LaunchCoverPort.awaitCover]); a second Play meanwhile does nothing. */
+    private var waitingForCover = false
+
+    private fun launchBehindCover(game: GameEntry, view: GameView, resume: Boolean, covers: Boolean) {
+        // the player turned the loading screen off in Settings: no cover even with the service on
+        if (deps.preferences.loadingScreen.value && covers) {
             deps.launchCover.show(view, launch = { startGame(game, resume).also { started -> chimeWhenStopped = !started } }) {
                 sounds.play(UiSound.GAME_READY)
+                deps.gameNativeDetection.launched(game)
                 // the game is on screen: a look now tells a hosted game's processes from its runner's library later
                 deps.scope.launch { if (runningGameId == game.id) privilegedLook(game.packageName) }
             }
@@ -994,7 +1255,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 when (deps.gamePause.resume()) {
                     PauseResume.STILL_FROZEN -> {
                         trailers.setResumed(lumenInFront)
-                        showNotice("Couldn't resume", game.title)
+                        showNotice(game.title, "Couldn't resume", art = tileArtOf(game))
                         return@launch
                     }
                     PauseResume.GONE -> {
@@ -1060,7 +1321,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             if (ok) {
                 if (runningGameId == entry.id) endRunningGame()
             } else {
-                showNotice("Couldn't close ${entry.title}", "Close it from Recents.")
+                showNotice(entry.title, "Close it from Recents", art = view.tileArt)
             }
             trailers.setResumed(lumenInFront)
         }
@@ -1170,10 +1431,49 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             is LaunchResult.Failed -> {
                 trailers.setResumed(true)
                 holdMusicForLaunch = false
-                showNotice("Couldn't start ${game.title}", result.reason)
+                showLaunchFailure(game, result)
                 false
             }
         }
+
+    /** "Couldn't start": with a way out when there is one (Play with, or the missing app's store page), else a notice. */
+    private fun showLaunchFailure(game: GameEntry, result: LaunchResult.Failed) {
+        val recovery = LaunchRecovery.of(
+            game,
+            result.romUnreadable,
+            installedEmulators = { system, file -> deps.libraryActions.installedEmulators(system, file) },
+            hasApp = deps.systemActions::hasApp,
+        )
+        if (recovery == null || dialog != null) {
+            showNotice(game.title, "Couldn't start", art = tileArtOf(game))
+            return
+        }
+        openDialog(
+            ShellDialog(
+                icon = if (recovery == LaunchRecovery.PlayWith) LumenIcon.EMULATION else LumenIcon.INSTALL,
+                title = "Couldn't start ${game.title}",
+                body = result.reason,
+                yesLabel = when (recovery) {
+                    LaunchRecovery.PlayWith -> "Play with…"
+                    is LaunchRecovery.GetApp -> "Get ${recovery.name}"
+                },
+                noLabel = "Close",
+                warning = false,
+                widthSu = ShellDialog.WIDTH,
+                startOnYes = true,
+                unasked = true,
+                onYes = {
+                    when (recovery) {
+                        LaunchRecovery.PlayWith -> navigate(Destination.GameOptions(game.id, playWith = true))
+                        is LaunchRecovery.GetApp -> if (!deps.systemActions.openUrl(recovery.storeUrl)) {
+                            showNotice("Store", "Not available")
+                        }
+                    }
+                },
+                onNo = { sounds.play(UiSound.BACK) },
+            ),
+        )
+    }
 
     /** The game Lumen started is over (closed, or found gone): not Now playing, unfrozen, its session ended. */
     private fun endRunningGame() {
@@ -1199,6 +1499,11 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         runningGameId = null
         runningPackage = null
         awayInGame = false
+        // a PC game: the host closes its app too, so the PC isn't left streaming
+        deps.library.game(id)?.takeIf { it.source == GameSource.MOONLIGHT }?.let { game ->
+            val app = game.launchExtras[dev.odinportal.lumen.core.library.Integrations.MOONLIGHT_EXTRA_APP_NAME]?.takeIf { it.isNotBlank() } ?: game.title
+            deps.pcHosts.closeApp(app)
+        }
         windowLook?.cancel()
         deps.scope.launch { deps.gamePause.end() }
         return GoneGame(id, quick, runningSince)
@@ -1326,6 +1631,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
      */
     fun onLumenResumed() {
         lumenInFront = true
+        asleep = false
         holdMusicForLaunch = false
         launchedSinceResume = false
         launchingGame = null
@@ -1334,7 +1640,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         deps.launchCover.dismissNow()
         trailers.setResumed(true)
         applyMetadataPause()
-        turnServiceBackOn()
+        serviceChance++
+        if (firstFrameDrawn) keepServiceOn()
+        scanGameNativeWhenDue()
         val resumedAt = deps.processes.now()
         // decided now: the flags describe this return only
         val selfExit = runningGameId != null &&
@@ -1364,7 +1672,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
         val failed = gone?.takeIf { it.quickExit }?.let { deps.library.game(it.id) }
         if (failed != null && gone != null) {
-            showNotice("${failed.title} closed before it started", GameExit.closedEarlyHint(failed.source, failed.packageName))
+            showNotice(failed.title, GameExit.closedEarlyHint(failed.source, failed.packageName), art = tileArtOf(failed))
             deps.scope.launch { deps.sessionTracker.onLaunchFailed(failed.id, gone.launchedAt - LAUNCH_CLOCK_SLACK_MILLIS) }
             return
         }
@@ -1374,9 +1682,10 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     /** Lumen lost the foreground: the trailer stops (the player is freed once Lumen is hidden) and media downloads wait. */
     fun onLumenPaused() {
         lumenInFront = false
+        asleep = !deps.systemActions.screenOn()
         runningWatch?.cancel()
         trailers.setResumed(false)
-        // media downloads wait while Lumen is away (a game, another app, the screen off) and look again on its return
+        // media downloads wait while Lumen is away (a game, another app) and look again on its return; asleep they go on
         applyMetadataPause()
     }
 
@@ -1474,6 +1783,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             homeStartTab = prefs.homeStartTab.value,
             homeStartFilter = prefs.homeStartFilter.value,
             startUpAnimation = prefs.startUpAnimation.value,
+            loadingScreen = prefs.loadingScreen.value,
             ui = deps.uiSettings.value,
             downloads = deps.mediaStorage.downloads.value,
             favourites = deps.library.games.value.filter { it.isFavourite }.map { it.id }.toSet(),
@@ -1488,10 +1798,13 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     /** Settings > Back up settings: a file where the user picks. */
     fun backUpSettings() {
         val name = "Lumen-backup-${java.time.LocalDate.now()}.json"
-        val opened = deps.backupFiles.save(name, currentBackup().toJson()) { written ->
-            if (written) showNotice("Settings backed up", "", NoticeKind.DONE) else showNotice("Nothing was saved", "Pick a place for the file to back up.")
+        deps.scope.launch {
+            val history = runCatching { deps.playHistory.backUp() }.getOrDefault(emptyList())
+            val opened = deps.backupFiles.save(name, currentBackup().copy(playHistory = history).toJson()) { written ->
+                if (written) showNotice("Settings backed up", "", NoticeKind.DONE) else showNotice("Nothing saved", "")
+            }
+            if (!opened) showNotice("No file picker", "")
         }
-        if (!opened) showNotice("Can't save a file here", "Android's file picker isn't available.")
     }
 
     /** Settings > Restore settings: a backup file's settings, favourites and hidden games, applied now. */
@@ -1501,15 +1814,15 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             val backup = try {
                 SettingsBackup.fromJson(text, currentBackup())
             } catch (e: org.json.JSONException) {
-                showNotice("That isn't a Lumen backup", "Pick the file Settings > Back up settings saved.")
+                showNotice("Not a Lumen backup", "")
                 return@open
             } catch (e: IllegalArgumentException) {
-                showNotice("That isn't a Lumen backup", "Pick the file Settings > Back up settings saved.")
+                showNotice("Not a Lumen backup", "")
                 return@open
             }
             applyBackup(backup)
         }
-        if (!opened) showNotice("Can't open a file here", "Android's file picker isn't available.")
+        if (!opened) showNotice("No file picker", "")
     }
 
     fun applyBackup(backup: SettingsBackup) {
@@ -1532,6 +1845,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         prefs.setHomeStartTab(backup.homeStartTab)
         prefs.setHomeStartFilter(backup.homeStartFilter)
         prefs.setStartUpAnimation(backup.startUpAnimation)
+        prefs.setLoadingScreen(backup.loadingScreen)
         collections.replaceAll(backup.collections)
         // the backup's PIN (its hash) only where none is set: a restore never replaces the PIN in use
         if (deps.parentalPin.read() == null && ParentalPin.isHash(backup.parentalPin)) {
@@ -1552,7 +1866,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             (hiddenNow - backup.hidden).forEach { deps.libraryActions.setHidden(it, false) }
             if (backup.emulators != deps.libraryActions.emulatorChoices.value) deps.libraryActions.setEmulatorChoices(backup.emulators)
             backup.retroAchievementsUser?.let { deps.retro.restoreUsername(it) }
-            showNotice("Settings restored", "Favourites and hidden games follow as your games show up.", NoticeKind.DONE)
+            if (backup.playHistory.isNotEmpty()) runCatching { deps.playHistory.restore(backup.playHistory) }
+            showNotice("Settings restored", "", NoticeKind.DONE)
         }
     }
 
@@ -1595,7 +1910,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 widthSu = ShellDialog.WIDTH,
                 onYes = {
                     if (!deps.systemActions.openUrl(dev.odinportal.lumen.home.report.ISSUES_URL)) {
-                        showNotice("Couldn't open the browser", dev.odinportal.lumen.home.report.ISSUES_LABEL)
+                        showNotice("No browser installed", "")
                     }
                 },
                 onNo = { sounds.play(UiSound.BACK) },
@@ -1611,36 +1926,125 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             return
         }
         // (a check after Android's installer: the version may be the one just installed)
-        showNotice("Checking for updates…", "", NoticeKind.INFO)
+        showNotice("Checking for updates…", "", NoticeKind.INFO, key = UPDATE_CHECK_NOTICE)
         deps.scope.launch {
             val status = updates.checkNow()
             val result = updateNotice(status, deps.versionName)
             when {
                 result == null -> {
-                    notice = null
+                    withdrawNotice(UPDATE_CHECK_NOTICE)
                     navigate(Destination.Update)
                 }
-                status == UpdateStatus.UpToDate -> showNotice(result.title, result.body, NoticeKind.DONE)
-                else -> showNotice(result.title, result.body, if (result.error) NoticeKind.ALERT else NoticeKind.INFO)
+                status == UpdateStatus.UpToDate -> showNotice(result.title, result.body, NoticeKind.DONE, key = UPDATE_CHECK_NOTICE)
+                else -> showNotice(result.title, result.body, if (result.error) NoticeKind.ALERT else NoticeKind.INFO, key = UPDATE_CHECK_NOTICE)
             }
         }
     }
 
-    fun showNotice(title: String, body: String, kind: NoticeKind = NoticeKind.ALERT) {
-        playNoticeSound(if (kind == NoticeKind.ALERT) UiSound.ALERT else UiSound.NOTIFY)
-        noticeJob?.cancel()
-        notice = Notice(nextNoticeId++, title, body, kind)
-        noticeJob = deps.scope.launch {
-            delay(notifications.time.of(NOTICE_MILLIS))
-            notice = null
+    /** Apps' Y: [packageName] joins the games (any app: an emulator, a recomp), to be put in a platform from its options. */
+    fun addAppAsGame(packageName: String, label: String) {
+        deps.scope.launch {
+            val id = deps.libraryActions.addAppAsGame(packageName)
+            if (id == null) {
+                showNotice(label, "Can't be opened", packageName = packageName)
+            } else {
+                sounds.play(UiSound.CONFIRM)
+                showNotice(label, "Added to games", NoticeKind.DONE, packageName = packageName)
+            }
         }
     }
+
+    /**
+     * Queues a notice. Only one shows at a time: the next slides in once the one up has gone, so two never overlap. A
+     * notice the same as the one up or the last waiting is dropped; at most [NOTICE_QUEUE_MAX] wait (oldest dropped).
+     * [key]: a later notice with the same key takes this one's place (a check's result replacing "Checking…").
+     */
+    fun showNotice(
+        title: String,
+        body: String,
+        kind: NoticeKind = NoticeKind.ALERT,
+        art: String? = null,
+        packageName: String? = null,
+        key: String? = null,
+        open: Destination? = null,
+    ) {
+        val next = Notice(nextNoticeId++, title, body, kind, art, packageName, key, open)
+        val current = notice
+        if (key != null && current?.key == key) {
+            // in place: same id, so the card updates without sliding out and in again
+            notice = next.copy(id = current.id)
+            playNoticeSound(next.sound)
+            startNoticeTimer(next)
+            return
+        }
+        if (key != null) {
+            val waiting = noticeQueue.indexOfFirst { it.key == key }
+            if (waiting >= 0) {
+                noticeQueue[waiting] = next
+                return
+            }
+        }
+        if (current?.sameAs(next) == true || noticeQueue.lastOrNull()?.sameAs(next) == true) return
+        if (current == null && noticeJob?.isActive != true) {
+            present(next)
+            return
+        }
+        noticeQueue.addLast(next)
+        while (noticeQueue.size > NOTICE_QUEUE_MAX) noticeQueue.removeFirst()
+    }
+
+    private fun present(shown: Notice) {
+        notice = shown
+        playNoticeSound(shown.sound)
+        startNoticeTimer(shown)
+    }
+
+    /** Keeps [shown] up for its time, then lets it leave and, once it has, shows the next waiting. */
+    private fun startNoticeTimer(shown: Notice) {
+        noticeJob?.cancel()
+        noticeWithdrawn = false
+        noticeMinReached = false
+        // never under [NOTICE_MIN_MILLIS] on screen, even with Notifications > Short or when its news is withdrawn
+        // (user, 2026-12-07: some went too fast to read)
+        val total = notifications.time.of(if (shown.kind == NoticeKind.ALERT) NOTICE_ALERT_MILLIS else NOTICE_MILLIS)
+            .coerceAtLeast(NOTICE_MIN_MILLIS)
+        noticeJob = deps.scope.launch {
+            delay(NOTICE_MIN_MILLIS)
+            noticeMinReached = true
+            if (!noticeWithdrawn) delay(total - NOTICE_MIN_MILLIS)
+            notice = null
+            showNextNoticeAfterGap()
+        }
+    }
+
+    // set when the notice up is withdrawn before its minimum time: its timer ends it at the minimum instead
+    private var noticeWithdrawn = false
+    private var noticeMinReached = false
+
+    /** The gap holds even with nothing waiting, so a notice posted just now can't arrive over the one leaving. */
+    private suspend fun showNextNoticeAfterGap() {
+        delay(NOTICE_GAP_MILLIS)
+        noticeQueue.removeFirstOrNull()?.let(::present)
+    }
+
+    private val Notice.sound: UiSound get() = if (kind == NoticeKind.ALERT) UiSound.ALERT else UiSound.NOTIFY
+
+    /** Takes the notice with [key] away, whether it is up or waiting. */
+    private fun withdrawNotice(key: String) {
+        noticeQueue.removeAll { it.key == key }
+        if (notice?.key == key) {
+            if (noticeJob?.isActive == true && !noticeMinReached) noticeWithdrawn = true else dismissNotice()
+        }
+    }
+
+    /** [game]'s tile picture for a notice about it (null: none downloaded). */
+    internal fun tileArtOf(game: GameEntry): String? = GameView(game, deps.metadata.all.value[game.id]).tileArt
 
     /** A tap on the notice: it goes at once. */
     fun dismissNotice() {
         noticeJob?.cancel()
-        noticeJob = null
         notice = null
+        noticeJob = deps.scope.launch { showNextNoticeAfterGap() }
     }
 
     /** Opens the game's app (GameNative or DroidDeck) to install it, with the title copied for its search. */
@@ -1648,22 +2052,51 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         if (openProviderToInstall(game)) navigator.back()
     }
 
-    /** Opens the app that installs [game] (GameNative for its Steam games) with the title on the clipboard. */
+    /**
+     * Opens the app that installs [game] (GameNative for its Steam games). Lumen's service types the title into
+     * GameNative's search; without it the title goes on the clipboard to paste.
+     */
     private fun openProviderToInstall(game: GameEntry): Boolean {
         sounds.play(UiSound.CONFIRM)
-        deps.systemActions.copyToClipboard("Game title", game.title)
+        // a game on the player's RomM server: downloaded into the ROMs folder, then it plays as any ROM there
+        if (dev.odinportal.lumen.core.romm.RomMApi.isRomM(game.launchExtras)) {
+            downloadFromRomM(game)
+            return false
+        }
+        if (!deps.gameNativeDetection.searchesFor(game)) deps.systemActions.copyToClipboard("Game title", game.title)
+        deps.gameNativeDetection.installRequested(game)
         val app = game.source.label()
         val pkg = deps.sourceApps.packageName(game.source)
         if (pkg != null && deps.systemActions.openApp(pkg)) return true
-        showNotice("Couldn't open $app", "$app is not installed or has no launcher screen.")
+        showNotice(app, "Couldn't open")
         return false
+    }
+
+    private var rommDownload: Job? = null
+
+    private fun downloadFromRomM(game: GameEntry) {
+        if (rommDownload?.isActive == true) {
+            showNotice(deps.romm.state.value.downloading ?: "RomM", "Still downloading")
+            return
+        }
+        showNotice(game.title, "Downloading", NoticeKind.DONE, art = tileArtOf(game))
+        rommDownload = deps.scope.launch {
+            val failure = deps.romm.download(game)
+            if (failure == null) {
+                sounds.play(UiSound.SUCCESS)
+                showNotice(game.title, "Downloaded", NoticeKind.DONE, art = tileArtOf(game))
+                refreshLibrary()
+            } else {
+                showNotice(game.title, "Couldn't download", art = tileArtOf(game))
+            }
+        }
     }
 
     /** PULSE, which owns per-game CPU, GPU and fan profiles on the Odin. */
     fun openPulse() {
         sounds.play(UiSound.CONFIRM)
         if (!deps.systemActions.openApp(dev.odinportal.lumen.core.library.Integrations.PULSE_PACKAGE)) {
-            showNotice("Couldn't open PULSE", "PULSE is not installed or has no screen to open.")
+            showNotice("PULSE", "Couldn't open")
         }
     }
 
@@ -1703,12 +2136,73 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         deps.steam.syncOwnedGames(force = true)
     }
 
+    private var gameNativeScanCheck: Job? = null
+    private var gameNativeScanning = false
+
+    /**
+     * Once Lumen can (GameNative installed, its service on), GameNative's library is read once, a moment after
+     * Lumen comes to the front with nothing else going on: never with a game open (Lumen's or one GameNative runs on its
+     * own), a dialog up or a launch on the way. It gives up quietly; the other signals still work.
+     */
+    private fun scanGameNativeWhenDue() {
+        if (gameNativeScanCheck?.isActive == true || gameNativeScanning) return
+        gameNativeScanCheck = deps.scope.launch {
+            delay(GAMENATIVE_SCAN_DELAY_MILLIS)
+            if (!quietForGameNativeScan() || !deps.gameNativeDetection.autoScanDue()) return@launch
+            if (gameNativeBusy()) return@launch
+            if (!quietForGameNativeScan()) return@launch
+            // set before: a scan that ends at once calls back before scan() returns
+            gameNativeScanning = true
+            if (!deps.gameNativeDetection.scan { gameNativeScanning = false }) gameNativeScanning = false
+        }
+    }
+
+    private fun quietForGameNativeScan(): Boolean =
+        lumenInFront && runningGameId == null && dialog == null && launchingGame == null && !deps.launchCover.covering() &&
+            !deps.gamePause.paused.value
+
+    /** GameNative runs a game of its own (its Wine processes), as far as a privileged look can tell. */
+    private suspend fun gameNativeBusy(): Boolean {
+        val pkg = dev.odinportal.lumen.core.library.Integrations.GAMENATIVE_PACKAGE
+        val state = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.runState(pkg) } ?: return false
+        return state.hasChildProcess
+    }
+
+    /** Settings > Game sources > GameNative: reads its library again now. */
+    fun rescanGameNative() {
+        sounds.play(UiSound.CONFIRM)
+        if (gameNativeScanning) return
+        if (!deps.gameNativeDetection.canScan()) {
+            showNotice("GameNative", "Needs accessibility service")
+            return
+        }
+        deps.scope.launch {
+            if (runningGameId != null || gameNativeBusy()) {
+                showNotice("GameNative", "Close the game first")
+                return@launch
+            }
+            gameNativeScanning = true
+            val started = deps.gameNativeDetection.scan { found ->
+                gameNativeScanning = false
+                if (found == null) {
+                    showNotice("GameNative", "Library didn't open")
+                } else {
+                    showNotice("GameNative", if (found == 1) "1 game installed" else "$found games installed", NoticeKind.DONE)
+                }
+            }
+            if (!started) {
+                gameNativeScanning = false
+                showNotice("GameNative", "Didn't open")
+            }
+        }
+    }
+
     /**
      * Rescans every source and recovers art whose files are gone; a signed-in Steam account also fetches its owned games
-     * when the list is old.
+     * when the list is old (unless Settings > Users and Accounts > Update games automatically is off).
      */
     fun refreshLibrary() {
-        deps.steam.syncOwnedGames(force = false)
+        if (deps.uiSettings.value.steamAutoSync) deps.steam.syncOwnedGames(force = false)
         if (refreshJob?.isActive == true) return
         refreshJob = deps.scope.launch {
             try {
@@ -1717,7 +2211,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice("Library refresh failed", error.message ?: error::class.java.simpleName)
+                showNotice("Library refresh failed", "")
             }
         }
     }
@@ -1765,7 +2259,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 null
             }
             if (reused != null) {
-                deps.libraryActions.libraryFolder.value?.let { libraryFolderReady(reused, it) }
+                deps.libraryActions.libraryFolder.value?.let(::libraryFolderReady)
                 refreshLibrary()
             } else {
                 pickLibraryFolderAt(deps.libraryActions.suggestedLibraryFolder())
@@ -1784,23 +2278,13 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
     private fun pickLibraryFolderAt(initialUri: String?) {
         pickFolder(initialUri, sound = false, successSound = false) { treeUri ->
-            libraryFolderReady(deps.libraryActions.setLibraryFolder(treeUri), treeUri)
+            deps.libraryActions.setLibraryFolder(treeUri)
+            libraryFolderReady(treeUri)
         }
     }
 
-    private fun libraryFolderReady(setup: LibraryFolderSetup, libraryFolder: String) {
-        val label = treeFolderLabel(libraryFolder)
-        val names = listOfNotNull(
-            "GameNative".takeIf { setup.gameNative },
-            "DroidDeck".takeIf { setup.droidDeck },
-            "ROMs".takeIf { setup.roms },
-        )
-        val body = when (names.size) {
-            0 -> label
-            1 -> "${names[0]} uses $label."
-            else -> "${names.dropLast(1).joinToString(", ")} and ${names.last()} use $label."
-        }
-        showNotice("Library folder ready", body, NoticeKind.DONE)
+    private fun libraryFolderReady(libraryFolder: String) {
+        showNotice(treeFolderLabel(libraryFolder), "Library folder ready", NoticeKind.DONE)
     }
 
     fun clearLibraryFolder() {
@@ -1886,6 +2370,23 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
     /** Selene's "Your wallpapers" folder: its pictures join the background picker. */
+    /** Settings > Look > Choose a picture: one picture as the background now, kept among the player's own wallpapers. */
+    fun chooseWallpaperPicture() {
+        sounds.play(UiSound.CONFIRM)
+        val opened = deps.picturePicker.pickPicture { uri ->
+            deps.scope.launch {
+                val kept = deps.ownWallpapers.addPicture(uri)
+                if (kept == null) {
+                    showNotice("Couldn't use the picture", "")
+                } else {
+                    updateSettings { it.copy(wallpaper = kept) }
+                    showNotice("Wallpaper set", "", NoticeKind.DONE)
+                }
+            }
+        }
+        if (!opened) showNotice("No picture picker", "")
+    }
+
     fun pickWallpapersFolder() {
         pickFolder(refresh = false) { treeUri -> deps.ownWallpapers.setFolder(treeUri) }
     }
@@ -1924,7 +2425,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 if (refresh) refreshLibrary()
             }
         }
-        if (!opened) showNotice("Couldn't open the folder picker", "This device has no screen for choosing folders.")
+        if (!opened) showNotice("No folder picker", "")
     }
 
     private fun runLibraryAction(failureTitle: String, action: suspend () -> Unit) {
@@ -1934,7 +2435,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(failureTitle, error.message ?: error::class.java.simpleName)
+                showNotice(failureTitle, "")
             }
         }
     }
@@ -1950,7 +2451,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(if (key == null) "Couldn't remove the key" else "Couldn't save the key", error.message ?: error::class.java.simpleName)
+                showNotice(if (key == null) "Couldn't remove the key" else "Couldn't save the key", "")
                 onResult(false)
                 return@launch
             }
@@ -1977,7 +2478,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(if (key == null) "Couldn't remove the key" else "Couldn't save the key", error.message ?: error::class.java.simpleName)
+                showNotice(if (key == null) "Couldn't remove the key" else "Couldn't save the key", "")
                 onResult(false)
                 return@launch
             }
@@ -1998,7 +2499,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                showNotice(if (url == null) "Couldn't turn off the artwork server" else "Couldn't save the address", error.message ?: error::class.java.simpleName)
+                showNotice(if (url == null) "Couldn't turn off art server" else "Couldn't save the address", "")
                 onResult(false)
                 return@launch
             }
@@ -2024,15 +2525,19 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
     fun openSystemScreen(open: () -> Boolean) {
         sounds.play(UiSound.CONFIRM)
-        if (!open()) showNotice("Couldn't open Android settings", "This device has no screen for that setting.")
+        if (!open()) showNotice("Android settings", "Not available")
     }
 
     fun openApp(packageName: String, label: String) {
         sounds.play(UiSound.CONFIRM)
-        if (!deps.systemActions.openApp(packageName)) showNotice("Couldn't open $label", "$label is not installed or has no launcher screen.")
+        if (!deps.systemActions.openApp(packageName)) showNotice(label, "Couldn't open", packageName = packageName)
     }
 
     companion object {
+        /** After asking Shizuku to allow Lumen, Lumen looks this often, this many times, to turn its service on. */
+        private const val SHIZUKU_ALLOW_LOOK_MILLIS = 1_500L
+        private const val SHIZUKU_ALLOW_LOOKS = 20
+
         /** Selene holds the session card 8 s. */
         const val SESSION_CARD_MILLIS = 8_000L
 
@@ -2048,6 +2553,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
         /** A privileged look slower than this tells nothing (Shizuku still connecting, a busy system). */
         private const val PRIVILEGED_LOOK_MILLIS = 1_500L
+
+        /** Lumen settles in front this long before GameNative's list is read for the first time. */
+        private const val GAMENATIVE_SCAN_DELAY_MILLIS = 2_500L
 
         /** A hosted game's window changed: looked at once the runner has settled. */
         private const val WINDOW_LOOK_MILLIS = 1_500L
@@ -2067,7 +2575,19 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         private const val LAUNCH_CLOCK_SLACK_MILLIS = 2_000L
         private const val LIBRARY_WAIT_MILLIS = 5_000L
 
-        const val NOTICE_MILLIS = 6_000L
+        /** How long a notice stays (the PS5's are brief); a problem a little longer. Scaled by Settings > Notifications. */
+        const val NOTICE_MILLIS = 4_000L
+
+        /** The shortest a notice stays up, whatever the setting or a withdrawal. */
+        const val NOTICE_MIN_MILLIS = 3_500L
+        const val NOTICE_ALERT_MILLIS = 5_000L
+
+        /** After a notice leaves, before the next comes in: its slide out (260 ms) and a beat. */
+        const val NOTICE_GAP_MILLIS = 400L
+
+        /** Notices waiting behind the one up; older ones are dropped past this. */
+        const val NOTICE_QUEUE_MAX = 3
+        private const val UPDATE_CHECK_NOTICE = "update-check"
         private const val RIGHT_STICK_DEAD_ZONE = 0.2f
 
         /** Selene's ProgressToast: a card stays up at least 3 s, and 1.1 s once its task is done. */

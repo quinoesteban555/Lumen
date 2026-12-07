@@ -13,6 +13,16 @@ import android.net.Uri
 sealed interface EmulatorLaunch {
     val packageName: String
 
+    /** The file types it opens, lower case without the dot; null: every type its system lists. */
+    val extensions: Set<String>? get() = null
+
+    /** Whether it opens [fileName] (null: a file not known, any). */
+    fun opens(fileName: String?): Boolean {
+        val types = extensions ?: return true
+        val type = fileName?.substringAfterLast('.', "")?.lowercase()?.takeIf { it.isNotEmpty() } ?: return true
+        return type in types
+    }
+
     /** RetroArch's `RetroActivityFuture` with `ROM`, `LIBRETRO` (the core) and `CONFIGFILE`. */
     data class RetroArch(override val packageName: String, val core: String) : EmulatorLaunch
 
@@ -24,13 +34,18 @@ sealed interface EmulatorLaunch {
         val extra: String? = null,
         val categories: List<String> = emptyList(),
         val clearTask: Boolean = false,
+        override val extensions: Set<String>? = null,
     ) : EmulatorLaunch
 
-    /** An activity given the ROM's file path on storage in a string [extra] (ES-DE's `%ROM%`). */
-    data class FilePath(
+    /**
+     * An activity given the ROM's path on storage in a string extra (Banana Native's frontend launch: `-e game <path>`;
+     * ES-DE's `%ROM%`), in a fresh task with [clearTask] (Winlator, as ES-DE starts it).
+     */
+    data class Path(
         override val packageName: String,
         val activity: String,
         val extra: String,
+        override val extensions: Set<String>? = null,
         val clearTask: Boolean = false,
     ) : EmulatorLaunch
 }
@@ -69,23 +84,37 @@ object Emulation {
     private val XENDROID = listOf("xendroid.compose.fork", "xendroid.compose").map { EmulatorLaunch.Saf(it, "xendroid.compose.EmulatorHostActivity") }
     // Winlator Cmod and its builds: a .desktop shortcut Winlator made (it names the container) opens by its file path
     private val WINLATOR = listOf("com.winlator.cmod", "com.winlator.vanilla", "com.ludashi.benchmark").map {
-        EmulatorLaunch.FilePath(it, "com.winlator.cmod.XServerDisplayActivity", "shortcut_path", clearTask = true)
+        EmulatorLaunch.Path(it, "com.winlator.cmod.XServerDisplayActivity", "shortcut_path", clearTask = true)
     }
-    // Eden and its builds take the game as the intent's data, with the action ES-DE uses; then Kenji-NX and Skyline. (Not
-    // the Eden builds ES-DE also lists under Genshin Impact's package name: that would make the real game an emulator.)
-    private val SWITCH = listOf(
-        "dev.eden.eden_emulator", "dev.legacy.eden_emulator", "dev.eden.eden_emulator.nightly", "dev.legacy.eden_emulator.nightly",
-    ).map { EmulatorLaunch.Saf(it, "org.yuzu.yuzu_emu.activities.EmulationActivity", "android.nfc.action.TECH_DISCOVERED") } + listOf(
-        EmulatorLaunch.Saf("org.kenjinx.android", "org.kenjinx.android.MainActivity", "org.kenjinx.android.LAUNCH_GAME", "bootPath"),
-        EmulatorLaunch.Saf("skyline.emu", "emu.skyline.EmulationActivity"),
-    )
     private val CEMU = listOf("info.cemu.cemu", "info.cemu.Cemu").map { EmulatorLaunch.Saf(it, "$it.emulation.EmulationActivity") }
     // aPS3e opens an ISO by its document; ARMSX3 and EmuCoreC by its path
     private val PS3 = listOf("aenu.aps3e.premium", "aenu.aps3e").map {
         EmulatorLaunch.Saf(it, "aenu.aps3e.EmulatorActivity", "aenu.intent.action.APS3E", "iso_uri")
     } + listOf(
-        EmulatorLaunch.FilePath("com.armsx3", "com.armsx2.Main", "path"),
-        EmulatorLaunch.FilePath("com.sbro.emucorec", "com.sbro.emucorec.core.ps3.Emulator", "gamePath"),
+        EmulatorLaunch.Path("com.armsx3", "com.armsx2.Main", "path"),
+        EmulatorLaunch.Path("com.sbro.emucorec", "com.sbro.emucorec.core.ps3.Emulator", "gamePath"),
+    )
+
+    // Switch games as native ports (android/FRONTENDS.md, peanuts/docs/LAUNCHERS.md): the exported `<package>.Launch` alias
+    // takes the `.nup` (or Peanuts' `.nutshell` entry) by its path in the extra `game`; Peanuts reads both, Banana only `.nup`
+    private const val PEANUTS_NATIVE = "dev.nxnative.android.peanuts"
+    private const val BANANA_NATIVE = "dev.bananative.android"
+    private val NATIVE_SWITCH = listOf(
+        EmulatorLaunch.Path(PEANUTS_NATIVE, "$PEANUTS_NATIVE.Launch", "game", setOf("nup", "nutshell", "nsp")),
+        EmulatorLaunch.Path(BANANA_NATIVE, "$BANANA_NATIVE.Launch", "game", setOf("nup", "nsp")),
+    )
+
+    // Eden and its Eden Duo fork (Eden's docs/user/ThirdParty.md, ES-DE's rule): the yuzu activity, given the game's
+    // document with the action ES-DE uses; they play dumps, not the native ports' .nup
+    private const val EDEN = "dev.eden.eden_emulator"
+    private const val EDEN_DUO = "dev.igawa6.edenduo"
+    // then Eden's other builds ES-DE knows (legacy, nightly: not the ones under Genshin Impact's package name, which would
+    // make the real game an emulator), Kenji-NX and Skyline, all for dumps
+    private val EDEN_FAMILY = listOf(EDEN, EDEN_DUO, "dev.legacy.eden_emulator", "$EDEN.nightly", "dev.legacy.eden_emulator.nightly").map {
+        EmulatorLaunch.Saf(it, "org.yuzu.yuzu_emu.activities.EmulationActivity", "android.nfc.action.TECH_DISCOVERED", extensions = setOf("nsp", "xci"))
+    } + listOf(
+        EmulatorLaunch.Saf("org.kenjinx.android", "org.kenjinx.android.MainActivity", "org.kenjinx.android.LAUNCH_GAME", "bootPath", extensions = setOf("nsp", "xci")),
+        EmulatorLaunch.Saf("skyline.emu", "emu.skyline.EmulationActivity", extensions = setOf("nsp", "xci")),
     )
 
     val systems: List<EmuSystem> = listOf(
@@ -96,6 +125,8 @@ object Emulation {
         EmuSystem("gbc", "Game Boy Color", setOf("gbc"), setOf("gbc"), retroArch("gambatte"), setOf("gbc")),
         EmuSystem("gba", "Game Boy Advance", setOf("gba"), setOf("gba"), retroArch("mgba"), setOf("gba")),
         EmuSystem("nds", "Nintendo DS", setOf("nds"), setOf("nds"), listOf(MELONDS, MELONDS_DUALDS) + retroArch("melondsds"), setOf("nds")),
+        // a dump plays in Eden first, a native port's .nup only in Peanuts or Banana ([EmulatorLaunch.extensions])
+        EmuSystem("switch", "Nintendo Switch", setOf("switch", "nx", "banananative", "peanutsnative"), setOf("nup", "nutshell", "nsp", "xci"), EDEN_FAMILY + NATIVE_SWITCH, setOf("switch", "switch-2")),
         EmuSystem("n3ds", "Nintendo 3DS", setOf("n3ds", "3ds"), setOf("3ds", "cci", "cxi", "3dsx", "app"), listOf(AZAHAR), setOf("3ds")),
         EmuSystem("gc", "GameCube", setOf("gc", "gamecube"), setOf("iso", "gcm", "gcz", "rvz", "ciso"), DOLPHIN, setOf("ngc")),
         EmuSystem("wii", "Wii", setOf("wii"), setOf("iso", "wbfs", "wad", "rvz"), DOLPHIN, setOf("wii")),
@@ -103,8 +134,6 @@ object Emulation {
         EmuSystem("ps2", "PlayStation 2", setOf("ps2"), setOf("chd", "iso", "cso", "gz"), listOf(NETHERSX2, ARMSX2), setOf("ps2")),
         // disc images only: an unpacked game's folder isn't one file to list
         EmuSystem("ps3", "PlayStation 3", setOf("ps3"), setOf("iso"), PS3, setOf("ps3")),
-        // games and homebrew; a game's .nca pieces aren't games of their own
-        EmuSystem("switch", "Nintendo Switch", setOf("switch"), setOf("nsp", "xci", "nro"), SWITCH, setOf("switch")),
         EmuSystem("wiiu", "Wii U", setOf("wiiu"), setOf("wua", "wud", "wux", "wuhb", "rpx"), CEMU, setOf("wiiu")),
         // disc images only: an unpacked game's .xex files (one per mode or mod) would each show as a game
         EmuSystem("xbox360", "Xbox 360", setOf("xbox360"), setOf("iso", "zar"), XENDROID, setOf("xbox360")),
@@ -156,9 +185,12 @@ object Emulation {
     fun installedEmulator(system: EmuSystem, packageManager: PackageManager): EmulatorLaunch? =
         system.emulators.firstOrNull { Integrations.isInstalled(packageManager, it.packageName) }
 
-    /** Every installed emulator for [system], best first. */
-    fun installedEmulators(system: EmuSystem, packageManager: PackageManager): List<EmulatorLaunch> =
-        system.emulators.filter { Integrations.isInstalled(packageManager, it.packageName) }
+    /** Every installed emulator for [system] that opens [fileName] (null: any file), best first. */
+    fun installedEmulators(system: EmuSystem, packageManager: PackageManager, fileName: String? = null): List<EmulatorLaunch> =
+        system.emulators.filter { it.opens(fileName) && Integrations.isInstalled(packageManager, it.packageName) }
+
+    /** A ROM's file name from its document id (`primary:ROMs/switch/Game.nsp` is `Game.nsp`). */
+    fun fileNameOf(documentId: String?): String? = documentId?.substringAfterLast('/')?.substringAfterLast(':')?.takeIf { it.isNotBlank() }
 
     /**
      * The emulator a game plays in: its own choice ([gameChoice]), else its system's ([systemChoice]), else the first
@@ -169,11 +201,14 @@ object Emulation {
         isInstalled: (String) -> Boolean,
         gameChoice: String? = null,
         systemChoice: String? = null,
+        fileName: String? = null,
     ): EmulatorLaunch? {
+        // only one that opens this file (Eden can't open a native port's .nup, Peanuts not an .xci)
+        val able = system.emulators.filter { it.opens(fileName) }
         for (choice in listOfNotNull(gameChoice, systemChoice)) {
-            system.emulators.firstOrNull { it.packageName == choice && isInstalled(it.packageName) }?.let { return it }
+            able.firstOrNull { it.packageName == choice && isInstalled(it.packageName) }?.let { return it }
         }
-        return system.emulators.firstOrNull { isInstalled(it.packageName) }
+        return able.firstOrNull { isInstalled(it.packageName) }
     }
 
     /** The emulator app's name for players: RetroArch, DuckStation... (its package when Lumen doesn't know it). */
@@ -188,6 +223,9 @@ object Emulation {
         packageName == "me.magnum.melondualds" -> "melonDS DualDS"
         packageName == "com.flycast.emulator" -> "Flycast"
         packageName == "org.azahar_emu.azahar" -> "Azahar"
+        packageName == PEANUTS_NATIVE -> "Peanuts Native"
+        packageName == BANANA_NATIVE -> "Banana Native"
+        packageName == EDEN_DUO -> "Eden Duo"
         packageName == "xendroid.compose.fork" -> "XenDroid+"
         packageName == "xendroid.compose" -> "XenDroid"
         packageName.contains("eden_emulator") && packageName.endsWith(".nightly") -> "Eden Nightly"
@@ -234,6 +272,17 @@ object Emulation {
                 .putExtra("CONFIGFILE", "/storage/emulated/0/Android/data/${emulator.packageName}/files/retroarch.cfg")
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
+        is EmulatorLaunch.Path -> {
+            val path = requireNotNull(storagePath(documentId)) { "$title isn't on this device's storage, so ${emulatorName(emulator.packageName)} can't open it" }
+            val intent = Intent(Intent.ACTION_VIEW)
+                .setComponent(ComponentName(emulator.packageName, emulator.activity))
+                .putExtra(emulator.extra, path)
+            // a Peanuts frontend entry (`<name> [<title ID>].nutshell`) is a game already on its Home: its title ID too, which
+            // every version reads (seen on the Odin: a Peanuts build without .nutshell support took the entry for a dump)
+            nutshellTitleId(path)?.let { intent.putExtra("title_id", it) }
+            if (emulator.clearTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            intent
+        }
         is EmulatorLaunch.Saf -> {
             val intent = Intent(emulator.action).setComponent(ComponentName(emulator.packageName, emulator.activity))
             emulator.categories.forEach(intent::addCategory)
@@ -246,13 +295,12 @@ object Emulation {
             if (emulator.clearTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        is EmulatorLaunch.FilePath -> {
-            val path = requireNotNull(storagePath(documentId)) { "$title isn't on this device's storage, so ${emulatorName(emulator.packageName)} can't open it" }
-            Intent(Intent.ACTION_MAIN)
-                .setComponent(ComponentName(emulator.packageName, emulator.activity))
-                .putExtra(emulator.extra, path)
-                .apply { if (emulator.clearTask) addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP) }
-        }
+    }
+
+    /** The title ID in a Peanuts frontend entry's name (`Game [0100F43008C44000].nutshell`), or null. */
+    fun nutshellTitleId(path: String): String? {
+        if (!path.endsWith(".nutshell", ignoreCase = true)) return null
+        return Regex("""\[([0-9A-Fa-f]{16})]""").findAll(path.substringAfterLast('/')).lastOrNull()?.groupValues?.get(1)?.uppercase()
     }
 
     const val EXTRA_SYSTEM = "system"
@@ -271,13 +319,15 @@ object Emulation {
 class EmulationSource(
     private val context: android.content.Context,
     private val choicesProvider: suspend () -> EmulatorChoices = { EmulatorChoices() },
+    /** Games on a server (RomM, [dev.odinportal.lumen.core.romm.RomMLibrary]), given the ROMs folder's file names by system. */
+    private val serverGames: suspend (Map<String, Set<String>>) -> List<DiscoveredGame> = { emptyList() },
     private val treeUriProvider: suspend () -> String?,
 ) : LibrarySource {
     override val source = GameSource.EMULATION
     override val providerPackage: String? = null
 
     override suspend fun discover(): List<DiscoveredGame> {
-        val treeUriString = treeUriProvider() ?: return emptyList()
+        val treeUriString = treeUriProvider() ?: return serverGames(emptyMap())
         val tree = SafTree(context, Uri.parse(treeUriString))
         check(tree.hasReadGrant()) { "Lumen lost access to the ROMs folder. Pick the folder again." }
         val pm = context.packageManager
@@ -291,7 +341,10 @@ class EmulationSource(
                 games += entry(system, doc.id, doc.name, tree.documentUri(doc.id).toString(), choices, isInstalled)
             }
         }
-        return games
+        val local = games.groupBy({ it.launchExtras[Emulation.EXTRA_SYSTEM].orEmpty() }) {
+            Emulation.fileNameOf(it.launchExtras[Emulation.EXTRA_DOCUMENT_ID]).orEmpty().lowercase()
+        }.mapValues { it.value.toSet() }
+        return games + serverGames(local)
     }
 
     private fun collect(tree: SafTree, folderId: String, system: EmuSystem, depth: Int): List<SafTree.Document> {
@@ -324,7 +377,7 @@ class EmulationSource(
             isInstalled: (String) -> Boolean,
         ): DiscoveredGame {
             val id = GameIds.rom(system.id, documentId)
-            val emulator = Emulation.resolveEmulator(system, isInstalled, choices.games[id], choices.systems[system.id])
+            val emulator = Emulation.resolveEmulator(system, isInstalled, choices.games[id], choices.systems[system.id], fileName)
             return DiscoveredGame(
                 id = id,
                 title = Emulation.titleOf(fileName),

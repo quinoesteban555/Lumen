@@ -1,6 +1,6 @@
 Sounds: Selene's own and menu sounds from SQUARE ENIX games, (c) SQUARE ENIX.
 
-Menu sounds from SQUARE ENIX games, (c) SQUARE ENIX: OpenPanel.wav (a menu or panel opening), LoginSelect.wav (finishing setup), GameStarting.wav (pressing Play), GameReady.wav (the game is up), activation.wav (confirm), CloseAdditionalView.wav (back / close) and Alert.wav (something went wrong). They come from FINAL FANTASY VII REMAKE, FINAL FANTASY XVI, CRISIS CORE and KINGDOM HEARTS III. They are not free to reuse: they are bundled as Selene bundles them and will be replaced if asked.
+Menu sounds from SQUARE ENIX games, (c) SQUARE ENIX: OpenPanel.wav (a menu or panel opening), LoginSelect.wav (finishing setup), GameStarting.wav (pressing Play), GameReady.wav (the game is up), activation.wav (confirm), CloseAdditionalView.wav (back / close) and Alert.wav (something went wrong). They come from FINAL FANTASY VII REMAKE, FINAL FANTASY XVI, CRISIS CORE and KINGDOM HEARTS III. OpenPanel.wav, activation.wav and CloseAdditionalView.wav are made a little louder. They are not free to reuse: they are bundled as Selene bundles them and will be replaced if asked.
 
 Selene's own sounds (MIT, Matthew Silva): navigation.wav (moving), Boot.wav (start-up), Success.wav (something done) and Key.wav (switches), synthesized by Selene's tools/make_sounds.py. Copyright (c) 2026 Matthew Silva, MIT License.
 
@@ -21,3 +21,19 @@ Sample home: third_party/sample holds Steam store art, used only in the theme an
 Icons: Material Symbols Rounded by Google (https://github.com/google/material-design-icons), Apache License 2.0 (licenses/Apache-2.0.txt), as res/drawable/ic_sym_*.xml. The screenshot, Do Not Disturb, Wi-Fi and Bluetooth icons (ic_sym_screenshot, ic_sym_do_not_disturb, ic_sym_wifi, ic_sym_wifi_off, ic_sym_bluetooth) are the Android Open Source Project's own system icons (frameworks/base), Copyright The Android Open Source Project, Apache License 2.0 (licenses/Apache-2.0.txt).
 
 Avatars: third_party/avatars are Selene's profile pictures (re-encoded to 192x192). The JPEGs are Xbox gamer pictures from Microsoft's public gamerpic server (`<pack>-<number>.jpg` matches the original file names); they remain the property of Microsoft and the respective game publishers. The WebPs are the animated GIFs Selene ships, re-encoded to animated WebP. None are covered by Lumen's MIT license; rights holders can ask for removal.
+
+Art Book: artbook/ (outside third_party) holds the system artwork and logos of Art Book Next by Anthony Caccese (https://github.com/anthonycaccese/art-book-next-es-de; most logos modified from Dan Patrick's redrawn console logos, some artwork by theUnBurn), licensed CC BY-NC-SA 2.0, not covered by Lumen's MIT license. Details and full credits: artbook/LICENSE.txt.
+
+Art Book panel art replaced with pixel art (2026-12-07), cut to Art Book's panel shape (artbook/art/):
+  steam.webp: "Cyberpunk Street Environment" by ansimuz.com, CC-BY 3.0, https://opengameart.org/content/cyberpunk-street-environment
+  desktop.webp: "Battle Background: Hazy Hills" made by ansimuz.com, CC-BY 3.0, https://opengameart.org/content/battle-background-hazy-hills-0
+  android.webp: "Magical Road" by ansimuz, CC0, https://opengameart.org/content/magical-road-pixel-art-environment
+  dreamcast.webp: "Warped Ocean View" by ansimuz, CC0, https://opengameart.org/content/warped-ocean-view
+  n64.webp: "Sunnyland Forest of Illusion" by ansimuz, CC0, https://opengameart.org/content/sunnyland-forest-of-illusion
+  nds.webp: "Warped Miami Synth" by ansimuz, CC0, https://opengameart.org/content/warped-miami-synth
+  windows.webp: "City Parallax Pixel Art" by Gustavo Saraiva, CC0, https://opengameart.org/content/city-parallax-pixel-art
+  n3ds.webp: "Background clouds and mountains parallax" by FabinhoSC, CC0, https://opengameart.org/content/background-clouds-and-mountains-parallax
+  ps2.webp: "Cethiel's Desert Background Redux" by Emcee Flesher after Cethiel, CC0, https://opengameart.org/content/cethiels-desert-background-redux
+  switch.webp: "Underground Sidescroller Background" by Emcee Flesher (superpowers-html5.com), CC0, https://opengameart.org/content/underground-sidescroller-background
+  wii.webp: "Old Frogatto Clouds" by Jetrel, CC0, https://opengameart.org/content/old-frogatto-clouds
+These eleven files are not Art Book Next's; their own licences above apply, not CC BY-NC-SA.

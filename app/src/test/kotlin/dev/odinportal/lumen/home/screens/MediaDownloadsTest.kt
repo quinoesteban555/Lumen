@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import dev.odinportal.lumen.core.metadata.IngestPolicy
 import dev.odinportal.lumen.core.metadata.IngestState
 import dev.odinportal.lumen.core.settings.MediaConsent
 import dev.odinportal.lumen.core.settings.MediaDownloads
@@ -58,6 +59,8 @@ class MediaDownloadsTest {
 
     @After
     fun tearDown() {
+        // (the pure copy and layout tests start no shell)
+        if (!::router.isInitialized) return
         router.reset()
         scope.cancel()
     }
@@ -176,6 +179,25 @@ class MediaDownloadsTest {
         assertNull(controller.downloadCard)
     }
 
+    /** User, 2026-12-07: "two notifications showing up" (the media card and a notice, stacked). One at a time. */
+    @Test
+    fun aNoticeTakesTheSpotAndTheCardComesBackAfter() {
+        start(MediaDownloads(consent = MediaConsent.ALLOWED))
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Running(done = 1, total = 4, currentTitle = "Hades") }
+        compose.waitForIdle()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).assertExists()
+
+        compose.runOnUiThread { controller.showNotice("SteamGridDB", "Square art needs a key") }
+        compose.waitForIdle()
+        compose.onNodeWithTag(dev.odinportal.lumen.home.ui.NOTICE_TAG).assertExists()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).assertDoesNotExist()
+
+        compose.runOnUiThread { controller.dismissNotice() }
+        compose.waitForIdle()
+        compose.onNodeWithTag(dev.odinportal.lumen.home.ui.NOTICE_TAG).assertDoesNotExist()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).assertExists()
+    }
+
     @Test
     fun withProgressCardsOffNoDownloadCardShows() {
         start(MediaDownloads(consent = MediaConsent.ALLOWED))
@@ -253,6 +275,135 @@ class MediaDownloadsTest {
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(1, shell.mediaStorage.cleared)
         assertEquals(0L, controller.mediaBytes)
+    }
+
+    /** Pause downloads keeps a card up that says so; a tap on it opens Settings > Downloads on Resume. */
+    @Test
+    fun aPausedPassKeepsItsCardAndATapOpensDownloadSettings() {
+        start(MediaDownloads(consent = MediaConsent.ALLOWED, paused = true))
+
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Paused(IngestPolicy.PAUSE_USER, done = 11, total = 40) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).assertExists()
+        compose.onNodeWithText("Paused · 12 of 40").assertExists()
+        assertEquals(11f / 40f, controller.downloadCard!!.fraction)
+
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).performClick()
+        compose.waitForIdle()
+        assertEquals(Destination.Settings, controller.navigator.current.destination)
+        compose.onNodeWithTag(DownloadSettingsKeys.STATUS).assertExists()
+        compose.onNodeWithText("Paused · 12 of 40").assertExists()
+        compose.onNodeWithText("Resume downloads").assertExists()
+        // focus is on Resume: A resumes
+        afterGuard()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(downloads.paused)
+        assertEquals(MediaConsent.ALLOWED, downloads.consent)
+    }
+
+    /** A running pass's card opens Settings > Downloads too; a game, the screen or going offline hide it. */
+    @Test
+    fun aTapOnTheRunningCardOpensDownloadSettingsAndOtherPausesHideIt() {
+        start(MediaDownloads(consent = MediaConsent.ALLOWED))
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Running(done = 11, total = 40, currentTitle = "Hades") }
+        compose.waitForIdle()
+        compose.onNodeWithTag(DOWNLOAD_CARD_TAG).performClick()
+        compose.waitForIdle()
+        assertEquals(Destination.Settings, controller.navigator.current.destination)
+        compose.onNodeWithText("Downloading · 12 of 40").assertExists()
+        afterGuard()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertTrue("A on Pause pauses", downloads.paused)
+
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Paused(IngestPolicy.PAUSE_OFFLINE) }
+        compose.waitForIdle()
+        assertNull(controller.downloadCard)
+        // stopped while paused: no "Downloaded"
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Paused(IngestPolicy.PAUSE_USER, done = 3, total = 40) }
+        compose.waitForIdle()
+        assertTrue(controller.downloadCard!!.paused)
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Idle }
+        compose.waitForIdle()
+        assertNull(controller.downloadCard)
+    }
+
+    /** Settings > Downloads: the status row follows the pass, Pause / Resume flips the stored flag, both go with downloads off. */
+    @Test
+    fun settingsShowsTheStatusAndPausesAndResumes() {
+        start(MediaDownloads(consent = MediaConsent.ALLOWED))
+        compose.runOnUiThread { controller.navigate(Destination.Settings) }
+        compose.waitForIdle()
+        compose.showSettingsRow(DownloadSettingsKeys.STATUS)
+        compose.onNodeWithText("Up to date").assertExists()
+
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Running(done = 11, total = 40, currentTitle = "Hades") }
+        compose.waitForIdle()
+        compose.onNodeWithText("Downloading · 12 of 40").assertExists()
+
+        clickRow(DownloadSettingsKeys.PAUSE)
+        assertTrue(downloads.paused)
+        compose.runOnUiThread { shell.metadata.ingest.value = IngestState.Paused(IngestPolicy.PAUSE_USER, done = 11, total = 40) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Paused · 12 of 40").assertExists()
+        compose.onNodeWithText("Resume downloads").assertExists()
+
+        clickRow(DownloadSettingsKeys.PAUSE)
+        assertFalse(downloads.paused)
+        compose.onNodeWithText("Pause downloads").assertExists()
+
+        compose.runOnUiThread { shell.mediaStorage.state.value = MediaDownloads(consent = MediaConsent.NOT_NOW) }
+        compose.waitForIdle()
+        compose.onNodeWithTag(DownloadSettingsKeys.STATUS).assertDoesNotExist()
+        compose.onNodeWithTag(DownloadSettingsKeys.PAUSE).assertDoesNotExist()
+    }
+
+    /** A pause counts as changed (Settings > Changed) and sits in Downloads under the status. */
+    @Test
+    fun aPauseShowsInChangedAndTheRowsSitInDownloads() {
+        val d = dev.odinportal.lumen.home.shell.ShellPreferenceDefaults
+        fun changed(downloads: MediaDownloads) = changedSettings(
+            dev.odinportal.lumen.core.settings.UiSettings(), downloads, d.SWAP_CONFIRM_BACK, d.INTERFACE_SOUNDS, d.SOUND_VOLUME,
+            d.TRAILER_SOUND, d.STORE_TRAILERS, d.GAME_SONGS, d.SONGS_WITHOUT_TRAILERS, d.MUSIC_VOLUME, d.SPOTLIGHT_ORDER,
+            dev.odinportal.lumen.home.shell.BatterySaver.WHEN_LOW, dev.odinportal.lumen.home.display.RefreshPolicy.DYNAMIC, d.HOME_MODE,
+        )
+        assertFalse(DownloadSettingsKeys.PAUSE in changed(MediaDownloads()))
+        assertTrue(DownloadSettingsKeys.PAUSE in changed(MediaDownloads(paused = true)))
+        assertEquals("Downloads", settingsSectionOf(DownloadSettingsKeys.STATUS))
+        assertEquals("Downloads", settingsSectionOf(DownloadSettingsKeys.PAUSE))
+    }
+
+    /** Every Downloads row is listed under Downloads (an unlisted one fell to Advanced > More, user 2026-12-07). */
+    @Test
+    fun everyDownloadsRowSitsUnderDownloads() {
+        val keys = DownloadSettingsKeys::class.java.declaredFields
+            .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == String::class.java }
+            .map { it.get(null) as String }
+        assertTrue(DownloadSettingsKeys.INSTALLED_ONLY in keys)
+        keys.forEach { assertEquals(it, "Downloads", settingsSectionOf(it)) }
+    }
+
+    /** The Status row's bar: how far the pass is while it runs or is held, nothing when up to date. */
+    @Test
+    fun theStatusBarFillsAsGamesFinish() {
+        val on = MediaDownloads(consent = MediaConsent.ALLOWED)
+        assertEquals(0.25f, mediaDownloadProgress(IngestState.Running(10, 40, "Hades"), on)!!, 0.001f)
+        assertEquals(0.5f, mediaDownloadProgress(IngestState.Paused("Paused by you", 20, 40), on.copy(paused = true))!!, 0.001f)
+        assertNull(mediaDownloadProgress(IngestState.Idle, on))
+        assertNull(mediaDownloadProgress(IngestState.Paused("Offline"), on))
+        assertNull(mediaDownloadProgress(IngestState.Running(1, 4, null), MediaDownloads(consent = MediaConsent.NOT_NOW)))
+    }
+
+    /** The status row's copy for every state. */
+    @Test
+    fun theStatusLineSaysHowFarThePassIs() {
+        val on = MediaDownloads(consent = MediaConsent.ALLOWED)
+        assertEquals("Up to date", mediaDownloadStatus(IngestState.Idle, on))
+        assertEquals("Downloading · 1 of 4", mediaDownloadStatus(IngestState.Running(0, 4, "A"), on))
+        assertEquals("Offline", mediaDownloadStatus(IngestState.Paused(IngestPolicy.PAUSE_OFFLINE), on))
+        assertEquals("Up to date", mediaDownloadStatus(IngestState.Paused(IngestPolicy.PAUSE_GAME_RUNNING), on))
+        assertEquals("Paused · 4 of 4", mediaDownloadStatus(IngestState.Paused(IngestPolicy.PAUSE_USER, 3, 4), on.copy(paused = true)))
+        assertEquals("Paused", mediaDownloadStatus(IngestState.Paused(IngestPolicy.PAUSE_USER), on.copy(paused = true)))
+        assertNull(mediaDownloadStatus(IngestState.Idle, MediaDownloads(consent = MediaConsent.NOT_NOW, paused = true)))
     }
 
     private fun openSettingsRow(key: String) {

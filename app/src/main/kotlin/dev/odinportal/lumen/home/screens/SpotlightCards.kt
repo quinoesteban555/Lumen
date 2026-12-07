@@ -426,7 +426,7 @@ private fun ShowcaseTile(
     val wPx = scale.px(SHOWCASE_WIDTH * 1.04f).toInt()
     val hPx = scale.px(SHOWCASE_HEIGHT * 1.04f).toInt()
     Box(modifier.lumenFocusable(focus, focusKey, entry.open, tapActivatesUnfocused = false, onFocusChanged = { focused = it })) {
-        SeleneTile(SHOWCASE_WIDTH, SHOWCASE_HEIGHT, 14f, focused, focusScale = 1.04f) {
+        SeleneTile(SHOWCASE_WIDTH, SHOWCASE_HEIGHT, 14f, focused, focusScale = 1.04f, keepRound = true) {
             val picture = entry.image
             val stillUri = entry.still
             when {

@@ -92,7 +92,7 @@ class GameNativeCompatStatTest {
 
     @Test
     fun collectionShowsAKnownGameNativeVerdict() {
-        start(ballXPit, mapOf("STEAM_2062430" to GameNativeVerdict.BROKEN), HomeMode.LIBRARY)
+        start(ballXPit, mapOf("STEAM_2062430" to GameNativeVerdict.BROKEN), HomeMode.SHELF)
         assertShown("Broken")
     }
 
@@ -121,7 +121,7 @@ class GameNativeCompatStatTest {
     @Test
     fun anAndroidGameShowsNothing() {
         val android = ballXPit.copy(id = "android:com.example.ballxpit", source = GameSource.ANDROID_NATIVE)
-        val compat = start(android, listed, HomeMode.LIBRARY)
+        val compat = start(android, listed, HomeMode.SHELF)
         assertHidden()
         assertEquals(0, compat.refreshes)
     }

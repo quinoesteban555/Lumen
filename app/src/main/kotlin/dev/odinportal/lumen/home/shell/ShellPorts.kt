@@ -13,8 +13,37 @@ import dev.odinportal.lumen.privileged.PackageRunState
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Selene's two home views, switched with View/Select. */
-enum class HomeMode { SPOTLIGHT, LIBRARY }
+/**
+ * The home layouts, in the picker's order (Settings > Home Screen > Layout, the menu's Layout, View/Select steps through
+ * them). [storageId] is what preferences, profiles and backups keep: Shelf was "Library" before the grid took that name,
+ * so its id stays "LIBRARY" and existing choices carry over unchanged. A new layout needs an entry here (a new, unique
+ * [storageId]), its content in HomeScreen's `when (m)`, its game focus key in `HomeKeys.game` and its keys' handling in
+ * HomeScreen's input.
+ */
+enum class HomeMode(val label: String, val storageId: String) {
+    SPOTLIGHT("Spotlight", "SPOTLIGHT"),
+
+    /** PS5-style Game Library: filter tabs, a count and sort line, a grid of square tiles. */
+    LIBRARY("Library", "GAME_LIBRARY"),
+
+    /** Selene's Collection view: the game's art, logo and figures over one row of covers. */
+    SHELF("Shelf", "LIBRARY"),
+
+    /** Art Book Next's system view: a carousel of slanted panels, one per source, console and collection (ArtBookMode.kt). */
+    ART_BOOK("Art Book", "ART_BOOK"),
+    ;
+
+    /** The next layout (View/Select and the menu's Layout step through them). */
+    fun next(): HomeMode = entries[(ordinal + 1) % entries.size]
+
+    /** What builds before the layout picker read [storageId] from the old key: Spotlight for any layout they don't know. */
+    val legacyId: String get() = if (this == SHELF) SHELF.storageId else SPOTLIGHT.storageId
+
+    companion object {
+        /** A stored id (also the old enum names: "LIBRARY" was today's Shelf); null when unknown. */
+        fun fromStorage(id: String?): HomeMode? = entries.firstOrNull { it.storageId == id }
+    }
+}
 
 /** App-local preferences that core's UiSettings does not cover. */
 /** What each [ShellPreferences] value is until the user changes it (Settings' Changed group and Reset compare with these). */
@@ -38,6 +67,7 @@ object ShellPreferenceDefaults {
     const val HOME_START_TAB = "ALL"
     const val HOME_START_FILTER = "ALL"
     const val START_UP_ANIMATION = true
+    const val LOADING_SCREEN = true
 }
 
 /** [ShellPreferences.homeStartTab]'s value for the source tab the home was last on. */
@@ -47,6 +77,9 @@ interface ShellPreferences {
     val swapConfirmBack: StateFlow<Boolean>
     val onboardingDone: StateFlow<Boolean>
     val homeMode: StateFlow<HomeMode>
+
+    /** The layout View/Select switches to from Spotlight: the last other layout chosen (Shelf until one is). */
+    val otherHomeMode: HomeMode
     val interfaceSounds: StateFlow<Boolean>
 
     /** Interface sound volume, 0-100 (Selene's `soundvolume`). */
@@ -98,6 +131,13 @@ interface ShellPreferences {
 
     /** Settings > Start-up > Start-up animation: Spotlight's fly-in the first time it shows after Lumen starts. */
     val startUpAnimation: StateFlow<Boolean>
+
+    /**
+     * Settings > Loading screen over games: Lumen covers launches and keeps its loading-screen service on (turning it on
+     * itself through Shizuku). Off: no cover, and Lumen never turns the service on.
+     */
+    val loadingScreen: StateFlow<Boolean>
+    fun setLoadingScreen(enabled: Boolean)
     fun setHomeStartTab(tab: String)
     fun setLastHomeTab(tab: String)
     fun setHomeStartFilter(filter: String)
@@ -141,6 +181,12 @@ interface LaunchCoverPort {
     fun isTurnedOn(): Boolean
 
     /**
+     * [canCoverGames], waiting a moment for a service that is on but not bound yet (Lumen's process just started, and
+     * Android binds the service a moment after): without the wait the game opened with no cover over it.
+     */
+    suspend fun awaitCover(): Boolean = canCoverGames()
+
+    /**
      * Fades the cover in for [game], then calls [launch] behind it; a false return (it didn't start) drops the cover.
      * [onShowing] runs when the game itself is on screen and the cover fades into it (Selene's GameReady chime).
      */
@@ -166,11 +212,28 @@ interface LaunchCoverPort {
     /** The player was asked to turn the service back on: not again until Lumen starts again. */
     fun serviceLostAsked() = Unit
 
+    /** A privileged backend may be able to turn the service on ([turnOn] is worth trying). */
+    fun mayTurnOnItself(): Boolean = false
+
     /**
-     * D-4: puts the lost service back on through the privileged backend (Shizuku), with no question. True when it is on
-     * again; false when no backend could (the player is asked instead).
+     * Puts the service on through the privileged backend (Shizuku), with no question, writing only Lumen's own component.
+     * [ServiceTurnOn.ON] once it is on; otherwise why not.
      */
-    suspend fun turnBackOn(): Boolean = false
+    suspend fun turnOn(): ServiceTurnOn = ServiceTurnOn.NO_BACKEND
+
+    /** Asks Shizuku to allow Lumen (the backend that writes the service's setting). */
+    fun askShizukuPermission() = Unit
+}
+
+/** What [LaunchCoverPort.turnOn] found. */
+enum class ServiceTurnOn {
+    ON,
+
+    /** Shizuku is there but hasn't allowed Lumen yet: once it does, Lumen turns the service on itself. */
+    NEEDS_SHIZUKU_PERMISSION,
+
+    /** No backend could write it: only Android's accessibility settings can. */
+    NO_BACKEND,
 }
 
 object NoLaunchCover : LaunchCoverPort {
@@ -358,9 +421,16 @@ interface SystemActions {
 
     /** Android's own uninstall confirmation for [packageName]. False when it couldn't be opened. */
     fun uninstallApp(packageName: String): Boolean
+
+    /** Whether the screen is on; off means Lumen left the screen because the Odin went to sleep. */
+    fun screenOn(): Boolean = true
+
+    /** Keeps the game media downloads going while the Odin sleeps, or lets go. */
+    fun keepDownloadingAsleep(on: Boolean) = Unit
 }
 
-data class InstalledApp(val label: String, val packageName: String)
+/** [category]: Android's ApplicationInfo.category for the app (-1: none given). */
+data class InstalledApp(val label: String, val packageName: String, val category: Int = -1)
 
 /** The user's optional SteamGridDB API key. Core stores it encrypted; it is never logged or shown back. */
 interface ArtworkKeys {
@@ -427,6 +497,9 @@ interface LibraryActions {
     suspend fun setFavourite(id: String, favourite: Boolean)
     suspend fun setHidden(id: String, hidden: Boolean)
 
+    /** Any app as a game (an emulator, a recomp, a port): its library id, or null when it can't be opened. */
+    suspend fun addAppAsGame(packageName: String): String? = null
+
     /** The player's own name for a game, shown everywhere instead of the found one; blank or null: the found name again. */
     suspend fun setCustomTitle(id: String, title: String?)
 
@@ -462,7 +535,8 @@ interface LibraryActions {
     val emulatorChoices: StateFlow<dev.odinportal.lumen.core.library.EmulatorChoices>
 
     /** The installed emulators (packages) for the system [systemId], best first. */
-    fun installedEmulators(systemId: String): List<String>
+    /** The installed emulators for [systemId] that open [fileName] (null: any file), best first. */
+    fun installedEmulators(systemId: String, fileName: String? = null): List<String>
 
     /** A system's default emulator; null: the first installed. Rescans. */
     suspend fun setSystemEmulator(systemId: String, packageName: String?)
@@ -570,6 +644,22 @@ interface OwnWallpapers {
     suspend fun readable(uri: String): Boolean
     suspend fun setFolder(treeUri: String)
     suspend fun clearFolder()
+
+    /**
+     * Settings > Look > Choose a picture (user, 2026-12-07): one picture from the system picker, kept with its read access
+     * and listed first among the player's wallpapers; its `content://` URI, or null when it couldn't be kept.
+     */
+    suspend fun addPicture(uri: String): String? = null
+}
+
+/** The system's document picker for one picture (ACTION_OPEN_DOCUMENT, any image type). */
+interface PicturePicker {
+    /** Opens it; [onPicked] gets the picture's URI unless the player cancels. False when none could be opened. */
+    fun pickPicture(onPicked: (String) -> Unit): Boolean
+}
+
+object NoPicturePicker : PicturePicker {
+    override fun pickPicture(onPicked: (String) -> Unit): Boolean = false
 }
 
 object NoOwnWallpapers : OwnWallpapers {
@@ -607,4 +697,23 @@ enum class BatterySaver(val label: String) {
     companion object {
         const val LOW_PERCENT = 20
     }
+}
+
+/** A RomM server's games ([dev.odinportal.lumen.core.romm.RomMLibrary]): set up in Game sources, installed into the ROMs folder. */
+interface RomMPort {
+    val state: kotlinx.coroutines.flow.StateFlow<dev.odinportal.lumen.core.romm.RomMState>
+
+    /** Null when the server took the login, else why not. */
+    suspend fun connect(address: String, username: String, secret: String): String?
+    suspend fun disconnect()
+
+    /** Downloads a RomM game into the ROMs folder; null when it's there, else why not. */
+    suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String?
+}
+
+object NoRomM : RomMPort {
+    override val state = kotlinx.coroutines.flow.MutableStateFlow(dev.odinportal.lumen.core.romm.RomMState(loaded = true))
+    override suspend fun connect(address: String, username: String, secret: String): String? = "RomM isn't available."
+    override suspend fun disconnect() = Unit
+    override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? = "RomM isn't available."
 }

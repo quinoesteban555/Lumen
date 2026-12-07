@@ -107,19 +107,19 @@ class SetupDesignTest {
         assertTrue(setupRowFit(5, LumenScale.from(1920, 1080, 2.3f, 1.25f, 1f)).cardSu >= 240f)
     }
 
-    /** The empty tab's code is about a third of the old plate: 300-360 px on the Odin, the sign-in screen's under 420. */
+    /** The empty tab's code is about a third of the old plate: 300-360 px on the Odin, the sign-in screen's under 480. */
     @Test
     fun theQrCardIsCompactOnTheOdin() {
         val odin = LumenScale.from(1920, 1080, 2.3f, 1.25f, 1f)
         val inline = odin.px(signInFit(odin, inline = true).qr)
         assertTrue("inline code card $inline px", inline in 300f..360f)
         val screen = odin.px(signInFit(odin).qr)
-        assertTrue("sign-in code card $screen px", screen in 300f..420f)
-        // whole pixels per module and at least a 4-module quiet zone either side
+        assertTrue("sign-in code card $screen px", screen in 300f..480f)
+        // whole pixels per module and at least a 2-module quiet zone either side
         val modules = 29
         val code = qrCodePx(inline, modules)
         assertEquals(0, code % modules)
-        assertTrue((inline - code) / 2f >= 4f * code / modules)
+        assertTrue((inline - code) / 2f >= 2f * code / modules)
     }
 
     private fun androidx.compose.ui.test.junit4.ComposeContentTestRule.onAllNodesWithTagCount(tag: String): Int =

@@ -42,9 +42,9 @@ class StoreStartTabTest {
     }
 
     @Test
-    fun itSitsInTheStoreSectionShowsInChangedAndIsBackedUp() {
-        assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.STORE_START_TAB))
-        assertEquals("Store", settingsSectionOf(SettingsKeys.STORE_START_TAB))
+    fun itSitsInTheStoreGroupShowsInChangedAndIsBackedUp() {
+        assertEquals(SettingsGroup.STORE, settingsGroupOf(SettingsKeys.STORE_START_TAB))
+        assertEquals(null, settingsSectionOf(SettingsKeys.STORE_START_TAB))
         val d = ShellPreferenceDefaults
         fun changed(tab: Int?) = changedSettings(
             UiSettings(), null, d.SWAP_CONFIRM_BACK, d.INTERFACE_SOUNDS, d.SOUND_VOLUME, d.TRAILER_SOUND, d.STORE_TRAILERS, d.GAME_SONGS,

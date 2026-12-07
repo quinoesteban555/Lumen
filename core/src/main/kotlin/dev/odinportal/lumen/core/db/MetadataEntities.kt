@@ -67,6 +67,9 @@ data class MetadataArtRow(
     val logoUri: String?,
 )
 
+/** A game matched to a Steam app: its id in [providerId]. */
+data class SteamMatchRow(val gameId: String, val providerId: String)
+
 data class ArtUsageRow(
     val gameId: String,
     val artBytes: Long,

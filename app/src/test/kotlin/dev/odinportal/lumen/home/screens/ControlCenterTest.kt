@@ -68,18 +68,38 @@ class ControlCenterTest {
         }
     }
 
-    /** User, 2026-12-05: Apps left of Search, Theme right of it, no Power; the bar opens on Search, in its middle. */
+    /**
+     * User, 2026-12-07: no Search in the menu (View is Search); Captures, Achievements and Activity instead, nine items,
+     * opening on Achievements in the middle. No Power.
+     */
     @Test
-    fun theMenuOpensOnSearchInTheMiddleWithAppsLeftAndNoPower() {
+    fun theMenuOpensOnAchievementsInTheMiddleWithNoSearchOrPower() {
         start()
         press(KeyEvent.KEYCODE_BUTTON_START)
-        compose.onNodeWithText("Search").assertExists()
+        compose.onNodeWithText("Achievements").assertExists()
+        compose.onNodeWithText("Search").assertDoesNotExist()
         compose.onNodeWithText("Power").assertDoesNotExist()
         val menu = ControlCenter(controller)
-        assertEquals(listOf("profile", "editProfile", "apps", "search", "settings", "theme", "sound"), menu.items().map { it.key })
-        assertEquals(3, menu.openIndex(menu.items()))
+        assertEquals(
+            listOf("profile", "editProfile", "apps", "captures", "achievements", "activity", "settings", "theme", "sound"),
+            menu.items().map { it.key },
+        )
+        assertEquals(4, menu.openIndex(menu.items()))
         press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(Destination.Search, controller.navigator.current.destination)
+        assertEquals(Destination.AchievementsHub, controller.navigator.current.destination)
+    }
+
+    /** User, 2026-12-07: the layout is chosen in Settings > Home Screen > Layout only, never from the menu. */
+    @Test
+    fun theMenuHasNoLayoutItemInAnyLayout() {
+        start()
+        for (mode in HomeMode.entries) {
+            compose.runOnUiThread { controller.setHomeMode(mode) }
+            compose.waitForIdle()
+            assertTrue("$mode", ControlCenter(controller).items().none { it.key == LAYOUT_ITEM })
+        }
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        compose.onNodeWithText("Layout").assertDoesNotExist()
     }
 
     @Test
@@ -87,7 +107,7 @@ class ControlCenterTest {
         start()
         press(KeyEvent.KEYCODE_BUTTON_START)
         compose.onNodeWithText("45%").assertExists()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, 3)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 4)
         press(KeyEvent.KEYCODE_BUTTON_A)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertTrue(shell.deviceControls.mutedNow)
@@ -100,7 +120,7 @@ class ControlCenterTest {
     fun editProfileWithoutAProfileOpensWhosPlaying() {
         start()
         press(KeyEvent.KEYCODE_BUTTON_START)
-        press(KeyEvent.KEYCODE_DPAD_LEFT, 2)
+        press(KeyEvent.KEYCODE_DPAD_LEFT, 3)
         compose.onNodeWithText("Edit profile").assertExists()
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertTrue(controller.navigator.current.destination is Destination.Who)
@@ -114,15 +134,17 @@ class ControlCenterTest {
     fun eachMenuItemPlaysExactlyOneSound() {
         start()
         shell.systemActions.apps = (1..12).map { dev.odinportal.lumen.home.shell.InstalledApp("App $it", "pkg.app$it") }
-        // the menu opens on Search (index 3 of profile, edit, apps, search, settings, theme, sound)
+        // the menu opens on Achievements (index 4 of profile, edit, apps, captures, achievements, activity, settings, theme, sound)
         val expected = linkedMapOf(
-            -3 to UiSound.OPEN_PANEL, // Switch profile: who's playing
-            -2 to UiSound.OPEN_PANEL, // Edit profile (no profile yet: who's playing)
-            -1 to UiSound.CONFIRM, // Apps
-            0 to UiSound.OPEN_PANEL, // Search
-            1 to UiSound.OPEN_PANEL, // Lumen settings
-            2 to UiSound.CONFIRM, // Theme
-            3 to UiSound.OPEN_PANEL, // the Sound card
+            -4 to UiSound.OPEN_PANEL, // Switch profile: who's playing
+            -3 to UiSound.OPEN_PANEL, // Edit profile (no profile yet: who's playing)
+            -2 to UiSound.CONFIRM, // Apps
+            -1 to UiSound.OPEN_PANEL, // Captures
+            0 to UiSound.OPEN_PANEL, // Achievements
+            1 to UiSound.OPEN_PANEL, // Activity
+            2 to UiSound.OPEN_PANEL, // Lumen settings
+            3 to UiSound.CONFIRM, // Theme
+            4 to UiSound.OPEN_PANEL, // the Sound card
         )
         for ((offset, sound) in expected) {
             compose.runOnUiThread { controller.goHome() }

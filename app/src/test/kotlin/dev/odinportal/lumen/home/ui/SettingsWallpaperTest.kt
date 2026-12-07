@@ -32,8 +32,8 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * Settings shows the theme's wallpaper behind it, never a black page (DECISIONS.md D-3). The shell draws the wallpaper
- * under every screen; here a white picture stands in for it, and each settings page must let most of it through where
- * nothing is drawn over it (it was 2 % through Selene's 0.98 settings shade).
+ * under every screen; here a white picture stands in for it, and each settings page must let a good part of it through
+ * where nothing is drawn over it (it was 2 % through Selene's 0.98 settings shade; the PS5 redesign's shade lets 45 % through).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -91,7 +91,7 @@ class SettingsWallpaperTest {
         val y = bitmap.height * 3 / 4
         val pixel = bitmap.getPixel(x, y)
         val brightness = (AndroidColor.red(pixel) + AndroidColor.green(pixel) + AndroidColor.blue(pixel)) / (3f * 255f)
-        assertTrue("the wallpaper shows through at ($x, $y): brightness $brightness", brightness > 0.5f)
+        assertTrue("the wallpaper shows through at ($x, $y): brightness $brightness", brightness > 0.4f)
     }
 
     private companion object {

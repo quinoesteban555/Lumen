@@ -17,13 +17,13 @@ class SettingsSearchTest {
     fun namesStartingWithTheWordsComeFirstAndEachSaysWhereItIs() {
         val hits = findSettings(items, "o")
         assertEquals("oled_black", hits.first().key)
-        assertEquals("Look · Background", hits.first().where)
+        assertEquals("Theme and Display · Theme and wallpaper", hits.first().where)
     }
 
     @Test
     fun everyWordMustBeInTheNameDescriptionGroupOrSection() {
         assertEquals(listOf("reduced_motion"), findSettings(items, "remove animations").map { it.key })
-        assertEquals(listOf(SettingsKeys.GAME_SOURCES), findSettings(items, "games library").map { it.key })
+        assertEquals(listOf(SettingsKeys.GAME_SOURCES), findSettings(items, "emulators sources").map { it.key })
         assertTrue(findSettings(items, "   ").isEmpty())
         assertTrue(findSettings(items, "qq").isEmpty())
     }
@@ -32,7 +32,7 @@ class SettingsSearchTest {
     fun changedGathersRowsUnderTheirGroupsInGroupOrder() {
         val rows = settingsRowsFor(SettingsGroup.CHANGED, items, setOf("oled_black", SettingsKeys.GAME_SOURCES))
         assertEquals(
-            listOf("header:Look", "oled_black", "header:Games", SettingsKeys.GAME_SOURCES),
+            listOf("header:Theme and Display", "oled_black", "header:Games and Emulators", SettingsKeys.GAME_SOURCES),
             rows.map { it.key },
         )
         assertTrue(settingsRowsFor(SettingsGroup.CHANGED, items, emptySet()).isEmpty())

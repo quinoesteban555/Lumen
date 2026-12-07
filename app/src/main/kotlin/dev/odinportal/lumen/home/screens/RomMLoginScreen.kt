@@ -1,0 +1,213 @@
+package dev.odinportal.lumen.home.screens
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.ImeAction
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.odinportal.lumen.home.input.InputAction
+import dev.odinportal.lumen.home.shell.BackStackEntry
+import dev.odinportal.lumen.home.shell.Hint
+import dev.odinportal.lumen.home.shell.HintSet
+import dev.odinportal.lumen.home.shell.ShellController
+import dev.odinportal.lumen.home.shell.rememberScreenFocus
+import dev.odinportal.lumen.home.sound.UiSound
+import dev.odinportal.lumen.home.theme.Lumen
+import dev.odinportal.lumen.home.theme.LumenSpacing
+import dev.odinportal.lumen.home.theme.su
+import dev.odinportal.lumen.home.ui.ActionPill
+import dev.odinportal.lumen.home.ui.LText
+import dev.odinportal.lumen.home.ui.rememberTextEntry
+import kotlinx.coroutines.launch
+
+object RomMKeys {
+    const val ADDRESS = "romm:address"
+    const val USER = "romm:user"
+    const val SECRET = "romm:secret"
+    const val CONNECT = "romm:connect"
+    const val DISCONNECT = "romm:disconnect"
+}
+
+internal const val ROMM_LOGIN_ABOUT = "Your RomM server's address and your RomM username and password. A client API token (rmm_…) works in place of the password, with no username."
+
+/**
+ * Game sources > RomM server (players on Reddit, 2026-12-07): its address, then a user and password or a client API
+ * token. Connect checks them with the server; its games then show in Emulators. The D-pad moves between the fields and
+ * the buttons; A on a field brings up the keyboard; B puts it away, then goes back.
+ */
+@Composable
+fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
+    val colors = Lumen.colors
+    val type = Lumen.typography
+    val focus = rememberScreenFocus(entry)
+    val state by controller.deps.romm.state.collectAsStateWithLifecycle()
+    val addressField = rememberTextEntry(controller.onKeyboardToggled)
+    val userField = rememberTextEntry(controller.onKeyboardToggled)
+    val secretField = rememberTextEntry(controller.onKeyboardToggled)
+    val fields = listOf(addressField, userField, secretField)
+    var address by remember { mutableStateOf(state.address.orEmpty()) }
+    var user by remember { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val keyboardUp = fields.any { it.keyboardUp }
+    val connected = state.address != null
+    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.DISCONNECT.takeIf { connected })
+
+    fun connect() {
+        if (busy) return
+        error = when {
+            address.isBlank() -> "Enter the server's address, such as http://192.168.1.50:8080."
+            secret.isEmpty() -> "Enter the password, or a client API token."
+            else -> null
+        }
+        if (error != null) {
+            controller.sounds.play(UiSound.ALERT)
+            return
+        }
+        busy = true
+        fields.forEach { it.hideKeyboard() }
+        controller.deps.scope.launch {
+            val failure = controller.deps.romm.connect(address.trim(), user.trim(), secret)
+            busy = false
+            if (failure == null) {
+                controller.sounds.play(UiSound.SUCCESS)
+                if (controller.navigator.current == entry) controller.navigator.back()
+            } else {
+                error = failure
+                controller.sounds.play(UiSound.ALERT)
+            }
+        }
+    }
+
+    fun disconnect() {
+        if (busy) return
+        busy = true
+        controller.deps.scope.launch {
+            controller.deps.romm.disconnect()
+            busy = false
+            controller.sounds.play(UiSound.CONFIRM)
+            if (controller.navigator.current == entry) controller.navigator.back()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        if (focus.focusedKey == null) fields.first().select()
+    }
+
+    ScreenInput(controller, entry) { action, _ ->
+        val selected = fields.indexOfFirst { it.selected }
+        val button = buttons.indexOf(focus.focusedKey)
+        when {
+            selected >= 0 -> {
+                val field = fields[selected]
+                when (action) {
+                    InputAction.CONFIRM -> {
+                        if (field === secretField && secret.isNotEmpty()) connect() else field.open()
+                        true
+                    }
+                    InputAction.MENU -> {
+                        connect()
+                        true
+                    }
+                    InputAction.UP -> {
+                        fields.getOrNull(selected - 1)?.select()
+                        true
+                    }
+                    InputAction.DOWN -> {
+                        val next = fields.getOrNull(selected + 1)
+                        if (next != null) next.select() else {
+                            field.hideKeyboard()
+                            focus.focus(RomMKeys.CONNECT)
+                        }
+                        true
+                    }
+                    InputAction.BACK -> field.putKeyboardAway().also { if (it) field.select() }
+                    else -> action.isMove
+                }
+            }
+            button >= 0 -> when (action) {
+                InputAction.UP -> {
+                    fields.last().select()
+                    true
+                }
+                InputAction.LEFT -> {
+                    buttons.getOrNull(button - 1)?.let { focus.focus(it) }
+                    true
+                }
+                InputAction.RIGHT -> {
+                    buttons.getOrNull(button + 1)?.let { focus.focus(it) }
+                    true
+                }
+                InputAction.CONFIRM -> focus.activateFocused()
+                else -> action.isMove
+            }
+            action.isMove || action == InputAction.CONFIRM -> {
+                fields.first().select()
+                true
+            }
+            else -> false
+        }
+    }
+    val onField = fields.any { it.selected }
+    ScreenHints(
+        controller,
+        entry,
+        HintSet(
+            left = listOf(Hint(InputAction.BACK, if (keyboardUp) "Hide keyboard" else "Back")),
+            right = listOf(Hint(InputAction.CONFIRM, if (secretField.selected && secret.isNotEmpty()) "Connect" else if (onField) "Keyboard" else "Select")),
+        ),
+    )
+
+    val lift by animateFloatAsState(if (keyboardUp) 1f else 0f, Lumen.motion.tween(220), label = "rommLoginLift")
+    Box(Modifier.fillMaxSize().background(colors.scrimAt(0.35f)), contentAlignment = BiasAlignment(0f, -lift)) {
+        Column(Modifier.padding(top = (IME_TOP * lift).su).width(860.su)) {
+            LText("RomM server", type.screenTitle, maxLines = 1)
+            Spacer(Modifier.height(LumenSpacing.S10.su))
+            LText(ROMM_LOGIN_ABOUT, type.bodySmall, maxLines = 3, color = colors.ink82)
+            Spacer(Modifier.height(LumenSpacing.S26.su))
+            EntryField(controller, addressField, address, "Address, such as http://192.168.1.50:8080", RomMKeys.ADDRESS, onBottom = {}, secret = false, imeAction = ImeAction.Next, onDone = { userField.open() }) {
+                address = it.filterNot(Char::isWhitespace).take(200)
+                error = null
+            }
+            Spacer(Modifier.height(LumenSpacing.S14.su))
+            EntryField(controller, userField, user, "Username (empty with a token)", RomMKeys.USER, onBottom = {}, secret = false, imeAction = ImeAction.Next, onDone = { secretField.open() }) {
+                user = it.take(128)
+                error = null
+            }
+            Spacer(Modifier.height(LumenSpacing.S14.su))
+            EntryField(controller, secretField, secret, "Password or token", RomMKeys.SECRET, onBottom = {}, secret = true, imeAction = ImeAction.Done, onDone = ::connect) {
+                secret = it.take(256)
+                error = null
+            }
+            val status = error ?: state.error?.takeIf { connected }
+            if (status != null) {
+                Spacer(Modifier.height(LumenSpacing.S10.su))
+                LText(status, type.caption, Modifier.padding(start = LumenSpacing.S6.su), maxLines = 2, color = colors.warning)
+            }
+            Spacer(Modifier.height(LumenSpacing.S26.su))
+            Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
+                ActionPill(if (busy) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
+                if (connected) ActionPill("Disconnect", focus, RomMKeys.DISCONNECT, ::disconnect)
+            }
+        }
+    }
+}

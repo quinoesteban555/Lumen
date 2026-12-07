@@ -25,7 +25,18 @@ class FakeSteamHttp : SteamHttp {
     val calls = mutableListOf<Call>()
     private val queues = mutableMapOf<String, ArrayDeque<() -> SteamHttpResponse>>()
 
+    init {
+        // every owned-games sync also asks for the Steam Family's games: by default the player is in no family
+        on(FAMILY_GROUP_URL, { ok("""{"response":{"is_not_member_of_any_group":true}}""") })
+    }
+
+    companion object {
+        const val FAMILY_GROUP_URL = "https://api.steampowered.com/IFamilyGroupsService/GetFamilyGroupForUser/v1/"
+        const val SHARED_LIBRARY_URL = "https://api.steampowered.com/IFamilyGroupsService/GetSharedLibraryApps/v1/"
+    }
+
     fun on(endpoint: String, vararg answers: () -> SteamHttpResponse) {
+        if (endpoint == FAMILY_GROUP_URL) queues.remove(endpoint)
         queues.getOrPut(endpoint) { ArrayDeque() }.addAll(answers)
     }
 

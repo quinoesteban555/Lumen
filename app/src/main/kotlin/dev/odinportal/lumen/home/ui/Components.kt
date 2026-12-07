@@ -1,5 +1,6 @@
 package dev.odinportal.lumen.home.ui
 
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,11 +42,13 @@ import dev.odinportal.lumen.home.theme.LumenEasing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -53,6 +57,7 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BatteryInfo
+import dev.odinportal.lumen.home.shell.Hint
 import dev.odinportal.lumen.home.shell.HintSet
 import dev.odinportal.lumen.home.shell.IdleState
 import dev.odinportal.lumen.home.shell.ScreenFocus
@@ -70,9 +75,22 @@ data class ChromeState(
     val batterySaving: Boolean = false,
     /** The percentage inside the top bar's battery (Settings > Look > Battery percentage). */
     val batteryPercent: Boolean = true,
+    /** Settings > Theme and Display > Parallax (and neither Reduce motion nor Battery saver on). */
+    val parallax: Boolean = true,
+    /** Settings > Theme and Display > Parallax strength, as a multiple of the medium movement. */
+    val parallaxStrength: Float = 1f,
 )
 
 val LocalChrome = compositionLocalOf { ChromeState() }
+
+/**
+ * Extra room at the left of the top bar and the button guide, in px, for a screen with something of its own along the
+ * left edge (Art Book's spine: the battery and the guide sat on it, user 2026-12-07). 0 everywhere else.
+ */
+object ChromeInsets {
+    var topStartPx by mutableFloatStateOf(0f)
+    var bottomStartPx by mutableFloatStateOf(0f)
+}
 val LocalBattery = compositionLocalOf<State<BatteryInfo?>?> { null }
 val LocalClockText = compositionLocalOf<State<String>?> { null }
 
@@ -161,7 +179,10 @@ fun LText(
     BasicText(text = text, style = style, modifier = modifier, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
 }
 
-/** Action-fill pill (DESIGN_SYSTEM §15): glass at rest, focus fill + glow when focused. */
+/**
+ * A button, after the PS5's (user, 2026-12-07): translucent glass at rest, solid ink with dark text when focused; pill-shaped,
+ * no outline, no button letter inside (the hint bar shows the buttons).
+ */
 @Composable
 fun ActionPill(
     label: String,
@@ -180,8 +201,8 @@ fun ActionPill(
     val scale = Lumen.scale
     var focused by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if (focused) 1f else 0f, motion.focusSpec(), label = "pill")
-    val fill = lerpColor(colors.glass86, colors.focus, progress)
-    val textColor = lerpColor(colors.ink, colors.onFocus, progress)
+    val fill = buttonFill(colors, progress)
+    val textColor = buttonText(colors, progress)
     Box(
         modifier
             // The focused pill grows 6 % from its centre; it also takes that room in the row, so the gaps either side stay even.
@@ -195,13 +216,12 @@ fun ActionPill(
                 scaleX = s
                 scaleY = s
             }
-            .lumenDropShadow(shapes.pill, Shadow(radius = scale.dp(LumenFocus.action.glowRadiusSu), color = colors.focus, alpha = LumenFocus.action.glowAlpha)) {
+            .lumenDropShadow(shapes.pill, Shadow(radius = scale.dp(BUTTON_SHADOW_SU), color = Color.Black, alpha = BUTTON_SHADOW_ALPHA)) {
                 progress
             }
             .height(heightSu.su)
             .widthIn(min = minWidthSu.su)
             .background(fill, shapes.pill)
-            .border(Lumen.strokes.hairline, colors.ink15.copy(alpha = colors.ink15.alpha * (1f - progress)), shapes.pill)
             .lumenFocusable(focus, key, onActivate, onFocusChanged = { focused = it })
             .padding(horizontal = paddingSu.su),
         contentAlignment = Alignment.Center,
@@ -214,6 +234,18 @@ fun ActionPill(
 }
 
 fun lerpColor(from: Color, to: Color, t: Float): Color = androidx.compose.ui.graphics.lerp(from, to, t.coerceIn(0f, 1f))
+
+/** A button's fill, [progress] 0 (at rest: translucent ink) to 1 (focused: solid ink). */
+fun buttonFill(colors: dev.odinportal.lumen.home.theme.LumenColors, progress: Float): Color =
+    lerpColor(colors.inkAt(BUTTON_GLASS_ALPHA), colors.ink, progress)
+
+/** A button's label: ink at rest, the scrim's dark on the focused ink fill. */
+fun buttonText(colors: dev.odinportal.lumen.home.theme.LumenColors, progress: Float): Color =
+    lerpColor(colors.ink, colors.scrim.copy(alpha = 1f), progress)
+
+internal const val BUTTON_GLASS_ALPHA = 0.16f
+private const val BUTTON_SHADOW_SU = 18f
+private const val BUTTON_SHADOW_ALPHA = 0.35f
 
 /** [logo] stands in for [value] when given (a source's logo); [value] stays its spoken name. [leading] goes before [value]. */
 @Immutable
@@ -310,7 +342,14 @@ fun HintItem(action: InputAction, label: String, swapConfirmBack: Boolean, hold:
     Row(Modifier.testTag(hintTag(action)).tapAction(action, hold = hold != null), verticalAlignment = Alignment.CenterVertically) {
         ButtonGlyph(action, swapConfirmBack)
         Spacer(Modifier.width(LumenSpacing.S10.su))
-        if (hold == null) {
+        if (hold == null && label in PLAY_LABELS) {
+            // Play / Install / Resume keep the widest one's room, so the guide doesn't jump as a held direction runs
+            // over installed and not-installed games (user 2026-12-07)
+            Box(contentAlignment = Alignment.CenterStart) {
+                PLAY_LABELS.forEach { LText(it, Lumen.typography.label, Modifier.graphicsLayer { alpha = 0f }) }
+                LText(label, Lumen.typography.label)
+            }
+        } else if (hold == null) {
             LText(label, Lumen.typography.label)
         } else {
             // Selene's HomeHints.Hold / HintHold: what holding the button does, 13 su at 60 % under the label
@@ -323,6 +362,9 @@ fun HintItem(action: InputAction, label: String, swapConfirmBack: Boolean, hold:
 }
 
 private const val HINT_HOLD_SU = 13f
+
+/** The A button's labels on a game, which change as focus moves. */
+private val PLAY_LABELS = listOf("Play", "Install", "Resume")
 
 /** A hint's test tag: the hint bar shows each button at most once. */
 fun hintTag(action: InputAction): String = "hint:${action.name}"
@@ -353,21 +395,43 @@ fun HintBar(hintSet: HintSet?, modifier: Modifier = Modifier, extents: HintExten
     // a screen without hints frees the whole bar; hints faded out at idle keep their room (they come back on input)
     if (hintSet == null && extents != null) SideEffect { extents.leftPx = 0; extents.rightPx = 0 }
     if (!drawn || hintSet == null) return
+    val insetBottom by animateFloatAsState(ChromeInsets.bottomStartPx, motion.tween(motion.focus), label = "hintInset")
     Row(
         modifier
             .fillMaxWidth()
-            .height(LumenSpacing.HINT_BAR_HEIGHT.su)
+            .height(LumenSpacing.HINT_BAR_FULL.su)
             .orbit(chrome.idle.orbitStep)
             .graphicsLayer { this.alpha = alpha.value }
-            .padding(horizontal = LumenSpacing.CHROME_MARGIN.su),
+            .padding(horizontal = LumenSpacing.CHROME_MARGIN.su)
+            .padding(start = with(LocalDensity.current) { insetBottom.toDp() }),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(Modifier.onSizeChanged { extents?.leftPx = it.width }, horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S34.su)) {
-            hintSet.left.forEach { HintItem(it.action, it.label, chrome.swapConfirmBack, it.hold) }
-        }
-        Spacer(Modifier.weight(1f))
-        Row(Modifier.onSizeChanged { extents?.rightPx = it.width }, horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S34.su)) {
-            hintSet.right.forEach { HintItem(it.action, it.label, chrome.swapConfirmBack, it.hold) }
+        // the groups with their "Hold: …" lines; where those don't fit beside each other (a narrow panel), without them
+        // (the buttons still hold as before), so no label is squeezed to nothing (QA 2026-12-07)
+        val gapPx = Lumen.scale.px(LumenSpacing.S34)
+        SubcomposeLayout(Modifier.fillMaxWidth()) { constraints ->
+            val loose = constraints.copy(minWidth = 0, minHeight = 0)
+            fun group(slot: String, hints: List<Hint>, holds: Boolean) = subcompose(slot) {
+                Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S34.su), verticalAlignment = Alignment.CenterVertically) {
+                    hints.forEach { HintItem(it.action, it.label, chrome.swapConfirmBack, it.hold.takeIf { holds }) }
+                }
+            }.first().measure(loose)
+            var left = group("left", hintSet.left, holds = true)
+            var right = group("right", hintSet.right, holds = true)
+            val hasHolds = (hintSet.left + hintSet.right).any { it.hold != null }
+            if (hasHolds && left.width + gapPx + right.width > constraints.maxWidth) {
+                left = group("left-compact", hintSet.left, holds = false)
+                right = group("right-compact", hintSet.right, holds = false)
+            }
+            extents?.let {
+                if (it.leftPx != left.width) it.leftPx = left.width
+                if (it.rightPx != right.width) it.rightPx = right.width
+            }
+            val height = maxOf(left.height, right.height).coerceIn(constraints.minHeight, constraints.maxHeight)
+            layout(constraints.maxWidth, height) {
+                left.place(0, (height - left.height) / 2)
+                right.place(constraints.maxWidth - right.width, (height - right.height) / 2)
+            }
         }
     }
 }
@@ -386,6 +450,7 @@ fun TopBar(modifier: Modifier = Modifier, beforeClock: @Composable () -> Unit = 
     val scale = Lumen.scale
     val dim by animateFloatAsState(if (chrome.idle.chromeDimmed) 0.6f else 1f, motion.fade(motion.shade), label = "topbar")
     val gapPx = scale.px(LumenSpacing.S22).roundToInt()
+    val insetTop by animateFloatAsState(ChromeInsets.topStartPx, motion.tween(motion.focus), label = "topInset")
     Layout(
         content = {
             Box {
@@ -407,7 +472,8 @@ fun TopBar(modifier: Modifier = Modifier, beforeClock: @Composable () -> Unit = 
             .height(LumenSpacing.TOP_BAR_HEIGHT.su)
             .orbit(chrome.idle.orbitStep)
             .graphicsLayer { alpha = dim }
-            .padding(horizontal = LumenSpacing.CHROME_MARGIN.su),
+            .padding(horizontal = LumenSpacing.CHROME_MARGIN.su)
+            .padding(start = with(LocalDensity.current) { insetTop.toDp() }),
     ) { measurables, constraints ->
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
         val left = measurables[0].measure(loose)
@@ -482,7 +548,7 @@ fun NowPlayingChip(modifier: Modifier = Modifier) {
         }
         ambientFrames(motion) { t -> ring = LumenEasing.CubicOut.transform((t % NOW_PLAYING_PULSE_MS) / NOW_PLAYING_PULSE_MS.toFloat()) }
     }
-    val shape = RoundedCornerShape(19.su)
+    val shape = Lumen.shapes.chip
     Row(
         modifier
             .background(colors.glass45, shape)
@@ -512,36 +578,49 @@ fun NowPlayingChip(modifier: Modifier = Modifier) {
 private const val NOW_PLAYING_PULSE_MS = 1_400L
 
 /**
- * Selene's action pill with its button inside (`Ui.ActionPill`): a 26-su disc with the letter, then the label; the main
- * one filled in the focus colour (dark disc, light letter), the others ink 12 % with an ink-20 edge.
+ * A button in a page ([ActionPill]'s look without its focus handling): [main] is the focused one, solid ink with dark
+ * text; the others translucent. A tap is [button]. With [glyph] the button's letter goes inside, for a screen whose hint
+ * bar doesn't show it.
  */
 @Composable
-fun SeleneActionPill(button: InputAction, label: String, main: Boolean, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null) {
+fun SeleneActionPill(
+    button: InputAction,
+    label: String,
+    main: Boolean,
+    modifier: Modifier = Modifier,
+    onTap: (() -> Unit)? = null,
+    glyph: Boolean = false,
+) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val swap = LocalChrome.current.swapConfirmBack
-    val letter = when (button) {
-        InputAction.CONFIRM -> ControllerMap.confirmButton(swap).letter
-        InputAction.BACK -> ControllerMap.backButton(swap).letter
-        InputAction.INFO -> "X"
-        InputAction.ALT -> "Y"
-        else -> "•"
-    }
-    val shape = RoundedCornerShape(20.su)
+    val shape = Lumen.shapes.pill
+    val progress = if (main) 1f else 0f
+    val textColor = buttonText(colors, progress)
     Row(
         modifier
-            // a tap is the button the pill shows
+            // a tap is the button the pill stands for
             .tapAction(button, onTap = onTap)
-            .background(if (main) colors.focus else colors.inkAt(0.12f), shape)
-            .border(Lumen.scale.strokeDp(1f), if (main) colors.focus else colors.inkAt(0.2f), shape)
-            .padding(start = 6.su, top = 6.su, end = 16.su, bottom = 6.su),
+            .background(buttonFill(colors, progress), shape)
+            .semantics { selected = main }
+            .padding(start = if (glyph) 6.su else 24.su, top = 6.su, end = 24.su, bottom = 6.su)
+            .heightIn(min = 30.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(26.su).background(if (main) colors.onFocus else colors.ink90, Lumen.shapes.circle), contentAlignment = Alignment.Center) {
-            LText(letter, type.keyLetter, color = if (main) colors.focus else colors.scrim)
+        if (glyph) {
+            val letter = when (button) {
+                InputAction.CONFIRM -> ControllerMap.confirmButton(swap).letter
+                InputAction.BACK -> ControllerMap.backButton(swap).letter
+                InputAction.INFO -> "X"
+                InputAction.ALT -> "Y"
+                else -> "•"
+            }
+            Box(Modifier.size(26.su).background(textColor, Lumen.shapes.circle), contentAlignment = Alignment.Center) {
+                LText(letter, type.keyLetter, color = buttonText(colors, 1f - progress))
+            }
+            Spacer(Modifier.width(10.su))
         }
-        Spacer(Modifier.width(10.su))
-        LText(label, type.chip, Modifier.padding(end = 4.su), color = if (main) colors.onFocus else colors.ink)
+        LText(label, type.chip, color = textColor)
     }
 }
 

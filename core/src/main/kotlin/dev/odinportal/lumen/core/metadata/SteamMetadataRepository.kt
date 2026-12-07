@@ -14,6 +14,7 @@ import dev.odinportal.lumen.core.db.MetadataMatchEntity
 import dev.odinportal.lumen.core.db.MetadataStatus
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.library.LibraryRepository
 import dev.odinportal.lumen.core.settings.MediaDownloads
 import kotlinx.coroutines.CancellationException
@@ -31,8 +32,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,9 +104,11 @@ class SteamMetadataRepository(
     override val all: StateFlow<Map<String, GameMetadata>> = combine(
         metadataDao.observeAll(),
         mediaDownloads.map { it?.trailersAllowed == true }.distinctUntilChanged(),
-    ) { rows, trailers ->
+        metadataDao.observeSteamMatches(),
+    ) { rows, trailers, steamMatches ->
+        val steamApps = steamMatches.mapNotNull { m -> m.providerId.toIntOrNull()?.takeIf { it > 0 }?.let { m.gameId to it } }.toMap()
         rows.filter { it.status == MetadataStatus.OK }.associate { row ->
-            val metadata = MetadataMapping.toMetadata(row)
+            val metadata = MetadataMapping.toMetadata(row).copy(steamAppId = steamApps[row.gameId])
             row.gameId to if (trailers) metadata else metadata.copy(trailers = emptyList())
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
@@ -119,7 +125,10 @@ class SteamMetadataRepository(
     private val forced = mutableSetOf<String>()
     private val wake = Channel<Unit>(Channel.CONFLATED)
     private val pauseReason = MutableStateFlow<String?>(null)
-    private var completed = 0
+    @Volatile private var completed = 0
+
+    /** The game being fetched's progress, shown again when a pause in the middle of it ends. */
+    @Volatile private var lastRunning: IngestState.Running? = null
 
     /** The game being fetched; a pass that sees it without a row yet must not queue it a second time. */
     @Volatile private var inFlight: String? = null
@@ -161,17 +170,39 @@ class SteamMetadataRepository(
 
     init {
         scope.launch(ingestDispatcher) {
+            runCatching { refreshArtForNewRules() }.onFailure { if (it is CancellationException) throw it else LumenLog.w(TAG, "Art rules refresh failed", it.message) }
             for (signal in wake) if (!offline) drain()
         }
         if (autoIngest) {
             scope.launch {
-                val kinds = mediaDownloads.map { it?.takeIf(MediaDownloads::allowed)?.let { d -> d.gameArt to d.trailers } }.distinctUntilChanged()
+                val kinds = mediaDownloads.map { it?.takeIf(MediaDownloads::allowed)?.let { d -> Triple(d.gameArt, d.trailers, d.installedOnly) } }.distinctUntilChanged()
                 combine(library.games, kinds) { games, wanted -> games to wanted }
                     .collect { (games, wanted) -> if (wanted != null) enqueueDue(games) }
             }
         }
         scope.launch {
             mediaDownloads.collect { if (it?.allowed != true) dropQueue() }
+        }
+        // the player's Pause in Settings > Downloads: the queue holds where it is and carries on from there
+        scope.launch {
+            mediaDownloads.map { it?.allowed == true && it.paused }.distinctUntilChanged().collect { paused ->
+                if (paused) {
+                    cancelRetry()
+                    if (!offline) ingest.value = pausedState() ?: return@collect
+                } else {
+                    val shown = ingest.value
+                    if (shown is IngestState.Paused && shown.reason == IngestPolicy.PAUSE_USER) {
+                        // a game paused mid-fetch shows its progress again; with games queued the next one shows in a moment
+                        val next = pausedState()
+                            ?: lastRunning?.takeIf { inFlight != null }
+                            ?: IngestState.Paused(IngestPolicy.PAUSE_OFFLINE).takeIf { offline }
+                            ?: IngestState.Idle.takeIf { synchronized(queue) { queue.isEmpty() && inFlight == null } }
+                        if (next != null) ingest.compareAndSet(shown, next)
+                    }
+                    wake.trySend(Unit)
+                    if (pauseReason.value == null) retryDue()
+                }
+            }
         }
     }
 
@@ -193,9 +224,16 @@ class SteamMetadataRepository(
             val now = clock()
             val wanted = wanted() ?: return@launch
             val room = roomForEvicted()
-            enqueueFront(gameIds.distinct().filter { it != inFlight && isDueFor(rows[it], now, wanted, room) }, force = false)
+            val known = library.games.value.associateBy { it.id }
+            enqueueFront(
+                gameIds.distinct().filter { it != inFlight && known[it]?.let { g -> wanted.covers(g) } != false && isDueFor(rows[it], now, wanted, room) },
+                force = false,
+            )
         }
     }
+
+    /** With "Installed games only", a game that isn't installed gets no downloads (only a forced refresh fetches it). */
+    private fun MediaDownloads.covers(game: GameEntry): Boolean = !installedOnly || game.installState == InstallState.INSTALLED
 
     private fun enqueueFront(front: List<String>, force: Boolean) {
         if (front.isEmpty()) return
@@ -229,6 +267,23 @@ class SteamMetadataRepository(
 
     /** Downloads were withdrawn while a game was being fetched: it stops there without recording a failure. */
     private class DownloadsStopped : Exception("Downloads are off")
+
+    /** The player paused background downloads (Settings > Downloads > Pause downloads). */
+    private fun userPaused(): Boolean = mediaDownloads.value?.let { it.allowed && it.paused } == true
+
+    private fun paused(): Boolean = pauseReason.value != null || userPaused()
+
+    /**
+     * Why ingest waits now, or null when it may run. The player's pause comes first (it outlasts a game or the screen
+     * going off) and keeps the pass's count so Settings and the card can say how far it got.
+     */
+    private fun pausedState(): IngestState.Paused? = when {
+        userPaused() -> {
+            val left = synchronized(queue) { queue.size + if (inFlight != null) 1 else 0 }
+            IngestState.Paused(IngestPolicy.PAUSE_USER, completed, completed + left)
+        }
+        else -> pauseReason.value?.let { IngestState.Paused(it) }
+    }
 
     /** Bytes of downloaded and generated art on disk. */
     suspend fun artBytesOnDisk(): Long = withContext(Dispatchers.IO) {
@@ -281,12 +336,12 @@ class SteamMetadataRepository(
         if (paused) {
             val why = reason.ifBlank { "Paused" }
             pauseReason.value = why
-            ingest.value = IngestState.Paused(why)
+            ingest.value = pausedState() ?: IngestState.Paused(why)
             cancelRetry()
         } else {
             val wasPaused = pauseReason.value != null
             pauseReason.value = null
-            if (ingest.value is IngestState.Paused && !offline) ingest.value = IngestState.Idle
+            if (ingest.value is IngestState.Paused && !offline) ingest.value = pausedState() ?: IngestState.Idle
             // back from a game or the screen: look again for games whose retry came due meanwhile
             if (wasPaused) retryDue() else wake.trySend(Unit)
         }
@@ -299,14 +354,16 @@ class SteamMetadataRepository(
     override fun retryDue() {
         if (!autoIngest) return
         offline = false
-        if (ingest.value is IngestState.Paused && pauseReason.value == null) ingest.value = IngestState.Idle
+        if (ingest.value == IngestState.Paused(IngestPolicy.PAUSE_OFFLINE) && pauseReason.value == null) {
+            ingest.value = pausedState() ?: IngestState.Idle
+        }
         scope.launch(ingestDispatcher) { enqueueDue(library.games.value) }
         wake.trySend(Unit)
     }
 
     /** Looks for due games again at [at], unless a look is already set for no later. */
     private fun scheduleRetry(at: Long) {
-        if (!autoIngest || pauseReason.value != null) return
+        if (!autoIngest || paused()) return
         synchronized(queue) {
             if (retryJob?.isActive == true && retryAt <= at) return
             retryJob?.cancel()
@@ -314,7 +371,7 @@ class SteamMetadataRepository(
             retryJob = scope.launch {
                 delay((at - clock()).coerceAtLeast(0))
                 synchronized(queue) { retryAt = Long.MAX_VALUE }
-                if (pauseReason.value == null) retryDue()
+                if (!paused()) retryDue()
             }
         }
     }
@@ -405,6 +462,143 @@ class SteamMetadataRepository(
         }
     }
 
+    /**
+     * Once per [ART_RULES] change, the games' art is fetched again under the new rules (2: official covers, logos and
+     * tiles before SteamGridDB's community art and Steam's stale unhashed files, every game; 3: IGDB's narrower key art as
+     * the background, IGDB's games). The art on screen stays until its
+     * replacement is written; the queue takes the games as usual (Downloads' choices, pause and progress).
+     */
+    private suspend fun refreshArtForNewRules() {
+        val marker = File(artRoot, ART_RULES_FILE)
+        val done = runCatching { marker.readText().trim().toInt() }.getOrDefault(0)
+        if (done >= ART_RULES) return
+        // 4: tiles as a console store's (key art and logo), made again from the art already on the device
+        val tiles = File(artRoot, ".tiles")
+        if (done < 4 || tiles.takeIf { it.isFile }?.readText()?.trim() != TILES_VERSION) {
+            rebuildTilesLocally()
+            artRoot.mkdirs()
+            tiles.writeText(TILES_VERSION)
+            if (done in 3 until 4) marker.writeText("4")
+        }
+        // 5: SteamGridDB's squares whole, as Selene's; kept at 4 until SteamGridDB answers
+        if (done >= 3) {
+            if (fetchSquaresFromSgdb()) {
+                artRoot.mkdirs()
+                marker.writeText(ART_RULES.toString())
+            }
+            return
+        }
+        // 3 changed only IGDB's backgrounds (its key art less wide than a screen counts): after 2, only IGDB's games again
+        val sources = if (done >= 2) setOf(MetadataProviders.IGDB) else null
+        val stale = metadataDao.getAll().filter { row ->
+            row.status == MetadataStatus.OK && !row.artEvicted && row.artBytes > 0 &&
+                row.source != null && row.source != MetadataProviders.LOCAL && row.fetchedAtMillis != IngestPolicy.ART_PENDING_FETCHED_AT &&
+                (sources == null || row.source in sources)
+        }
+        stale.forEach { metadataDao.upsert(it.copy(fetchedAtMillis = IngestPolicy.ART_PENDING_FETCHED_AT)) }
+        artRoot.mkdirs()
+        marker.writeText(ART_RULES.toString())
+        if (stale.isNotEmpty() && wanted() != null) enqueueDue(library.games.value)
+    }
+
+    private val squarePicksFile get() = File(artRoot, "square-picks.json")
+
+    /** Which SteamGridDB square [gameId] shows (0: the best voted), moved on by [nextSquareArt]. */
+    private fun squarePick(gameId: String): Int =
+        runCatching { org.json.JSONObject(squarePicksFile.readText()).optInt(gameId, 0) }.getOrDefault(0)
+
+    /** Game options > Next square art (Selene's): the next of SteamGridDB's squares for [gameId], fetched now. */
+    override fun nextSquareArt(gameId: String) {
+        scope.launch(ingestDispatcher) {
+            val picks = runCatching { org.json.JSONObject(squarePicksFile.readText()) }.getOrDefault(org.json.JSONObject())
+            picks.put(gameId, picks.optInt(gameId, 0) + 1)
+            artRoot.mkdirs()
+            squarePicksFile.writeText(picks.toString())
+            requestIngest(listOf(gameId), force = true)
+        }
+    }
+
+    /**
+     * Every game's SteamGridDB square, fetched once SteamGridDB answers (rules 5: the tile as Selene's, whole). False while
+     * it doesn't (the artwork server's key refused, offline): tried again at the next start. A game it has none for keeps
+     * its tile.
+     */
+    private suspend fun fetchSquaresFromSgdb(): Boolean {
+        // (at Lumen's start the download choices are still being read: wait for them, or this never ran, 2026-12-07)
+        val downloads = withTimeoutOrNull(30_000) { mediaDownloads.filterNotNull().first() } ?: return false
+        if (!downloads.allowed || !downloads.gameArt) return false
+        val sgdb = sgdbAccess() ?: return true
+        val answers = try {
+            fetchTextOrNull(SteamGridDb.searchUrl("Portal", sgdb.apiBase), sgdb.headers) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            false
+        }
+        if (!answers) return false
+        for (row in metadataDao.getAll()) {
+            if (row.status != MetadataStatus.OK || row.artEvicted) continue
+            val game = gameDao.get(row.gameId) ?: continue
+            val title = game.customTitle?.takeIf { it.isNotBlank() } ?: game.title
+            val dir = (row.heroUri ?: row.coverUri)?.let { Uri.parse(it).path }?.let(::File)?.parentFile?.takeIf { it.isDirectory } ?: continue
+            val bitmap = try {
+                val appId = IngestPolicy.steamAppIdOf(game) ?: metadataDao.match(row.gameId)?.takeIf { it.provider == MetadataProviders.STEAM }?.providerId?.toIntOrNull()
+                val sgdbId = appId?.let { fetchTextOrNull(SteamGridDb.steamGameUrl(it, sgdb.apiBase), sgdb.headers)?.let(SteamGridDb::parseGameId) }
+                    ?: searchSgdb(title, sgdb)?.providerId?.toLongOrNull()
+                    ?: continue
+                val urls = sgdbExtras(SteamGridDb.gridsUrl(sgdbId, square = true, sgdb.apiBase), sgdb).map { it.url }.take(MAX_CANDIDATES)
+                if (urls.isEmpty()) continue
+                val start = squarePick(row.gameId).mod(urls.size)
+                downloadFirst(urls.drop(start) + urls.take(start), Derivative.SQUARE)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LumenLog.w(TAG, "Square art failed", e.message)
+                null
+            } ?: continue
+            val target = File(dir, "square_sgdb.webp")
+            val bytes = ArtProcessor.writeWebp(ArtProcessor.centerCropTo(bitmap, Derivative.SQUARE.width, Derivative.SQUARE.height), target, false)
+            val old = row.squareUri?.let { Uri.parse(it).path }?.let(::File)?.takeIf { it.isFile && it != target }
+            val freed = old?.length() ?: 0L
+            old?.delete()
+            val current = metadataDao.get(row.gameId) ?: continue
+            metadataDao.upsert(current.copy(squareUri = Uri.fromFile(target).toString(), artBytes = (current.artBytes - freed + bytes).coerceAtLeast(0)))
+        }
+        return true
+    }
+
+    /** Every game's square tile again from its key art and logo files (else its cover), no download ([ArtProcessor.keyArtTile]). */
+    private suspend fun rebuildTilesLocally() {
+        for (row in metadataDao.getAll()) {
+            if (row.status != MetadataStatus.OK || row.artEvicted) continue
+            fun file(uri: String?) = uri?.let { Uri.parse(it).path }?.let(::File)?.takeIf { it.isFile }
+            val hero = file(row.heroUri)
+            val logo = file(row.logoUri)
+            val cover = file(row.coverUri)
+            val dir = (hero ?: cover)?.parentFile ?: continue
+            val tile = try {
+                val heroBitmap = hero?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+                val logoBitmap = logo?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+                val coverBitmap = cover?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+                when {
+                    coverBitmap != null -> ArtProcessor.centerCropTo(coverBitmap, Derivative.SQUARE.width, Derivative.SQUARE.height)
+                    heroBitmap != null && logoBitmap != null -> ArtProcessor.keyArtTile(heroBitmap, logoBitmap, Derivative.SQUARE.width)
+                    else -> null
+                }
+            } catch (e: OutOfMemoryError) {
+                null
+            } ?: continue
+            // a new name, so a picture already on screen from the old file isn't kept from its cache
+            val target = File(dir, "tile.webp")
+            val bytes = ArtProcessor.writeWebp(tile, target, false)
+            val old = file(row.squareUri)?.takeIf { it != target }
+            val freed = old?.length() ?: 0L
+            old?.delete()
+            val current = metadataDao.get(row.gameId) ?: continue
+            metadataDao.upsert(current.copy(squareUri = Uri.fromFile(target).toString(), artBytes = (current.artBytes - freed + bytes).coerceAtLeast(0)))
+        }
+    }
+
     private suspend fun enqueueDue(games: List<GameEntry>) {
         if (games.isEmpty()) return
         val rows = metadataDao.getAll().associateBy { it.gameId }
@@ -412,6 +606,7 @@ class SteamMetadataRepository(
         val wanted = wanted() ?: return
         val room = roomForEvicted()
         val due = games
+            .filter { wanted.covers(it) }
             .filter { isDueFor(rows[it.id], now, wanted, room) || IngestPolicy.isStaleStreamHostApp(it.source.name, it.title, rows[it.id]) }
             .sortedWith(compareByDescending<GameEntry> { it.lastPlayedAtMillis ?: Long.MIN_VALUE })
             .map { it.id }
@@ -450,6 +645,7 @@ class SteamMetadataRepository(
 
     private fun finishInFlight() = synchronized(queue) {
         inFlight = null
+        lastRunning = null
         publishPending()
     }
 
@@ -480,7 +676,9 @@ class SteamMetadataRepository(
                 val staleHostApp = game != null &&
                     IngestPolicy.isStaleStreamHostApp(game.source, game.customTitle?.takeIf { it.isNotBlank() } ?: game.title, row)
                 if (!force && !staleHostApp && !isDueFor(row, clock(), wanted, roomForEvicted())) continue
-                ingest.value = IngestState.Running(completed, completed + queued() + 1, title)
+                val running = IngestState.Running(completed, completed + queued() + 1, title)
+                lastRunning = running
+                ingest.value = running
                 try {
                     ingestOne(gameId, force)
                     pendingFailures.remove(gameId)
@@ -514,7 +712,7 @@ class SteamMetadataRepository(
             completed++
         }
         completed = 0
-        if (pauseReason.value == null) ingest.value = IngestState.Idle
+        if (pauseReason.value == null) ingest.value = pausedState() ?: IngestState.Idle
     }
 
     /** A failure saying the device couldn't reach the network at all, rather than one provider failing. */
@@ -529,13 +727,18 @@ class SteamMetadataRepository(
     }
 
     /**
-     * Waits while ingest is paused. Also returns when downloads are withdrawn, so the caller's consent check stops a
-     * game that was in flight instead of leaving it in [artPending] until the pause ends.
+     * Waits while ingest is paused (a game, the screen, or the player's Pause). Also returns when downloads are
+     * withdrawn, so the caller's consent check stops a game that was in flight instead of leaving it in [artPending]
+     * until the pause ends. A game paused between two requests just waits: its files go to a new folder and its row is
+     * written only once all of them are in, so nothing half-fetched counts as done, and it carries on where it was.
      */
     private suspend fun awaitRunnable() {
-        val reason = pauseReason.value ?: return
-        ingest.value = IngestState.Paused(reason)
-        combine(pauseReason, mediaDownloads) { paused, downloads -> paused == null || downloads?.allowed != true }.first { it }
+        ingest.value = pausedState() ?: return
+        combine(pauseReason, mediaDownloads) { paused, downloads ->
+            downloads?.allowed != true || (paused == null && !downloads.paused)
+        }.first { it }
+        val running = lastRunning
+        if (inFlight != null && running != null) ingest.update { if (it is IngestState.Paused || it == IngestState.Idle) running else it }
     }
 
     private fun isTrailerLookupDue(row: MetadataEntity?, now: Long): Boolean =
@@ -655,7 +858,7 @@ class SteamMetadataRepository(
         val gameDir = gameDir(gameId)
         val dir = File(gameDir, stamp)
         val built = try {
-            buildArt(dir, collected, local, sgdb, igdbGap)
+            buildArt(dir, collected, local, sgdb, igdbGap, squarePick(gameId))
         } catch (e: Exception) {
             dir.deleteRecursively()
             throw e
@@ -911,6 +1114,28 @@ class SteamMetadataRepository(
         val game = igdb.game(igdbId) ?: return null
         val sgdbGameId = sgdb?.let { optional("SteamGridDB search") { searchSgdb(title, it)?.providerId?.toLong() } }
         val squares = if (sgdb != null && sgdbGameId != null) sgdbExtras(SteamGridDb.gridsUrl(sgdbGameId, square = true, sgdb.apiBase), sgdb) else emptyList()
+        // the background as a console shows it: the game's key art (IGDB's artworks, then SteamGridDB's heroes, made from
+        // the official art), a screenshot only when neither has one (user, 2026-12-07: BotW's was a screenshot)
+        val keyArt = game.keyArtUrls.take(MAX_IGDB_HEROES)
+        val sgdbHeroes = if (keyArt.isEmpty() && sgdb != null && sgdbGameId != null) {
+            SteamGridDb.sharpestHeroesFirst(sgdbExtras(SteamGridDb.heroesUrl(sgdbGameId, sgdb.apiBase), sgdb)).map { it.url }.take(MAX_CANDIDATES)
+        } else {
+            emptyList()
+        }
+        val screenshotHeroes = game.heroUrls.filter { it !in game.keyArtUrls }
+        // the cover as a console store shows it: the official one, the Steam store's library capsule when IGDB links the
+        // game to Steam, then IGDB's; SteamGridDB's community grids only when neither has one, as its most voted are often
+        // fan-made console cases and Steam templates (user, 2026-12-07: Forza Horizon 6 got a Nintendo DS case)
+        val steamCovers = game.steamAppId?.let { appId ->
+            val assets = optional("Steam assets") { fetchTextOrNull(SteamStore.getItemsUrl(appId))?.let(SteamStore::parseAssets) }
+            SteamStore.assetCandidates(appId, assets, listOf("library_capsule_2x", "library_capsule"), listOf("library_600x900_2x.jpg", "library_600x900.jpg"))
+        }.orEmpty()
+        val englishCovers = if (sgdb != null && sgdbGameId != null) {
+            sgdbExtras(SteamGridDb.gridsUrl(sgdbGameId, square = false, sgdb.apiBase), sgdb).filter { it.english }.map { it.url }.take(MAX_CANDIDATES)
+        } else {
+            emptyList()
+        }
+        val igdbCover = listOfNotNull(game.coverUrl)
         return Collected(
             source = MetadataProviders.IGDB,
             description = game.summary,
@@ -918,8 +1143,8 @@ class SteamMetadataRepository(
             publisher = game.publisher,
             releaseDate = game.releaseDate,
             genres = game.genres,
-            coverUrls = listOfNotNull(game.coverUrl),
-            heroUrls = game.heroUrls.take(MAX_IGDB_HEROES),
+            coverUrls = steamCovers + igdbCover + englishCovers,
+            heroUrls = (keyArt + sgdbHeroes + screenshotHeroes).take(MAX_IGDB_HEROES + MAX_CANDIDATES),
             // IGDB's logos, then the unhashed logo of the Steam app IGDB links the game to (an Android port of a Steam game)
             logoUrls = game.logoUrls + game.steamAppId?.let { SteamStore.assetCandidates(it, null, emptyList(), STEAM_LOGO_FILES) }.orEmpty(),
             squareUrls = squares.map { it.url }.take(MAX_CANDIDATES),
@@ -976,6 +1201,8 @@ class SteamMetadataRepository(
         local: LocalArt?,
         sgdb: SgdbAccess?,
         igdbGap: (suspend () -> IgdbGame?)?,
+        /** Which of SteamGridDB's squares (Game options > Next square art), counted from the best voted. */
+        squarePick: Int = 0,
     ): BuiltArt {
         var bytes = 0L
         fun write(bitmap: Bitmap, name: String, alpha: Boolean = false): String {
@@ -986,8 +1213,7 @@ class SteamMetadataRepository(
 
         val c = collected
         val sgdbGameId = c?.sgdbGameId?.takeIf { sgdb != null && c.source != MetadataProviders.STEAMGRIDDB }
-        var coverSource = c?.let { downloadFirst(it.coverUrls, Derivative.COVER) }
-        if (coverSource == null && c != null) coverSource = downloadFirst(appInfoUrls(c, SteamLibraryArt::capsule, c.coverUrls), Derivative.COVER)
+        var coverSource = c?.let { officialFirst(it, it.coverUrls, SteamLibraryArt::capsule, Derivative.COVER) }
         if (coverSource == null && sgdbGameId != null) {
             val grids = sgdbExtras(SteamGridDb.gridsUrl(sgdbGameId, square = false, sgdb!!.apiBase), sgdb)
             coverSource = optional("SteamGridDB cover") { downloadFirst(grids.map { it.url }.take(MAX_CANDIDATES), Derivative.COVER) }
@@ -995,8 +1221,7 @@ class SteamMetadataRepository(
         if (coverSource == null) coverSource = local?.takeIf { it.isCover }?.bitmap
         val screenshotUrls = c?.screenshotUrls.orEmpty().take(MAX_SCREENSHOTS)
         var firstScreenshot: Bitmap? = null
-        var heroSource = c?.let { downloadFirst(it.heroUrls, Derivative.HERO) }
-        if (heroSource == null && c != null) heroSource = downloadFirst(appInfoUrls(c, SteamLibraryArt::hero, c.heroUrls), Derivative.HERO)
+        var heroSource = c?.let { officialFirst(it, it.heroUrls, SteamLibraryArt::hero, Derivative.HERO) }
         if (heroSource == null && igdbGap != null) {
             heroSource = igdbGap()?.let { downloadFirst(it.heroUrls.take(MAX_IGDB_HEROES), Derivative.HERO) }
         }
@@ -1008,7 +1233,12 @@ class SteamMetadataRepository(
             firstScreenshot = optional("Screenshot") { downloadFirst(listOf(screenshotUrls.first()), Derivative.SCREENSHOT_FULL) }
             heroSource = firstScreenshot
         }
-        val squareSource = c?.let { optional("Square art") { downloadFirst(it.squareUrls, Derivative.SQUARE) } }
+        // the tile as Selene's (SquareFetch, user 2026-12-07): SteamGridDB's square picture whole, the best voted (a JPEG on a
+        // tie: a PNG is often the app's icon), or the one Next square art moved on to; never a cut
+        val squareSource = c?.squareUrls?.takeIf { it.isNotEmpty() }?.let { urls ->
+            val start = squarePick.mod(urls.size)
+            optional("Square art") { downloadFirst(urls.drop(start) + urls.take(start), Derivative.SQUARE) }
+        }
         val logoSource = findLogo(c, igdbGap, sgdb)
         val header = if (coverSource == null || heroSource == null) c?.headerUrl?.let { optional("Header") { downloadFirst(listOf(it), Derivative.SQUARE) } } else null
         val icon = local?.takeIf { !it.isCover }?.bitmap
@@ -1023,9 +1253,14 @@ class SteamMetadataRepository(
             squareSource != null -> ArtProcessor.composed(squareSource, Derivative.COVER.width, Derivative.COVER.height, tint, WIDE_FRACTION)
             else -> null
         }
+        // a console store's tile: the key art with the game's logo; else the whole cover; a community square only without both
+        val keyArt = heroSource?.takeIf { it !== firstScreenshot }
         val squareOut = when {
+            // exactly Selene's (GameFacts.SquarePath, else "the cover filling the square", UniformToFill): SteamGridDB's square,
+            // else the cover filling the square from its middle
             squareSource != null -> ArtProcessor.centerCropTo(squareSource, Derivative.SQUARE.width, Derivative.SQUARE.height)
-            coverSource != null -> ArtProcessor.smartSquare(coverSource, Derivative.SQUARE.width)
+            coverSource != null -> ArtProcessor.centerCropTo(coverSource, Derivative.SQUARE.width, Derivative.SQUARE.height)
+            keyArt != null && logoSource != null -> ArtProcessor.keyArtTile(keyArt, logoSource, Derivative.SQUARE.width)
             icon != null -> ArtProcessor.centerCropTo(icon, Derivative.SQUARE.width, Derivative.SQUARE.height)
             header != null -> ArtProcessor.composed(header, Derivative.SQUARE.width, Derivative.SQUARE.height, tint, WIDE_FRACTION)
             else -> null
@@ -1093,8 +1328,7 @@ class SteamMetadataRepository(
      * for a Steam game ([igdbGap]), then SteamGridDB's with the user's key.
      */
     private suspend fun findLogo(c: Collected?, igdbGap: (suspend () -> IgdbGame?)?, sgdb: SgdbAccess?): Bitmap? {
-        var logo = c?.let { downloadFirst(it.logoUrls, Derivative.LOGO) }
-        if (logo == null && c != null) logo = downloadFirst(appInfoUrls(c, SteamLibraryArt::logo, c.logoUrls), Derivative.LOGO)
+        var logo = c?.let { officialFirst(it, it.logoUrls, SteamLibraryArt::logo, Derivative.LOGO) }
         if (logo == null && igdbGap != null) {
             logo = igdbGap()?.let { downloadFirst(it.logoUrls, Derivative.LOGO) }
         }
@@ -1154,6 +1388,20 @@ class SteamMetadataRepository(
      * The [pick]ed art Steam's app info lists for [c]'s Steam app, minus the URLs already [tried]; empty when the game
      * has no Steam app or the mirror has nothing (it never fails the ingest).
      */
+    /**
+     * The first of [urls] that downloads, the current official art first: the providers' named files, then the hashed
+     * ones Steam's app info names, and only then Steam's unhashed files (an app's first upload, which Steam keeps serving
+     * after the art changed: Hades II's still says Early Access) and SteamGridDB's community art.
+     */
+    private suspend fun officialFirst(c: Collected, urls: List<String>, pick: (SteamLibraryArt) -> List<String>, target: Derivative): Bitmap? {
+        val community = urls.filter { SteamGridDb.isCommunityArt(it) }
+        val plain = c.steamAppId?.let { appId -> urls.filter { SteamStore.isUnhashedAsset(it, appId) } }.orEmpty()
+        val official = urls.filter { it !in community && it !in plain }
+        downloadFirst(official, target)?.let { return it }
+        downloadFirst(appInfoUrls(c, pick, official), target)?.let { return it }
+        return downloadFirst(plain + community, target)
+    }
+
     private suspend fun appInfoUrls(c: Collected, pick: (SteamLibraryArt) -> List<String>, tried: List<String>): List<String> {
         val appId = c.steamAppId ?: return emptyList()
         val art = steamAppInfo.art(appId) ?: return emptyList()
@@ -1221,6 +1469,13 @@ class SteamMetadataRepository(
         private const val ICON_FRACTION = 0.55f
         private const val WIDE_FRACTION = 0.9f
         private val STEAM_LOGO_FILES = listOf("logo_2x.png", "logo.png")
+
+        /** The art rules' version: a higher one fetches every game's art again once ([refreshArtForNewRules]). */
+        private const val ART_RULES = 5
+
+        /** The tiles made on the device from art already there ([rebuildTilesLocally]): 3, Selene's (the cover filling the square). */
+        private const val TILES_VERSION = "3"
+        private const val ART_RULES_FILE = ".art-rules"
 
         fun userAgent(context: Context): String {
             val version = try {

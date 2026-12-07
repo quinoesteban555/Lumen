@@ -94,6 +94,7 @@ object YouTubeTrailers {
         if (seconds < MIN_SECONDS || seconds > MAX_SECONDS) return false
         if (wantCompact !in TitleMatcher.compact(result.title)) return false
         if (!result.title.contains("trailer", ignoreCase = true)) return false
+        if (EnglishMedia.looksForeign(result.title)) return false
         return !NOT_TRAILER.containsMatchIn(result.title)
     }
 

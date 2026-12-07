@@ -62,7 +62,8 @@ def mix(a, b, t):
 
 
 def themes_strip():
-    ts = themes()
+    # Lumen's own theme stays out so the 22 wallpapers sit in two even rows of 11, as in Selene
+    ts = [t for t in themes() if t[1] != "Lumen"]
     per_row = (len(ts) + 1) // 2
     S = 2  # supersample for clean slanted edges
     cw, ch, slant, gap = 136 * S, 248 * S, 26 * S, 2 * S

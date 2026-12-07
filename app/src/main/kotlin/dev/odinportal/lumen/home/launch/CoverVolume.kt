@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,7 +32,7 @@ import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.su
 import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.LumenIconImage
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.delay
 
 /**
  * The media volume as the launch cover shows it. The cover is an accessibility overlay, which Android draws above its own
@@ -97,7 +96,7 @@ fun CoverVolumeIndicator(volume: CoverVolume, modifier: Modifier = Modifier) {
     if (!composed) return
     val colors = Lumen.colors
     val scale = Lumen.scale
-    val shape = RoundedCornerShape(28.su)
+    val shape = Lumen.shapes.dialog
     Box(modifier.fillMaxSize()) {
         Column(
             Modifier

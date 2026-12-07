@@ -72,8 +72,9 @@ class SteamAccountUiTest {
         games: List<GameEntry> = listOf(fakeGame(1), notInstalled, unknown),
         steam: FakeSteamAccount = FakeSteamAccount(),
         installed: Set<GameSource> = setOf(GameSource.ANDROID_NATIVE, GameSource.GAMENATIVE),
+        detection: dev.odinportal.lumen.home.shell.GameNativeDetection = dev.odinportal.lumen.home.shell.NoGameNativeDetection,
     ) {
-        shell = FakeShell(games = games, scope = scope, sourceApps = FakeSourceApps(installed), steam = steam)
+        shell = FakeShell(games = games, scope = scope, sourceApps = FakeSourceApps(installed), steam = steam, gameNativeDetection = detection)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
         compose.waitForIdle()
@@ -134,6 +135,8 @@ class SteamAccountUiTest {
     fun signedInSettingsNameTheAccountAndSignOut() {
         start(steam = FakeSteamAccount(SteamAccountState.SignedIn("gaben", "76561198000000001", gameCount = 523)))
         openSettingsRow(SettingsKeys.STEAM_SIGN_OUT)
+        // a row's caption shows while it is focused
+        compose.focusSettingsRow(SettingsKeys.STEAM_ACCOUNT)
         compose.onNodeWithText("gaben").assertExists()
         compose.onNodeWithText("523 games. A reloads them.").assertExists()
 
@@ -156,6 +159,25 @@ class SteamAccountUiTest {
         assertEquals(listOf("Portal 2"), shell.systemActions.clipboard)
         assertEquals(listOf("test.gamenative"), shell.systemActions.openedApps)
         assertEquals(Destination.Home, controller.navigator.current.destination)
+    }
+
+    @Test
+    fun withLumensServiceTypingTheSearchNothingGoesOnTheClipboard() {
+        val requested = mutableListOf<String>()
+        start(
+            detection = object : dev.odinportal.lumen.home.shell.GameNativeDetection {
+                override fun searchesFor(game: GameEntry) = true
+                override fun installRequested(game: GameEntry) {
+                    requested += game.title
+                }
+            },
+        )
+        compose.runOnUiThread { controller.launch(notInstalled) }
+        compose.waitForIdle()
+
+        assertEquals(listOf("Portal 2"), requested)
+        assertTrue(shell.systemActions.clipboard.isEmpty())
+        assertEquals(listOf("test.gamenative"), shell.systemActions.openedApps)
     }
 
     @Test

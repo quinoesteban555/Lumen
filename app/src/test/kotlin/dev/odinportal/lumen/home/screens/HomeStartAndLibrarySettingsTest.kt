@@ -68,7 +68,7 @@ class HomeStartAndLibrarySettingsTest {
     }
 
     private fun start(
-        mode: HomeMode = HomeMode.LIBRARY,
+        mode: HomeMode = HomeMode.SHELF,
         steam: FakeSteamAccount = FakeSteamAccount(),
         metadata: FakeMetadataRepository = FakeMetadataRepository(),
         before: (FakeShell) -> Unit = {},

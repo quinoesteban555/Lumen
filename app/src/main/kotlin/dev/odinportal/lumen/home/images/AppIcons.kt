@@ -55,6 +55,7 @@ fun rememberAppIcon(packageName: String?, refresh: Any? = null): State<ImageBitm
             value = null
             return@produceState
         }
-        if (value == null) value = withContext(Dispatchers.Default) { AppIcons.load(context, packageName) }
+        // the state outlives a change of package (produceState keeps it): never show the last package's icon
+        value = AppIcons.cached(packageName) ?: withContext(Dispatchers.Default) { AppIcons.load(context, packageName) }
     }
 }

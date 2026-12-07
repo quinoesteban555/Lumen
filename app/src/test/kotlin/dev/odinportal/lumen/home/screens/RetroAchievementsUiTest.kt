@@ -254,7 +254,7 @@ class RetroAchievementsUiTest {
     @Test
     fun signedOutTheListSaysWhereToSignIn() {
         start(FakeRetroAchievements(), Destination.Achievements(rom.id))
-        compose.onNodeWithText("Sign in to RetroAchievements in Settings > Games to see them.").assertExists()
+        compose.onNodeWithText("Sign in to RetroAchievements in Settings > Users and Accounts to see them.").assertExists()
     }
 
     @Test
@@ -284,9 +284,10 @@ class RetroAchievementsUiTest {
     }
 
     @Test
-    fun theAccountRowsLiveUnderGamesNextToSteam() {
-        assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.RA_ACCOUNT))
-        assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.RA_SIGN_OUT))
-        assertEquals(settingsSectionOf(SettingsKeys.STEAM_ACCOUNT), settingsSectionOf(SettingsKeys.RA_ACCOUNT))
+    fun theAccountRowsLiveUnderUsersAndAccountsNextToSteam() {
+        assertEquals(SettingsGroup.ACCOUNTS, settingsGroupOf(SettingsKeys.RA_ACCOUNT))
+        assertEquals(SettingsGroup.ACCOUNTS, settingsGroupOf(SettingsKeys.RA_SIGN_OUT))
+        assertEquals(settingsGroupOf(SettingsKeys.STEAM_ACCOUNT), settingsGroupOf(SettingsKeys.RA_ACCOUNT))
+        assertEquals("RetroAchievements", settingsSectionOf(SettingsKeys.RA_ACCOUNT))
     }
 }

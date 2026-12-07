@@ -63,7 +63,7 @@ abstract class FormFactorLayoutTest : ScreenshotTest() {
             "home-compat" to listOf("PLAYTIME", "LAST PLAYED", "RELEASED", "COMPATIBILITY", "Plays well"),
             "spotlight-compat" to listOf("PLAYTIME", "LAST PLAYED", "PLATFORM", "COMPATIBILITY", "Plays well"),
             "details-compat" to listOf("PLAYTIME", "LAST PLAYED", "PLATFORM", "COMPATIBILITY", "Plays well"),
-            "settings" to listOf("Use Lumen as home", "Home view", "Opens on"),
+            "settings" to listOf("Recently Changed", "Users and Accounts", "Home Screen"),
             "settings-sound" to listOf("Music volume", "Sound volume", "Interface sounds"),
             "achievements" to listOf("Persona 5 Royal", "62%"),
             "activity" to listOf("GAMES THIS WEEK", "Activity"),

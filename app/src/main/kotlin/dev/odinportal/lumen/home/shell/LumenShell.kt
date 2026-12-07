@@ -1,5 +1,7 @@
 package dev.odinportal.lumen.home.shell
 
+import dev.odinportal.lumen.home.theme.LumenSpacing
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.fadeIn
@@ -20,7 +22,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -103,6 +107,10 @@ fun LumenShell(controller: ShellController, systemReducedMotion: Boolean) {
     val panelHaze = remember { dev.chrisbanes.haze.HazeState() }
     val dispatch = remember(controller) { { action: dev.odinportal.lumen.home.input.InputAction -> controller.onAction(action, isRepeat = false) } }
 
+    val parallax = settings.parallax && !reducedMotion && !controller.batterySaving
+    // the motion sensor only while Parallax is on and Lumen is in front
+    val tilt = dev.odinportal.lumen.home.ui.rememberTilt(parallax)
+
     LumenTheme(settings = settings, reducedMotion = reducedMotion) {
         CompositionLocalProvider(
             // Battery saver rests the ambient motion (ring spin, glow pulse, Ken Burns) with the trailers and songs.
@@ -111,7 +119,11 @@ fun LumenShell(controller: ShellController, systemReducedMotion: Boolean) {
                 swapConfirmBack = swap,
                 batterySaving = controller.batterySaving,
                 batteryPercent = settings.batteryPercent,
+                // off with Reduce motion or Battery saver too
+                parallax = parallax,
+                parallaxStrength = settings.parallaxStrength.scale,
             ),
+            dev.odinportal.lumen.home.ui.LocalTilt provides tilt,
             LocalBattery provides battery,
             dev.odinportal.lumen.home.ui.LocalArtPending provides artPending,
             LocalClockText provides clock,
@@ -140,20 +152,38 @@ fun LumenShell(controller: ShellController, systemReducedMotion: Boolean) {
                             moving = idle.ambientActive,
                         )
                     }
+                    // no button guide (Settings > Button guide: Off): the screens keep only a small foot instead of its room
+                    val guideOff = settings.buttonGuide == dev.odinportal.lumen.core.settings.ButtonGuide.OFF
+                    androidx.compose.runtime.SideEffect {
+                        LumenSpacing.hintRoom.floatValue = if (guideOff) LumenSpacing.HINT_BAR_OFF_ROOM else LumenSpacing.HINT_BAR_FULL
+                    }
                     DestinationHost(controller, saveableStateHolder)
                     val current = controller.navigator.current
                     // a question or the PIN pad draws the hints over its dim (QA 2026-12-05: under it they read as greyed out)
                     val overlayOpen = controller.dialog != null || controller.pinPad != null
-                    // the notice sits in the hint bar's free middle: the bar tells it how wide its hints are
                     val hintExtents = androidx.compose.runtime.remember { dev.odinportal.lumen.home.ui.HintExtents() }
                     if (!overlayOpen) HintBar(controller.hints[current.id], Modifier.align(Alignment.BottomCenter), hintExtents)
                     val onHome = current.destination == Destination.Home
                     val session = controller.sessionCard
                     // (Settings > Notifications > Progress cards off: none shows)
                     val card = (controller.downloadCard ?: controller.providerDownloadCard).takeIf { session == null && settings.notifications.progressCards }
-                    DownloadCardHost(if (onHome) card else null)
-                    SessionCardHost(sessionCardContent(deps, session))
-                    NoticeHost(controller.notice, hintExtents, onTap = controller::dismissNotice)
+                    val shownCard = if (onHome) card else null
+                    // one card at a time (user, 2026-12-07: "two notifications showing up"): a notice takes the spot, the
+                    // progress or session card steps aside and comes back once it has gone
+                    val noticeUp = controller.notice != null
+                    // the notice just went (its slide out still under way): the card comes back after it
+                    val noticeGoing = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+                    androidx.compose.runtime.LaunchedEffect(noticeUp) {
+                        if (noticeUp) {
+                            noticeGoing.value = true
+                        } else {
+                            kotlinx.coroutines.delay(NOTICE_OUT_GRACE_MILLIS)
+                            noticeGoing.value = false
+                        }
+                    }
+                    DownloadCardHost(shownCard.takeIf { !noticeUp }, afterNotice = noticeGoing.value, onTap = controller::tapDownloadCard)
+                    SessionCardHost(sessionCardContent(deps, session).takeIf { !noticeUp }, afterNotice = noticeGoing.value)
+                    NoticeHost(controller.notice, afterCard = shownCard != null || session != null, onTap = controller::dismissNotice)
                     DialogHost(controller.dialog, controller::tapDialogSwitch, controller::tapDialogAnswer)
                     dev.odinportal.lumen.home.ui.PinPadHost(controller.pinPad, controller::tapPinKey)
                     // a question's own hints while it is open, not the screen's behind it
@@ -185,6 +215,9 @@ private suspend fun PointerInputScope.wakeOnPointer(idle: IdleController) {
     awaitPointerEventScope {
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
+            // a mouse or stylus only hovering (scrcpy's cursor over the window) is not input: it kept the button guide
+            // up and the screen awake (user, 2026-12-07: "hide after 2.5 seconds still not working")
+            if (!isTouchInput(event)) continue
             val wasAsleep = idle.onInput()
             if (!wasAsleep) continue
             event.changes.forEach { it.consume() }
@@ -222,6 +255,7 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
             val forward = (depthById[targetState.id] ?: 0) >= (depthById[initialState.id] ?: 0)
             val details = detailsSwitch(initialState.destination, targetState.destination, forward)
             val viewer = viewerSwitch(initialState.destination, targetState.destination, forward)
+            val modal = modalSwitch(initialState.destination, targetState.destination, forward)
             if (storeCrossfade(initialState.destination, targetState.destination)) {
                 // Selene's LoginScene.Show(…, 0) between the Store and its game pages: a crossfade, no slide
                 fadeIn(motion.fade(motion.screen)) togetherWith fadeOut(motion.fade(motion.exit))
@@ -229,6 +263,8 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 viewerTransition(viewer, motion)
             } else if (details != null) {
                 detailsTransition(details, motion)
+            } else if (modal != null) {
+                modalTransition(modal, motion)
             } else if (isProfileStep(initialState.destination) && isProfileStep(targetState.destination)) {
                 profileStepTransition(forward, scale.px(PROFILE_STEP_SLIDE).toInt(), motion)
             } else {
@@ -249,7 +285,7 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 Destination.RetroAchievementsSignIn -> dev.odinportal.lumen.home.screens.RetroAchievementsSignInScreen(controller, entry)
                 Destination.SteamSignIn -> SteamSignInScreen(controller, entry)
                 is Destination.NotInstalled -> NotInstalledScreen(controller, entry, destination.gameId)
-                is Destination.GameOptions -> GameOptionsScreen(controller, entry, destination.gameId)
+                is Destination.GameOptions -> GameOptionsScreen(controller, entry, destination.gameId, playWith = destination.playWith)
                 is Destination.Achievements -> AchievementsScreen(controller, entry, destination.gameId)
                 Destination.Search -> SearchScreen(controller, entry)
                 Destination.Apps -> AppsScreen(controller, entry)
@@ -278,10 +314,11 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 Destination.GameSources -> GameSourcesScreen(controller, entry)
                 Destination.PcStreaming -> dev.odinportal.lumen.home.screens.PcStreamingScreen(controller, entry)
                 is Destination.PcStreamingLogin -> dev.odinportal.lumen.home.screens.PcStreamingLoginScreen(controller, entry, destination.address, destination.name)
+                Destination.RomMLogin -> dev.odinportal.lumen.home.screens.RomMLoginScreen(controller, entry)
                 Destination.Collections -> dev.odinportal.lumen.home.screens.CollectionsScreen(controller, entry)
                 is Destination.GameName -> dev.odinportal.lumen.home.screens.GameNameScreen(controller, entry, destination.gameId)
                 is Destination.CollectionName ->
-                    dev.odinportal.lumen.home.screens.CollectionNameScreen(controller, entry, destination.collectionId, destination.gameId)
+                    dev.odinportal.lumen.home.screens.CollectionNameScreen(controller, entry, destination.collectionId, destination.gameId, destination.platform)
             }
         }
     }
@@ -312,6 +349,27 @@ private fun detailsTransition(opening: Boolean, motion: dev.odinportal.lumen.hom
             fadeOut(androidx.compose.animation.core.snap(if (motion.reduced) motion.fast else dev.odinportal.lumen.home.screens.DETAILS_ENTER_MILLIS))
     } else {
         (androidx.compose.animation.EnterTransition.None togetherWith fadeOut(motion.fade(dev.odinportal.lumen.home.screens.DETAILS_CLOSE_MILLIS)))
+            .apply { targetContentZIndex = -1f }
+    }
+
+/** Opening a game's options (true) or closing them (false), a panel over the screen; null for any other switch. */
+internal fun modalSwitch(from: Destination, to: Destination, forward: Boolean): Boolean? = when {
+    forward && to is Destination.GameOptions && from !is Destination.GameOptions -> true
+    !forward && from is Destination.GameOptions && to !is Destination.GameOptions -> false
+    else -> null
+}
+
+/**
+ * Game options come and go as every modal ([dev.odinportal.lumen.home.ui.ModalMotion]): they fade in over the screen
+ * (which stays until it's covered; their cover and rows rise in, in GameOptionsScreen) and fade out in place on top of
+ * the screen they return to. No slide either way (user, 2026-12-07: closing slid off to the side).
+ */
+private fun modalTransition(opening: Boolean, motion: dev.odinportal.lumen.home.theme.LumenMotion): ContentTransform =
+    if (opening) {
+        dev.odinportal.lumen.home.ui.ModalMotion.enter(motion) togetherWith
+            fadeOut(androidx.compose.animation.core.snap(if (motion.reduced) motion.fast else dev.odinportal.lumen.home.ui.ModalMotion.ENTER_MILLIS))
+    } else {
+        (androidx.compose.animation.EnterTransition.None togetherWith dev.odinportal.lumen.home.ui.ModalMotion.exit(motion))
             .apply { targetContentZIndex = -1f }
     }
 
@@ -371,3 +429,14 @@ private fun sessionCardContent(deps: ShellDependencies, card: SessionCard?): Ses
     val entry = games.firstOrNull { it.id == card.gameId } ?: return null
     return SessionCardContent(card.id, GameView(entry, metadata[entry.id]), card.playedMillis)
 }
+
+
+/** A press, a drag, a release or a scroll counts as input; a hover (enter, exit, a move with nothing pressed) does not. */
+internal fun isTouchInput(event: PointerEvent): Boolean = when (event.type) {
+    PointerEventType.Enter, PointerEventType.Exit -> false
+    PointerEventType.Move -> event.changes.any { it.pressed || it.previousPressed }
+    else -> true
+}
+
+/** How long after a notice goes a card waiting behind it still lets the notice slide out first. */
+private const val NOTICE_OUT_GRACE_MILLIS = 600L

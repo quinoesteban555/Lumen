@@ -23,6 +23,10 @@ class AndroidLocalArtLoader(private val context: Context) : LocalArtLoader {
         game.coverUri?.let { uri -> decodeUri(uri, Derivative.COVER.width, Derivative.COVER.height) }?.let { bitmap ->
             return LocalArt(bitmap, isCover = bitmap.height > bitmap.width * 1.2f)
         }
+        // a shortcut's own icon (a Switch port's cover), not its app's
+        if (dev.odinportal.lumen.core.library.PinnedShortcuts.shortcutId(game.launchExtras) != null) {
+            game.iconUri?.let { decodeUri(it, ICON_SIZE, ICON_SIZE) }?.let { return LocalArt(it, isCover = false) }
+        }
         if (game.source == GameSource.ANDROID_NATIVE.name) {
             appIcon(game.packageName)?.let { return LocalArt(it, isCover = false) }
         }

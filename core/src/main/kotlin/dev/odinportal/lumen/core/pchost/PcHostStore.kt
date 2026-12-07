@@ -23,6 +23,12 @@ data class PcHostConfig(
     /** Steam games Lumen added to the host: never added again, even after they were deleted there. */
     val addedSteamIds: Set<Int> = emptySet(),
     val lastSteamAddAtMillis: Long = 0L,
+    /** Games from the PC's folders Lumen added (their paths): never added again, even after they were deleted there. */
+    val addedFolderPaths: Set<String> = emptySet(),
+    /** Vibepollo's Playnite link was set up once; later changes on the PC are the player's. */
+    val playniteLinked: Boolean = false,
+    /** The [HostAppRules.VERSION] whose newly named utilities were hidden among apps already imported. */
+    val utilityRules: Int = 0,
 ) {
     override fun toString(): String = "PcHostConfig(host=${address.text}, autoAddSteam=$autoAddSteam, added=${addedSteamIds.size})"
 }
@@ -53,6 +59,9 @@ class PcHostStore(private val cipher: SecretCipher, private val storage: SealedS
             autoAddSteam = json.optBoolean("steam", false),
             addedSteamIds = (0 until added.length()).map { added.optInt(it) }.filter { it > 0 }.toSet(),
             lastSteamAddAtMillis = json.optLong("steamAt", 0L),
+            addedFolderPaths = json.optJSONArray("folders")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet() }.orEmpty(),
+            playniteLinked = json.optBoolean("playnite", false),
+            utilityRules = json.optInt("rules", 0),
         )
     }
 
@@ -67,6 +76,9 @@ class PcHostStore(private val cipher: SecretCipher, private val storage: SealedS
             .put("steam", config.autoAddSteam)
             .put("added", JSONArray(config.addedSteamIds.sorted()))
             .put("steamAt", config.lastSteamAddAtMillis)
+            .put("folders", JSONArray(config.addedFolderPaths.sorted()))
+            .put("playnite", config.playniteLinked)
+            .put("rules", config.utilityRules)
         storage.write(NAME, cipher.encrypt(json.toString().toByteArray(Charsets.UTF_8)))
     }
 

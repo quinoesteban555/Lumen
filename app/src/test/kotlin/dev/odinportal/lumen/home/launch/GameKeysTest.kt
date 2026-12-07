@@ -18,6 +18,7 @@ class GameKeysTest {
         var paused = false
         var front = GameKeys.Front.GAME
         var canShowPanel = true
+        var stream = false
         val calls = mutableListOf<String>()
         var scheduledAt: Long? = null
         val panel = FakePanel()
@@ -25,6 +26,7 @@ class GameKeysTest {
         override fun hasGame() = game
         override fun isPaused() = paused
         override fun front() = front
+        override fun isStream() = stream
         override fun enterLumen() {
             calls += "lumen"
         }
@@ -85,6 +87,40 @@ class GameKeysTest {
         val d = down(code)
         advance(heldMillis)
         return d to up(code)
+    }
+
+    /** A PC stream ends when Moonlight leaves the front: Home twice opens the panel over it, never Lumen (user, 2026-12-07). */
+    @Test
+    fun homeTwiceOnAStreamOpensThePanelOverItInsteadOfLumen() {
+        host.stream = true
+        tap(KeyEvent.KEYCODE_HOME)
+        tap(KeyEvent.KEYCODE_HOME)
+        advance(1_000)
+
+        assertEquals(listOf("panel"), host.calls)
+        assertTrue(keys.panelOpen)
+    }
+
+    @Test
+    fun guideOnAStreamOpensThePanelAndGuideAgainOnlyClosesIt() {
+        host.stream = true
+        tap(KeyEvent.KEYCODE_BUTTON_MODE)
+        assertEquals(listOf("panel"), host.calls)
+
+        advance(1_000)
+        tap(KeyEvent.KEYCODE_BUTTON_MODE)
+        assertEquals(listOf("panel"), host.calls)
+        assertEquals(1, host.panel.closed)
+    }
+
+    @Test
+    fun aStreamWhosePanelCantShowStillReachesLumen() {
+        host.stream = true
+        host.canShowPanel = false
+        tap(KeyEvent.KEYCODE_HOME)
+        tap(KeyEvent.KEYCODE_HOME)
+
+        assertEquals(listOf("lumen"), host.calls)
     }
 
     private fun openPanel() {

@@ -89,7 +89,7 @@ class BackgroundMusicSettingsRowTest {
 
         // Changed lists it; Reset turns it back on
         press(KeyEvent.KEYCODE_DPAD_LEFT)
-        repeat(SettingsGroup.entries.size) { if (focused() != SettingsGroup.CHANGED.key) press(KeyEvent.KEYCODE_DPAD_UP) }
+        repeat(SettingsGroup.entries.size) { if (focused() != SettingsGroup.CHANGED.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         assertEquals(SettingsGroup.CHANGED.key, focused())
         compose.onNodeWithTag(SettingsKeys.BACKGROUND_MUSIC).assertExists()
         compose.runOnUiThread { resetLumenSettings(controller) }
@@ -101,7 +101,7 @@ class BackgroundMusicSettingsRowTest {
     @Test
     fun searchFindsItUnderSoundAndMusic() {
         val items = listOf(SettingsItem.Toggle(SettingsKeys.BACKGROUND_MUSIC, "Background music", checked = true, onToggle = {}))
-        assertEquals("Sound & music · Music", findSettings(items, "background music").single().where)
+        assertEquals("Sound · Music", findSettings(items, "background music").single().where)
         assertEquals(listOf(SettingsKeys.BACKGROUND_MUSIC), findSettings(items, "music").map { it.key })
     }
 

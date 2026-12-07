@@ -1,5 +1,17 @@
 package dev.odinportal.lumen.home.screens
 
+import dev.odinportal.lumen.home.shell.tapAction
+import dev.odinportal.lumen.home.ui.LocalChrome
+import dev.odinportal.lumen.home.ui.ButtonGlyph
+import dev.odinportal.lumen.home.ui.LumenTabs
+import dev.odinportal.lumen.home.ui.FieldFrame
+import dev.odinportal.lumen.home.ui.rememberTextEntry
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.mutableStateOf
+import dev.odinportal.lumen.home.ui.thinScrollbar
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import dev.odinportal.lumen.home.shell.LocalInputDispatch
 import dev.odinportal.lumen.home.shell.swipeSteps
 import dev.odinportal.lumen.home.shell.tapToFocus
@@ -7,11 +19,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,8 +43,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
-import dev.odinportal.lumen.home.ui.lumenDropShadow
-import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -53,28 +60,37 @@ import dev.odinportal.lumen.home.shell.ShellController
 import dev.odinportal.lumen.home.sound.UiSound
 import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.LumenEasing
-import dev.odinportal.lumen.home.theme.LumenFocus
 import dev.odinportal.lumen.home.theme.su
 import dev.odinportal.lumen.home.ui.ArtImage
 import dev.odinportal.lumen.home.ui.LText
-import dev.odinportal.lumen.home.ui.LumenIcon
-import dev.odinportal.lumen.home.ui.LumenIconImage
-import dev.odinportal.lumen.home.ui.focusRing
+import dev.odinportal.lumen.home.ui.GlideLook
+import dev.odinportal.lumen.home.ui.glideHost
+import dev.odinportal.lumen.home.ui.glideTarget
+import dev.odinportal.lumen.home.ui.rememberGlideHighlight
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
+import dev.odinportal.lumen.home.theme.LumenShapes
 
 /**
- * Every app on the device, from the menu's Apps, as a console's All apps page (user, 2026-12-05): the header top left,
+ * Every app on the device, from the menu's Apps, as a console's All apps page (user, 2026-12-05), with no header (user, 2026-12-07):
  * square tiles five across, each filled with the app's own art; the focused tile grows a little, takes the ring and
- * shows the name. A opens an app, B goes back.
+ * shows the name. A opens an app, Y adds it to the games, B goes back.
  */
 @Composable
 fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
     val apps by produceState<List<InstalledApp>?>(null) {
         value = withContext(Dispatchers.IO) { controller.deps.systemActions.installedApps() }
     }
-    val list = apps.orEmpty()
+    val all = apps.orEmpty()
+    // categories from Android's own (user, 2026-12-07); a tab with no apps isn't shown
+    val tabs = remember(all) { AppTab.entries.filter { tab -> tab == AppTab.ALL || all.any { tab.matches(it) } } }
+    var tabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val tab = tabs.getOrElse(tabIndex) { AppTab.ALL }
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    val searchField = rememberTextEntry(controller.onKeyboardToggled)
+    val list = remember(all, tab, query) { all.filter { tab.matches(it) && (query.isBlank() || it.label.contains(query.trim(), ignoreCase = true)) } }
     var index by rememberSaveable { mutableIntStateOf(0) }
     var firstRow by rememberSaveable { mutableIntStateOf(0) }
     // (an app removed while Lumen was away can leave the kept place past the end)
@@ -90,6 +106,36 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
                 controller.sounds.play(UiSound.MOVE)
             }
             InputAction.CONFIRM -> list.getOrNull(focused)?.let { controller.openApp(it.packageName, it.label) }
+            // any app as a game (user, 2026-12-07: a recomp, an emulator), then a platform of its own from its options
+            InputAction.INFO -> list.getOrNull(focused)?.let { controller.addAppAsGame(it.packageName, it.label) }
+            // Y searches by name, as the PS5's All apps
+            InputAction.ALT -> {
+                controller.sounds.play(UiSound.CONFIRM)
+                searching = true
+                searchField.open()
+            }
+            // L2 / R2 step through the categories
+            InputAction.PREV_FILTER, InputAction.NEXT_FILTER -> {
+                val next = (tabIndex + if (action == InputAction.NEXT_FILTER) 1 else -1).coerceIn(0, tabs.size - 1)
+                if (next != tabIndex) {
+                    tabIndex = next
+                    index = 0
+                    firstRow = 0
+                    controller.sounds.play(UiSound.MOVE)
+                }
+            }
+            // B hides the keyboard, then ends the search, then leaves
+            InputAction.BACK -> when {
+                searchField.putKeyboardAway() -> Unit
+                searching -> {
+                    searching = false
+                    query = ""
+                    index = 0
+                    firstRow = 0
+                    controller.sounds.play(UiSound.BACK)
+                }
+                else -> return@ScreenInput false
+            }
             else -> return@ScreenInput false
         }
         true
@@ -97,7 +143,14 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
     ScreenHints(
         controller,
         entry,
-        HintSet(left = listOf(Hint(InputAction.BACK, "Back")), right = if (list.isNotEmpty()) listOf(Hint(InputAction.CONFIRM, "Open")) else emptyList()),
+        HintSet(
+            left = listOf(Hint(InputAction.BACK, if (searchField.keyboardUp) "Hide keyboard" else if (searching) "End search" else "Back")),
+            right = listOfNotNull(
+                Hint(InputAction.INFO, "Add to games").takeIf { list.isNotEmpty() },
+                Hint(InputAction.ALT, "Search"),
+                Hint(InputAction.CONFIRM, "Open").takeIf { list.isNotEmpty() },
+            ),
+        ),
     )
 
     val colors = Lumen.colors
@@ -105,13 +158,63 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
     val scale = Lumen.scale
     // the five columns always fit across: on a near-square panel the grid shrinks a little rather than run off the side
     val k = minOf(scale.seleneFit, scale.viewWidthSu / (APPS_COLUMNS * TILE + (APPS_COLUMNS - 1) * GAP + 2 * APPS_SIDE))
-    // the grid centred on the screen, the header lined up with its left edge (no empty band on the right, user 2026-12-05)
+    // the grid centred on the screen (no empty band on the right, user 2026-12-05)
     val side = appsSide(scale.viewWidthSu / k)
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.padding(start = (side * k).su, top = (56f * k).su)) {
-            AppsHeader(k)
+        Column(Modifier.padding(start = (side * k).su, top = (HEADER_TOP * k).su)) {
+            // the PS5's All apps header: a small grid mark and the name (user, 2026-12-07)
+            Row(Modifier.width(((scale.viewWidthSu / k - 2 * side) * k).su), verticalAlignment = Alignment.CenterVertically) {
+                AppsMark(k)
+                Spacer(Modifier.width((22f * k).su))
+                LText("All apps", type.title.copy(fontSize = scale.sp(28f * k)), color = colors.ink)
+                Spacer(Modifier.weight(1f))
+                // the search, at the right as the PS5's: a field while searching, else its button
+                if (searching) {
+                    FieldFrame(k, active = searchField.focused, modifier = Modifier.width((SEARCH_WIDTH * k).su)) {
+                        if (query.isEmpty()) LText("Search apps", type.body.copy(fontSize = scale.sp(20f * k)), color = colors.inkAt(0.4f))
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = query,
+                            onValueChange = {
+                                query = it.take(40)
+                                index = 0
+                                firstRow = 0
+                                controller.deps.idle.onInput()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchField.focusRequester)
+                                .onFocusChanged { searchField.focused = it.isFocused },
+                            singleLine = true,
+                            textStyle = type.body.copy(fontSize = scale.sp(20f * k), color = colors.ink),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(colors.focus),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { searchField.hideKeyboard() }),
+                            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        )
+                    }
+                } else {
+                    Row(Modifier.tapAction(InputAction.ALT), verticalAlignment = Alignment.CenterVertically) {
+                        ButtonGlyph(InputAction.ALT, LocalChrome.current.swapConfirmBack)
+                        Spacer(Modifier.width((10f * k).su))
+                        LText("Search", type.body.copy(fontSize = scale.sp(20f * k)), color = colors.ink70)
+                    }
+                }
+            }
+            if (tabs.size > 1) {
+                Spacer(Modifier.height((22f * k).su))
+                LumenTabs(
+                    tabs.map { it.label },
+                    tabIndex.coerceIn(0, tabs.size - 1),
+                    style = type.bodyLarge.copy(fontSize = scale.sp(22f * k)),
+                    counts = tabs.map { t -> all.count { t.matches(it) } },
+                    onTap = { i ->
+                        tabIndex = i
+                        index = 0
+                        firstRow = 0
+                    },
+                )
+            }
             if (apps != null && list.isEmpty()) {
-                LText("No apps found", type.bodyLarge.copy(fontSize = scale.sp(21f * k)), Modifier.padding(top = (24f * k).su), color = colors.ink70)
+                LText(if (query.isNotBlank()) "No apps match" else "No apps found", type.bodyLarge.copy(fontSize = scale.sp(21f * k)), Modifier.padding(top = (24f * k).su), color = colors.ink70)
             }
         }
         if (list.isNotEmpty()) {
@@ -142,25 +245,6 @@ internal fun appsWindowStart(current: Int, focusedRow: Int, fullRows: Int, rows:
     return start.coerceIn(0, (rows - fullRows).coerceAtLeast(0))
 }
 
-/** A small rounded tile with the grid glyph, then the title in the regular weight. */
-@Composable
-private fun AppsHeader(k: Float) {
-    val colors = Lumen.colors
-    val scale = Lumen.scale
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy((18f * k).su)) {
-        Box(
-            Modifier
-                .size((52f * k).su)
-                .background(colors.glass86, RoundedCornerShape((14f * k).su))
-                .border(Lumen.strokes.hairline, colors.ink15, RoundedCornerShape((14f * k).su)),
-            contentAlignment = Alignment.Center,
-        ) {
-            LumenIconImage(LumenIcon.APPS, colors.ink, Modifier.size((28f * k).su))
-        }
-        LText("Apps", Lumen.typography.title.copy(fontSize = scale.sp(44f * k)))
-    }
-}
-
 /**
  * Five across, [TILE] px squares [GAP] apart. The window glides (220 ms) only when the focus leaves its three whole rows;
  * rows leaving over the top fade out, and the next row peeks in faded below when there is more. Each tile is drawn from its cached art; only the focused one carries the ring, the
@@ -172,19 +256,27 @@ private fun AppsGrid(apps: List<InstalledApp>, focused: Int, firstRow: Int, k: F
     val dispatch = LocalInputDispatch.current
     val colors = Lumen.colors
     val pitch = TILE + GAP
+    val pitchY = TILE + ROW_GAP
     val rows = (apps.size + APPS_COLUMNS - 1) / APPS_COLUMNS
     val shift = remember { Animatable(firstRow.toFloat()) }
     LaunchedEffect(firstRow) { shift.animateTo(firstRow.toFloat(), tween(220, easing = LumenEasing.CubicOut)) }
     val bottomFade = scale.px(if (firstRow + APPS_FULL_ROWS < rows) BOTTOM_FADE * k else 0f)
     val tileShape = RoundedCornerShape((TILE_RADIUS * k).su)
     val decode = remember(scale, k) { (ceil(scale.px(TILE * k) * FOCUS_SCALE / 16f) * 16f).toInt() }
+    // the PS5's focus: one outline gliding from tile to tile, growing with the focused tile (drawn outside the window's
+    // clip and fade)
+    val focusGlide = rememberGlideHighlight()
     Box(
         modifier
             .width(((APPS_COLUMNS * pitch - GAP + 2 * GRID_PAD) * k).su)
-            .height(((GRID_PAD + APPS_FULL_ROWS * pitch + PEEK) * k).su)
+            .height(((GRID_PAD + APPS_FULL_ROWS * pitchY + PEEK) * k).su)
+            // a thin scrollbar right of the window while there are more rows than show
+            .thinScrollbar { if (rows <= APPS_FULL_ROWS) null else APPS_FULL_ROWS.toFloat() / rows to (shift.value / (rows - APPS_FULL_ROWS)).coerceIn(0f, 1f) }
             .testTag(APPS_WINDOW_TAG)
             // touch: a drag steps the focus a row at a time (the window glides as for Up / Down)
-            .swipeSteps(horizontal = false, stepPx = scale.px((TILE + GAP) * k)) { dispatch(if (it > 0) InputAction.DOWN else InputAction.UP) }
+            .swipeSteps(horizontal = false, stepPx = scale.px((TILE + ROW_GAP) * k)) { dispatch(if (it > 0) InputAction.DOWN else InputAction.UP) }
+            // clipped to the window: rows gliding under its edge took the outline past it (user, 2026-12-07)
+            .glideHost(focusGlide, fill = false, clipToBounds = true)
             .clipToBounds()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
@@ -211,7 +303,7 @@ private fun AppsGrid(apps: List<InstalledApp>, focused: Int, firstRow: Int, k: F
                     .offset(x = ((GRID_PAD + c * pitch) * k).su, y = (GRID_PAD * k).su)
                     .zIndex(if (on) 1f else 0f)
                     .graphicsLayer {
-                        translationY = (r - shift.value) * pitch * k * scale.pxPerSu
+                        translationY = (r - shift.value) * pitchY * k * scale.pxPerSu
                         // a row leaving over the top fades out as it goes (the window's top edge stays crisp for the
                         // focused row's ring)
                         alpha = (1f - (shift.value - r)).coerceIn(0f, 1f)
@@ -223,22 +315,22 @@ private fun AppsGrid(apps: List<InstalledApp>, focused: Int, firstRow: Int, k: F
                     .testTag(appTileTag(app.packageName))
                     // touch: the first tap focuses an app, the next opens it (A)
                     .tapToFocus(on, onFocus = { onTap(i) })
-                    .lumenDropShadow(tileShape, Shadow(radius = scale.dp(LumenFocus.cover.glowRadiusSu * k), color = colors.focus, alpha = LumenFocus.cover.glowAlpha)) {
-                        lift
-                    }
-                    .focusRing(
-                        progress = { lift },
-                        currentScale = { 1f + (FOCUS_SCALE - 1f) * lift },
-                        gapPx = scale.px(RING_GAP * k),
-                        strokePx = Lumen.strokes.focusRingPx,
-                        cornerPx = scale.px(TILE_RADIUS * k),
-                        color = colors.focus,
-                        sweepColors = null,
-                        sweepPhase = { 0f },
+                    .glideTarget(
+                        focusGlide,
+                        app.packageName,
+                        on,
+                        GlideLook(
+                            cornerPx = scale.px(TILE_RADIUS * k),
+                            outsetPx = scale.px(RING_GAP * k),
+                            live = true,
+                            // the grow and the window's glide are in the layer: read here, they redraw the outline
+                            alpha = { if ((lift + shift.value).isNaN()) 0f else 1f },
+                        ),
                     ),
             ) {
                 Box(Modifier.fillMaxSize().clip(tileShape).background(colors.glass86)) {
                     ArtImage(LumenImages.appTileModel(app.packageName), Modifier.fillMaxSize(), decode, decode, fallback = {})
+                    // the name in the tile over a dark fade at its foot (user, 2026-12-07: better than under it)
                     if (lift > 0f) AppName(app.label, k, Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = lift })
                 }
             }
@@ -269,11 +361,32 @@ private fun AppName(label: String, k: Float, modifier: Modifier) {
     }
 }
 
+/** The header's mark: four squares in a glass tile. */
+@Composable
+private fun AppsMark(k: Float) {
+    val colors = Lumen.colors
+    val ink = colors.ink
+    Box(
+        Modifier
+            .size((52f * k).su)
+            .background(colors.inkAt(0.12f), RoundedCornerShape((10f * k).su)),
+        contentAlignment = Alignment.Center,
+    ) {
+        androidx.compose.foundation.Canvas(Modifier.size((24f * k).su)) {
+            val g = size.width * 0.14f
+            val c = (size.width - g) / 2f
+            for (x in 0..1) for (y in 0..1) {
+                drawRoundRect(ink, androidx.compose.ui.geometry.Offset(x * (c + g), y * (c + g)), androidx.compose.ui.geometry.Size(c, c), androidx.compose.ui.geometry.CornerRadius(c * 0.18f))
+            }
+        }
+    }
+}
+
 internal fun appTileTag(packageName: String) = "appTile:$packageName"
 
 internal const val APPS_WINDOW_TAG = "appsWindow"
-internal const val APPS_COLUMNS = 6
-internal const val APPS_FULL_ROWS = 3
+internal const val APPS_COLUMNS = 5
+internal const val APPS_FULL_ROWS = 2
 
 // px on a 1080-line screen (× k)
 /** The least margin beside the grid (a near-square panel); the Odin's is far wider, the grid being centred. */
@@ -281,14 +394,42 @@ private const val APPS_SIDE = 40f
 
 /** The grid's left edge on a [widthPx]-wide screen (× k): centred, never closer to the edge than [APPS_SIDE]. */
 internal fun appsSide(widthPx: Float): Float = maxOf(APPS_SIDE, (widthPx - (APPS_COLUMNS * TILE + (APPS_COLUMNS - 1) * GAP)) / 2f)
-private const val GRID_TOP = 150f
+private const val GRID_TOP = 236f
+private const val SEARCH_WIDTH = 520f
+private const val HEADER_TOP = 46f
+/** Between rows: room for the focused tile's name under it. */
+private const val ROW_GAP = 18f // the same as GAP
+private const val NAME_GAP = 12f
 /** Room inside the clipped window for the focused tile's growth, ring and glow. */
-private const val GRID_PAD = 24f
-private const val TILE = 230f
+private const val GRID_PAD = 36f
+private const val TILE = 290f
 private const val GAP = 18f
-private const val TILE_RADIUS = 26f
+private const val TILE_RADIUS = LumenShapes.SHARP_SU
 private const val RING_GAP = 6f
 /** How much of the row after the last whole one shows (faded) when there is more below. */
-private const val PEEK = 72f
+private const val PEEK = 60f
 private const val BOTTOM_FADE = 70f
 private const val FOCUS_SCALE = 1.06f
+
+
+/** The Apps page's categories, from Android's ApplicationInfo.category. */
+internal enum class AppTab(val label: String) {
+    ALL("All"), GAMES("Games"), MEDIA("Media"), TOOLS("Tools"), SOCIAL("Social"), OTHER("Other");
+
+    fun matches(app: InstalledApp): Boolean = this == ALL || this == of(app.category)
+
+    companion object {
+        fun of(category: Int): AppTab = when (category) {
+            android.content.pm.ApplicationInfo.CATEGORY_GAME -> GAMES
+            android.content.pm.ApplicationInfo.CATEGORY_AUDIO,
+            android.content.pm.ApplicationInfo.CATEGORY_VIDEO,
+            android.content.pm.ApplicationInfo.CATEGORY_IMAGE -> MEDIA
+            android.content.pm.ApplicationInfo.CATEGORY_PRODUCTIVITY,
+            android.content.pm.ApplicationInfo.CATEGORY_MAPS,
+            android.content.pm.ApplicationInfo.CATEGORY_ACCESSIBILITY -> TOOLS
+            android.content.pm.ApplicationInfo.CATEGORY_SOCIAL,
+            android.content.pm.ApplicationInfo.CATEGORY_NEWS -> SOCIAL
+            else -> OTHER
+        }
+    }
+}

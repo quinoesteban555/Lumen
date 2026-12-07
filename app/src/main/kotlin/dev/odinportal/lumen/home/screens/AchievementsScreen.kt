@@ -1,5 +1,6 @@
 package dev.odinportal.lumen.home.screens
 
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.shell.LocalInputDispatch
 import dev.odinportal.lumen.home.shell.swipeSteps
 import dev.odinportal.lumen.home.shell.tapToFocus
@@ -102,6 +103,14 @@ fun steamAppIdOf(gameId: String): Int? {
     return parts[2].toIntOrNull()
 }
 
+/**
+ * The Steam app whose achievements a game has: a Steam game's own, else the Steam app its art was matched to (a PC game
+ * streamed through Moonlight, an Android port), so any game also sold on Steam shows them (user, 2026-12-07: 007 First
+ * Light from the PC had none).
+ */
+fun achievementAppIdOf(gameId: String, meta: dev.odinportal.lumen.core.metadata.GameMetadata?): Int? =
+    steamAppIdOf(gameId) ?: meta?.steamAppId
+
 /** Selene's trophy grades: the game's own, else from how rare it is (under 5 %: gold, under 25 %: silver). */
 enum class TrophyGrade(val label: String, val color: Color) {
     PLATINUM("Platinum", Color(0xFFB9C8F6)),
@@ -148,7 +157,7 @@ fun AchievementsScreen(controller: ShellController, entry: BackStackEntry, gameI
     val metadata by deps.metadata.all.collectAsStateWithLifecycle()
     val account by deps.steam.state.collectAsStateWithLifecycle()
     val game = games.firstOrNull { it.id == gameId }?.let { GameView(it, metadata[it.id]) }
-    val appId = steamAppIdOf(gameId)
+    val appId = achievementAppIdOf(gameId, metadata[gameId])
     // a ROM: RetroAchievements' achievements instead of Steam's
     val rom = remember(games, gameId) { games.firstOrNull { it.id == gameId }?.let(RomRef::of) }
     val raAccount by deps.retro.state.collectAsStateWithLifecycle()
@@ -402,7 +411,7 @@ fun AchievementsScreen(controller: ShellController, entry: BackStackEntry, gameI
                             val text = when (val state = load) {
                                 AchievementsLoad.Loading -> "Loading achievements…"
                                 AchievementsLoad.NotSteam -> "Only Steam games and ROMs have achievements."
-                                AchievementsLoad.RaSignedOut -> "Sign in to RetroAchievements in Settings > Games to see them."
+                                AchievementsLoad.RaSignedOut -> "Sign in to RetroAchievements in Settings > Users and Accounts to see them."
                                 AchievementsLoad.RaNoMatch -> "RetroAchievements has no achievements for this game."
                                 is AchievementsLoad.Failed -> if (rom != null) state.reason else "Steam couldn't be reached: ${state.reason}"
                                 is AchievementsLoad.Loaded -> "No achievements for this game."
@@ -513,13 +522,7 @@ private fun AchievementsHeader(game: GameView?, set: GameAchievements?, modifier
             if (logo != null) {
                 // the logo's whole slot kept (120), so the blocks under it don't move when it loads
                 Box(Modifier.align(Alignment.TopStart).height(120.su)) {
-                    ArtImage(
-                        logo,
-                        Modifier.heightIn(max = 120.su).widthIn(max = 520.su),
-                        decodeWidth = scale.px(1040f).roundToInt(),
-                        contentScale = ContentScale.Fit,
-                        fallback = title,
-                    )
+                    dev.odinportal.lumen.home.ui.GameLogo(logo, Modifier.height(120.su).width(520.su), fallback = title)
                 }
             } else {
                 title()
@@ -608,7 +611,7 @@ private fun RecentStrip(recent: List<GameAchievement>, byRarity: Boolean, focuse
             recent.forEachIndexed { i, item ->
                 val on = focused && i == focusIndex
                 val grow by animateFloatAsState(if (on) 1.06f else 1f, tween(180, easing = LumenEasing.CubicOut), label = "recentTile")
-                val shape = RoundedCornerShape(14.su)
+                val shape = Lumen.shapes.tileClip
                 Rising(delayMillis = 120 + i * 40, fromSu = 12f, millis = 280) {
                     Box(
                         Modifier
@@ -618,9 +621,9 @@ private fun RecentStrip(recent: List<GameAchievement>, byRarity: Boolean, focuse
                                 scaleY = grow
                             }
                             .size(tile.su)
+                            .focusGlow(on, fill = false)
                             .clip(shape)
-                            .background(colors.glassAt(0.72f))
-                            .border(Lumen.scale.strokeDp(2f), if (on) colors.focus else Color.Transparent, shape),
+                            .background(colors.glassAt(0.72f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         TrophyIcon(TrophyGrade.of(item.info.percent), tile * 0.36f)
@@ -702,7 +705,7 @@ private fun AchievementList(shown: List<GameAchievement>, index: Int, revealed: 
 private fun AchievementRow(item: GameAchievement, focused: Boolean, revealed: Boolean, onTap: () -> Unit) {
     val colors = Lumen.colors
     val type = Lumen.typography
-    val shape = RoundedCornerShape(16.su)
+    val shape = Lumen.shapes.settingsRow
     val secret = item.info.hidden && !item.unlocked && !revealed
     Row(
         Modifier
@@ -710,11 +713,11 @@ private fun AchievementRow(item: GameAchievement, focused: Boolean, revealed: Bo
             .testTag("$ACHIEVEMENT_ROW_TAG:${item.info.apiName}")
             .tapToFocus(focused, onFocus = onTap)
             .background(colors.glassAt(if (focused) 0.95f else 0.72f), shape)
-            .border(Lumen.scale.strokeDp(2f), if (focused) colors.focus else Color.Transparent, shape)
+            .focusGlow(focused, fill = false)
             .padding(start = 16.su, end = 24.su, top = 12.su, bottom = 12.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AchievementIcon(item, secret = false, sizeSu = 64f, cornerSu = 10f)
+        AchievementIcon(item, secret = false, sizeSu = 64f)
         Spacer(Modifier.width(20.su))
         Column(Modifier.weight(1f)) {
             LText(
@@ -739,9 +742,9 @@ private fun AchievementRow(item: GameAchievement, focused: Boolean, revealed: Bo
 
 /** The achievement's icon: Steam's colour one when unlocked, greyed when locked (as a console shows the ones to get). */
 @Composable
-internal fun AchievementIcon(item: GameAchievement, secret: Boolean, sizeSu: Float, cornerSu: Float) {
+internal fun AchievementIcon(item: GameAchievement, secret: Boolean, sizeSu: Float) {
     val colors = Lumen.colors
-    val shape = RoundedCornerShape(cornerSu.su)
+    val shape = Lumen.shapes.iconTile
     Box(
         Modifier
             .size(sizeSu.su)
@@ -795,7 +798,7 @@ private fun AchievementDetail(item: GameAchievement, revealed: List<String>) {
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade.value }.background(colors.scrimAt(0.85f)).tapOutside(), contentAlignment = Alignment.Center) {
         Rising(delayMillis = 0, fromSu = 16f, millis = 280) {
             Column(Modifier.width(760.su), horizontalAlignment = Alignment.CenterHorizontally) {
-                AchievementIcon(item, secret, sizeSu = 168f, cornerSu = 24f)
+                AchievementIcon(item, secret, sizeSu = 168f)
                 LText(
                     if (secret) "Hidden achievement" else item.info.name,
                     type.headline,

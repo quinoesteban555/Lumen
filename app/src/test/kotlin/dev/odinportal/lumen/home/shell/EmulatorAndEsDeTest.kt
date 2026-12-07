@@ -59,11 +59,11 @@ class EmulatorAndEsDeTest {
     }
 
     @Test
-    fun theRowsLiveInGamesUnderEmulatorsAndImportUnderYourLibrary() {
+    fun theRowsLiveInGamesUnderEmulatorsAndImportUnderGameSources() {
         assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.emulator("psx")))
         assertEquals("Emulators", settingsSectionOf(SettingsKeys.emulator("psx")))
         assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.IMPORT_ES_DE))
-        assertEquals("Your library", settingsSectionOf(SettingsKeys.IMPORT_ES_DE))
+        assertEquals("Game sources", settingsSectionOf(SettingsKeys.IMPORT_ES_DE))
     }
 
     @Test
@@ -126,20 +126,20 @@ class EmulatorAndEsDeTest {
 
         assertEquals(listOf(esde), shell.library.esDeImports)
         assertEquals(shell.library.suggestedEsDe, shell.folderPicker.initialUris.last())
-        assertEquals("Imported 12 favourites and 3 hidden games", controller.notice?.title)
+        assertEquals("Imported 12 favourites, 3 hidden", controller.notice?.body)
         assertEquals(NoticeKind.DONE, controller.notice?.kind)
     }
 
     @Test
     fun theImportNoticeSaysWhatHappened() {
-        assertEquals("Imported 1 favourite and 0 hidden games", esDeImportNotice(EsDeImportResult(1, 5, 1, 0)).title)
-        assertEquals("Imported 2 favourites and 1 hidden game", esDeImportNotice(EsDeImportResult(1, 5, 2, 1)).title)
+        assertEquals("Imported 1 favourite, 0 hidden", esDeImportNotice(EsDeImportResult(1, 5, 1, 0)).body)
+        assertEquals("Imported 2 favourites, 1 hidden", esDeImportNotice(EsDeImportResult(1, 5, 2, 1)).body)
         val none = esDeImportNotice(EsDeImportResult(0, 0, 0, 0))
-        assertEquals("No ES-DE game lists found", none.title)
+        assertEquals("No game lists found", none.body)
         assertTrue(none.error)
         assertTrue(esDeImportNotice(EsDeImportResult(3, 0, 0, 0)).error)
         val nothingNew = esDeImportNotice(EsDeImportResult(3, 10, 0, 0))
-        assertEquals("Nothing new to import", nothingNew.title)
+        assertEquals("Nothing new to import", nothingNew.body)
         assertTrue(!nothingNew.error)
     }
 }

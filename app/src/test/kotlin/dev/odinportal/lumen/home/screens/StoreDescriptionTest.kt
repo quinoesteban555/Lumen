@@ -36,7 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** The Store's hero and game page with and without a description: it fills in when a store has one, and leaves no gap when not. */
+/** A Store game's page with and without a description: it fills in when a store has one, and leaves no gap when not. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w832dp-h468dp-land-xhdpi")
 class StoreDescriptionTest {
@@ -58,6 +58,7 @@ class StoreDescriptionTest {
     }
 
     private fun start() {
+        resetStoreSpot()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         folder = Files.createTempDirectory("store").toFile()
         File(folder, "store-cache.json").writeText(StoreCache.write(StoreState(lists = mapOf("gog:sale" to listOf(alice, quiet)), loadedAt = 1L, country = "US")))
@@ -82,6 +83,7 @@ class StoreDescriptionTest {
 
     @After
     fun tearDown() {
+        resetStoreSpot()
         if (!::router.isInitialized) return
         router.reset()
         scope.cancel()
@@ -101,6 +103,7 @@ class StoreDescriptionTest {
     @Test
     fun aGogGameWithoutAFeedDescriptionGetsItsProductPageOne() {
         start()
+        press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithText("Alice VR is a story-driven", substring = true).assertIsDisplayed()
     }
 
@@ -108,6 +111,7 @@ class StoreDescriptionTest {
     fun aGameWithNoDescriptionAnywhereShowsNoneAndKeepsNoRoom() {
         start()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(0, compose.onAllNodesWithText("story-driven", substring = true).fetchSemanticsNodes().size)
         compose.onNodeWithText("Quiet Game").assertIsDisplayed()
     }

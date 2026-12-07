@@ -27,7 +27,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.metadata.CredentialState
+import dev.odinportal.lumen.core.metadata.IngestPolicy
+import dev.odinportal.lumen.core.metadata.IngestState
 import dev.odinportal.lumen.core.settings.MediaDownloads
+import dev.odinportal.lumen.home.shell.mediaCount
+import dev.odinportal.lumen.core.settings.ButtonGuide
 import dev.odinportal.lumen.core.settings.TextSize
 import dev.odinportal.lumen.core.settings.TrailerCacheSize
 import dev.odinportal.lumen.core.settings.UiSettings
@@ -71,10 +75,7 @@ private fun UiSize.label(): String = when (this) {
 
 private fun TextSize.label(): String = "${(multiplier * 100).toInt()}%"
 
-private fun HomeMode.label(): String = when (this) {
-    HomeMode.SPOTLIGHT -> "Spotlight"
-    HomeMode.LIBRARY -> "Collection"
-}
+private fun HomeMode.label(): String = label
 
 private fun RefreshPolicy.label(): String = when (this) {
     RefreshPolicy.DYNAMIC -> "Dynamic"
@@ -85,6 +86,9 @@ private fun RefreshPolicy.label(): String = when (this) {
 object SettingsKeys {
     const val GAME_SOURCES = "game_sources"
     const val CLOCK_24_HOUR = "clock_24_hour"
+    const val PARALLAX = "parallax"
+    const val PARALLAX_STRENGTH = "parallax_strength"
+    const val HINTS_AUTO_HIDE = "button_guide"
     const val HIGH_CONTRAST = "high_contrast"
     const val HIDDEN_GAMES = "hidden_games"
     const val INTERFACE_SOUNDS = "interface_sounds"
@@ -112,6 +116,11 @@ object SettingsKeys {
     const val STORE_START_TAB = "store_start_tab"
     const val IMPORT_ES_DE = "import_es_de"
     const val REPORT_PROBLEM = "report_problem"
+    const val STEAM_AUTO_SYNC = "steam_auto_sync"
+    const val STORE_HIDE_OWNED = "store_hide_owned"
+    const val STORE_ART_BACKGROUND = "store_art_background"
+    const val PROFILES = "profiles"
+    const val PROFILE_EDIT = "profile_edit"
     fun emulator(systemId: String) = "emulator:$systemId"
 }
 
@@ -186,34 +195,51 @@ fun treeFolderLabel(treeUri: String): String {
 }
 
 object DownloadSettingsKeys {
+    const val STATUS = "media_status"
     const val MEDIA = "media_downloads"
+    const val PAUSE = "media_pause"
     const val GAME_ART = "media_game_art"
     const val TRAILERS = "media_trailers"
+    const val INSTALLED_ONLY = "media_installed_only"
     const val TRAILER_CACHE = "media_trailer_cache"
     const val CLEAR = "media_clear"
 }
 
 /**
- * Settings > Downloads: Selene's "Download game media" row (the consent prompt when off, "Stop downloads?" when on),
- * a switch per kind of media, the trailer cache's size, and clearing what was downloaded. Empty until the choices are read.
+ * Settings > Downloads: while downloads are on, how far the background pass is (Downloading / Paused · 12 of 40, or Up
+ * to date); Selene's "Download game media" row (the consent prompt when off, "Stop downloads?" when on); Pause / Resume
+ * (the queue holds, consent and switches stay); a switch per kind of media, the trailer cache's size, and clearing what
+ * was downloaded. Empty until the choices are read.
  */
 @Composable
 private fun downloadItems(controller: ShellController, downloads: MediaDownloads?, usedBytes: Long?): List<SettingsItem> {
     val current = downloads ?: return emptyList()
     val colors = Lumen.colors
-    val card = controller.downloadCard
-    return listOf(
+    val status = mediaDownloadStatus(controller.mediaIngest, current)
+    return listOfNotNull(
+        status?.let {
+            SettingsItem.Action(
+                key = DownloadSettingsKeys.STATUS,
+                label = "Status",
+                onActivate = null,
+                trailingText = it,
+                trailingColor = colors.ink70,
+                progress = mediaDownloadProgress(controller.mediaIngest, current),
+            )
+        },
         SettingsItem.Action(
             key = DownloadSettingsKeys.MEDIA,
             label = "Download game media",
             onActivate = { if (current.allowed) controller.askStopMediaDownloads() else controller.askMediaDownloads(unasked = false) },
-            trailingText = when {
-                !current.allowed -> "Off"
-                card != null && !card.finished -> card.count
-                else -> "On"
-            },
+            trailingText = if (current.allowed) "On" else "Off",
             trailingColor = if (current.allowed) colors.success else colors.ink60,
         ),
+        SettingsItem.Action(
+            key = DownloadSettingsKeys.PAUSE,
+            label = if (current.paused) "Resume downloads" else "Pause downloads",
+            onActivate = { controller.updateDownloads { it.copy(paused = !current.paused) } },
+            chevron = false,
+        ).takeIf { current.allowed },
         SettingsItem.Toggle(
             key = DownloadSettingsKeys.GAME_ART,
             label = "Game art",
@@ -226,6 +252,13 @@ private fun downloadItems(controller: ShellController, downloads: MediaDownloads
             label = "Trailers",
             checked = current.trailers,
             onToggle = { on -> controller.updateDownloads { it.copy(trailers = on) } },
+        ),
+        SettingsItem.Toggle(
+            key = DownloadSettingsKeys.INSTALLED_ONLY,
+            label = "Installed games only",
+            about = "Art and trailers download only for games you have installed.",
+            checked = current.installedOnly,
+            onToggle = { on -> controller.updateDownloads { it.copy(installedOnly = on) } },
         ),
         SettingsItem.Choice(
             key = DownloadSettingsKeys.TRAILER_CACHE,
@@ -245,6 +278,32 @@ private fun downloadItems(controller: ShellController, downloads: MediaDownloads
             chevron = false,
         ),
     )
+}
+
+/**
+ * Settings > Downloads' status: how far the background pass is ("Downloading · 12 of 40", "Paused · 12 of 40"),
+ * "Offline" while it waits for the network, else "Up to date". Null while downloads are off.
+ */
+internal fun mediaDownloadStatus(state: IngestState, downloads: MediaDownloads): String? {
+    if (!downloads.allowed) return null
+    return when {
+        downloads.paused -> listOfNotNull("Paused", (state as? IngestState.Paused)?.takeIf { it.total > 0 }?.let { mediaCount(it.done, it.total) })
+            .joinToString(" · ")
+        state is IngestState.Running -> "Downloading · ${mediaCount(state.done, state.total)}"
+        state is IngestState.Paused && state.reason == IngestPolicy.PAUSE_OFFLINE -> "Offline"
+        else -> "Up to date"
+    }
+}
+
+/** How far the background pass is while it runs or is held (0 to 1), for the Status row's bar; null when there is no pass. */
+internal fun mediaDownloadProgress(state: IngestState, downloads: MediaDownloads): Float? {
+    if (!downloads.allowed) return null
+    val (done, total) = when (state) {
+        is IngestState.Running -> state.done to state.total
+        is IngestState.Paused -> if (downloads.paused) state.done to state.total else return null
+        IngestState.Idle -> return null
+    }
+    return if (total > 0) done.toFloat() / total else null
 }
 
 /** Runs [action] every time the activity resumes (e.g. after returning from Android settings). */
@@ -295,6 +354,7 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     val homeStartTab by deps.preferences.homeStartTab.collectAsStateWithLifecycle()
     val homeStartFilter by deps.preferences.homeStartFilter.collectAsStateWithLifecycle()
     val startUpAnimation by deps.preferences.startUpAnimation.collectAsStateWithLifecycle()
+    val loadingScreen by deps.preferences.loadingScreen.collectAsStateWithLifecycle()
     val steamGridDbKey by deps.artworkKeys.steamGridDbKey.collectAsStateWithLifecycle()
     val artServer by deps.artworkKeys.artServer.collectAsStateWithLifecycle()
     val shizukuState by deps.privileged.state.collectAsStateWithLifecycle()
@@ -309,6 +369,9 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         homeAliasEnabled = deps.homeAlias.isHome()
         launchCoverOn = deps.launchCover.isTurnedOn()
     }
+    // Lumen turned the service on itself (Shizuku) while the screen is up
+    val serviceChecks by controller.loadingScreenChecks.collectAsStateWithLifecycle()
+    LaunchedEffect(serviceChecks) { launchCoverOn = deps.launchCover.isTurnedOn() }
     val downloads by deps.mediaStorage.downloads.collectAsStateWithLifecycle()
     OnResume { controller.refreshMediaBytes() }
     val focus = rememberScreenFocus(entry)
@@ -342,6 +405,7 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         homeStartTab = homeStartTab,
         homeStartFilter = homeStartFilter,
         startUpAnimation = startUpAnimation,
+        loadingScreen = loadingScreen,
     )
     val items = listOfNotNull(
         SettingsItem.Choice(
@@ -370,6 +434,12 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             label = "Theme",
             onActivate = { controller.navigate(Destination.ThemePicker()) },
             trailingText = SelenePalettes.byId(settings.themeId).name,
+        ),
+        SettingsItem.Action(
+            key = "wallpaper_picture",
+            label = "Choose a picture",
+            about = "Your own picture as the background.",
+            onActivate = controller::chooseWallpaperPicture,
         ),
         SettingsItem.Action(
             key = "wallpapers_folder",
@@ -419,6 +489,27 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             label = "Battery percentage",
             checked = settings.batteryPercent,
             onToggle = { on -> controller.updateSettings { it.copy(batteryPercent = on) } },
+        ),
+        SettingsItem.Toggle(
+            key = SettingsKeys.PARALLAX,
+            label = "Parallax",
+            about = "The background art shifts a little as you tilt the Odin.",
+            checked = settings.parallax,
+            onToggle = { on -> controller.updateSettings { it.copy(parallax = on) } },
+        ),
+        SettingsItem.Choice(
+            key = SettingsKeys.PARALLAX_STRENGTH,
+            label = "Parallax strength",
+            options = dev.odinportal.lumen.core.settings.ParallaxStrength.entries.map { it.name.lowercase().replaceFirstChar(Char::uppercase) },
+            selected = settings.parallaxStrength.ordinal,
+            onSelect = { i -> controller.updateSettings { it.copy(parallaxStrength = dev.odinportal.lumen.core.settings.ParallaxStrength.entries[i]) } },
+        ),
+        SettingsItem.Choice(
+            key = SettingsKeys.HINTS_AUTO_HIDE,
+            label = "Button guide",
+            options = listOf("Always on", "Hide after 2.5 seconds", "Off"),
+            selected = ButtonGuide.entries.indexOf(settings.buttonGuide),
+            onSelect = { i -> controller.updateSettings { it.copy(buttonGuide = ButtonGuide.entries[i]) } },
         ),
         SettingsItem.Choice(
             key = "battery_saver",
@@ -499,13 +590,13 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         SettingsItem.Toggle(
             key = "launch_cover",
             label = "Loading screen over games",
-            about = "Also B to cancel a launch, and Close game. Needs Lumen loading screen on in Accessibility.",
-            checked = launchCoverOn,
-            onToggle = { controller.openSystemScreen(deps.launchCover::openWatchSettings) },
+            about = "Also B to cancel a launch, and Close game. Turns on by itself with Shizuku, otherwise in Accessibility.",
+            checked = loadingScreen && launchCoverOn,
+            onToggle = { on -> if (on) controller.turnOnLoadingScreen() else deps.preferences.setLoadingScreen(false) },
         ),
         SettingsItem.Choice(
             key = "home_view",
-            label = "Home view",
+            label = "Layout",
             options = HomeMode.entries.map { it.label() },
             selected = homeMode.ordinal,
             onSelect = { i -> controller.setHomeMode(HomeMode.entries[i]) },
@@ -520,7 +611,8 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         ),
         SettingsItem.Choice(
             key = SettingsKeys.COLLECTION_ORDER,
-            label = "Collection order",
+            label = "Sort by",
+            about = "Library, Shelf and Art Book.",
             options = CollectionOrder.entries.map { it.label },
             selected = collectionOrder.ordinal,
             onSelect = { i -> deps.preferences.setCollectionOrder(CollectionOrder.entries[i]) },
@@ -532,6 +624,8 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             setAnimation = deps.preferences::setStartUpAnimation,
         ).toTypedArray(),
         *libraryItems(settings.library) { transform -> controller.updateSettings { it.copy(library = transform(it.library)) } }.toTypedArray(),
+        *gridItems(settings.gameLibrary) { transform -> controller.updateSettings { it.copy(gameLibrary = transform(it.gameLibrary)) } }.toTypedArray(),
+        *artBookItems(settings.artBook) { transform -> controller.updateSettings { it.copy(artBook = transform(it.artBook)) } }.toTypedArray(),
         *spotlightItems(
             settings.spotlight,
             cardAvailable = { card ->
@@ -588,6 +682,27 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
                 options = STORE_TABS,
                 selected = storeStartTab.coerceIn(0, STORE_TABS.lastIndex),
                 onSelect = { i -> deps.preferences.setStoreStartTab(i) },
+            )
+        } else {
+            null
+        },
+        if (deps.store != null) {
+            SettingsItem.Toggle(
+                key = SettingsKeys.STORE_HIDE_OWNED,
+                label = "Hide games you own",
+                about = "Leaves out games already in your library.",
+                checked = settings.storeHideOwned,
+                onToggle = { on -> controller.updateSettings { it.copy(storeHideOwned = on) } },
+            )
+        } else {
+            null
+        },
+        if (deps.store != null) {
+            SettingsItem.Toggle(
+                key = SettingsKeys.STORE_ART_BACKGROUND,
+                label = "Game art background",
+                checked = settings.storeArtBackground,
+                onToggle = { on -> controller.updateSettings { it.copy(storeArtBackground = on) } },
             )
         } else {
             null
@@ -657,6 +772,17 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             null
         },
         if (steamSignedIn != null) {
+            SettingsItem.Toggle(
+                key = SettingsKeys.STEAM_AUTO_SYNC,
+                label = "Update games automatically",
+                about = "Off: reload them from Steam account.",
+                checked = settings.steamAutoSync,
+                onToggle = { on -> controller.updateSettings { it.copy(steamAutoSync = on) } },
+            )
+        } else {
+            null
+        },
+        if (steamSignedIn != null) {
             SettingsItem.Action(
                 key = SettingsKeys.STEAM_SIGN_OUT,
                 label = "Sign out",
@@ -689,6 +815,22 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             )
         } else {
             null
+        },
+        SettingsItem.Action(
+            key = SettingsKeys.PROFILES,
+            label = "Profiles",
+            onActivate = { controller.navigate(Destination.Who()) },
+            trailingText = controller.profiles.book.profiles.size.let { if (it == 1) "1 player" else "$it players" },
+            trailingColor = Lumen.colors.ink70,
+        ),
+        controller.profiles.active?.let { active ->
+            SettingsItem.Action(
+                key = SettingsKeys.PROFILE_EDIT,
+                label = "Your profile",
+                onActivate = { controller.navigate(Destination.ProfileEdit(active.id)) },
+                trailingText = active.name,
+                trailingColor = Lumen.colors.ink85,
+            )
         },
         SettingsItem.Action(
             key = SettingsKeys.GAME_SOURCES,
@@ -818,9 +960,9 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             chevron = false,
         ),
     )
-    // Search and Changed always, then the groups with a row to show
-    val visibleGroups = listOf(SettingsGroup.SEARCH, SettingsGroup.CHANGED) +
-        SettingsGroup.entries.filter { group -> group.holdsSettings && settingsRowsFor(group, items).any { it.isFocusable } }
+    // Home Screen first, Recently Changed and Search at the foot (user, 2026-12-07: "first one should be home")
+    val visibleGroups = SettingsGroup.entries.filter { group -> group.holdsSettings && settingsRowsFor(group, items).any { it.isFocusable } } +
+        listOf(SettingsGroup.CHANGED, SettingsGroup.SEARCH)
 
     // reopened, Settings goes back to the group and row it was on (Selene's lastGroup / lastKey)
     val reopen = remember { SettingsPlace.decode(controller.lastSettingsKey) }
@@ -858,10 +1000,47 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     // the row focus still waiting for its rows: a newer move replaces it, never the other way round
     val rowFocusJob = remember { arrayOfNulls<Job>(1) }
 
-    /** Focuses [key] now if it is composed, else once the rows are composed, scrolling to it first when it is off screen. */
-    fun focusRow(key: String) {
+    // the row a held Up / Down is on its way to (not composed yet): the next press counts on from it, not from the focus
+    val pendingRow = remember { arrayOfNulls<String>(1) }
+
+    /**
+     * Focuses [key] now if it is composed, else once the rows are composed, scrolling to it first when it is off screen.
+     * A [moved] row (Up / Down) off screen ticks now and scrolls by the rows it is past the edge, so a held press keeps
+     * its pace instead of waiting for the scroll (QA 2026-12-07: held Up skipped rows and lost its sound).
+     */
+    fun focusRow(key: String, moved: Boolean = false) {
         rowFocusJob[0]?.cancel()
+        pendingRow[0] = null
         if (focus.focus(key)) return
+        if (moved) {
+            val index = latestRows.indexOfFirst { it.key == key }
+            if (index < 0) return
+            controller.sounds.play(UiSound.MOVE)
+            pendingRow[0] = key
+            rowFocusJob[0] = scope.launch {
+                val visible = listState.layoutInfo.visibleItemsInfo
+                val first = visible.firstOrNull()?.index ?: 0
+                val last = visible.lastOrNull()?.index ?: 0
+                when {
+                    index > last -> listState.scrollToItem(listState.firstVisibleItemIndex + (index - last), listState.firstVisibleItemScrollOffset)
+                    index < first -> listState.scrollToItem(if (latestRows.getOrNull(index - 1) is SettingsItem.Header) index - 1 else index)
+                }
+                repeat(3) { attempt ->
+                    withFrameNanos { }
+                    if (focus.focus(key)) {
+                        if (pendingRow[0] == key) pendingRow[0] = null
+                        return@launch
+                    }
+                    // a jump past a screen (Up on the first row going round to the last) can stop short of the row, which
+                    // left the focus on a row scrolled out above the list (user, 2026-12-07): go straight to it
+                    if (attempt == 0 && listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                        listState.scrollToItem(if (latestRows.getOrNull(index - 1) is SettingsItem.Header) index - 1 else index)
+                    }
+                }
+                if (pendingRow[0] == key) pendingRow[0] = null
+            }
+            return
+        }
         rowFocusJob[0] = scope.launch {
             repeat(2) {
                 withFrameNanos { }
@@ -884,7 +1063,13 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     fun openChoice(item: SettingsItem.Choice) {
         if (item.slider || item.options.isEmpty()) return
         controller.sounds.play(UiSound.CONFIRM)
-        picker = ChoicePickerState(item.key, item.options, item.selected)
+        // Layout shows a sketch of each layout as it is highlighted (user 2026-12-07)
+        val preview: (@Composable (Int) -> Unit)? = if (item.key == "home_view") {
+            { i -> HomeMode.entries.getOrNull(i)?.let { dev.odinportal.lumen.home.ui.HomeLayoutPreview(it) } }
+        } else {
+            null
+        }
+        picker = ChoicePickerState(item.key, item.options, item.selected, preview)
     }
 
     fun pick(index: Int) {
@@ -1042,18 +1227,33 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         }
     }
 
-    ScreenInput(controller, entry) { action, _ ->
+    ScreenInput(controller, entry) { action, isRepeat ->
         if (searching) return@ScreenInput searchInput(action)
         picker?.let { open ->
             when (action) {
-                InputAction.UP, InputAction.DOWN -> if (open.move(if (action == InputAction.DOWN) 1 else -1)) controller.sounds.play(UiSound.MOVE)
+                InputAction.UP, InputAction.DOWN -> if (open.preview == null && open.move(if (action == InputAction.DOWN) 1 else -1)) controller.sounds.play(UiSound.MOVE)
+                // a full-screen preview's options sit in a row along the bottom
+                InputAction.LEFT, InputAction.RIGHT -> if (open.preview != null && open.move(if (action == InputAction.RIGHT) 1 else -1)) controller.sounds.play(UiSound.MOVE)
+                // X: a new screenshot of the highlighted layout, the next time it is on screen (with the game then focused)
+                InputAction.INFO -> if (open.key == "home_view") {
+                    HomeMode.entries.getOrNull(open.index)?.let { layout ->
+                        scope.launch { dev.odinportal.lumen.home.ui.LayoutSnapshots.forget(context, layout) }
+                        controller.sounds.play(UiSound.KEY)
+                        controller.showNotice(layout.label(), "A new preview is taken next time it's on screen")
+                    }
+                }
                 InputAction.CONFIRM -> pick(open.index)
                 InputAction.BACK -> closePicker()
                 else -> Unit
             }
             return@ScreenInput true
         }
-        if (action in NAVIGATION || action == InputAction.BACK) rowFocusJob[0]?.cancel()
+        // a held move counts on from the row still on its way
+        val heading = pendingRow[0]
+        if (action in NAVIGATION || action == InputAction.BACK) {
+            rowFocusJob[0]?.cancel()
+            pendingRow[0] = null
+        }
         val key = focus.focusedKey
         val onGroup = SettingsGroup.fromKey(key)
         if (key == null && action in NAVIGATION) {
@@ -1063,12 +1263,18 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             InputAction.UP, InputAction.DOWN -> {
                 val step = if (action == InputAction.DOWN) 1 else -1
                 if (onGroup != null) {
-                    // round from the first group to the last and back
-                    val next = visibleGroups[Math.floorMod(visibleGroups.indexOf(onGroup) + step, visibleGroups.size)]
-                    selectGroup(next)
-                    focus.focus(next.key)
+                    // the categories stop at their ends (user, 2026-12-07: only a category's own rows go round)
+                    visibleGroups.getOrNull(visibleGroups.indexOf(onGroup) + step)?.let { next ->
+                        selectGroup(next)
+                        focus.focus(next.key)
+                    }
                 } else {
-                    rowKeys.getOrNull(rowKeys.indexOf(key) + step)?.let(::focusRow)
+                    val from = heading?.takeIf { it in rowKeys } ?: key
+                    val at = rowKeys.indexOf(from) + step
+                    // a category's rows go round: Down on the last comes back to the first, Up on the first to the last;
+                    // a held press stops at the end, so it never races round past it
+                    val target = rowKeys.getOrNull(at) ?: if (!isRepeat && rowKeys.isNotEmpty()) rowKeys[Math.floorMod(at, rowKeys.size)] else null
+                    target?.let { focusRow(it, moved = true) }
                 }
                 true
             }
@@ -1088,6 +1294,8 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             }
             InputAction.CONFIRM -> when {
                 onGroup != null -> {
+                    // A into a group sounds like opening it (user 2026-12-07: silent since groups became one screen)
+                    if (onGroup != SettingsGroup.SEARCH) controller.sounds.play(UiSound.CONFIRM)
                     enterGroup(onGroup)
                     true
                 }
@@ -1100,7 +1308,12 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
                 else -> focus.activateFocused()
             }
             // B in the rows goes back to the groups; on the groups it closes Settings
-            InputAction.BACK -> if (key != null && onGroup == null) focus.focus(group.key) else false
+            InputAction.BACK -> if (key != null && onGroup == null) {
+                controller.sounds.play(UiSound.BACK)
+                focus.focus(group.key)
+            } else {
+                false
+            }
             InputAction.MENU -> {
                 controller.navigate(Destination.Home)
                 true
@@ -1120,6 +1333,8 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
                     right = listOf(Hint(InputAction.MENU, "Open first"), Hint(InputAction.CONFIRM, "Keyboard")),
                 )
             }
+        } else if (picker?.key == "home_view") {
+            HintSet(left = listOf(Hint(InputAction.BACK, "Close")), right = listOf(Hint(InputAction.INFO, "Retake"), Hint(InputAction.CONFIRM, "Select")))
         } else {
             HintSet(left = listOf(Hint(InputAction.BACK, "Back")), right = listOf(Hint(InputAction.CONFIRM, "Select")))
         },
@@ -1145,12 +1360,13 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     }
     SettingsPanes(
         title = "Settings",
-        groups = visibleGroups.map { SettingsPaneGroup(it.key, it.label, it.icon, dividerAfter = it == SettingsGroup.CHANGED) },
+        groups = visibleGroups.map { SettingsPaneGroup(it.key, it.label, it.icon) },
         chosenKey = group.key,
         inRows = inRows,
         focus = focus,
         onGroupFocused = { key -> SettingsGroup.fromKey(key)?.let(::onGroupFocused) },
-        onGroupActivated = { key -> SettingsGroup.fromKey(key)?.let(::selectGroup) },
+        // a tap opens the group, as A does (its rows' page is hidden until the focus goes into them)
+        onGroupActivated = { key -> SettingsGroup.fromKey(key)?.let(::enterGroup) },
         rowsTitle = group.label,
         items = rows,
         listState = listState,
@@ -1206,16 +1422,24 @@ internal fun resetLumenSettings(controller: ShellController) {
             oledBlack = ui.oledBlack,
             highContrast = ui.highContrast,
             batteryPercent = ui.batteryPercent,
+            parallax = ui.parallax,
+            parallaxStrength = ui.parallaxStrength,
             clock24Hour = ui.clock24Hour,
+            buttonGuide = ui.buttonGuide,
             shuffleWallpapers = ui.shuffleWallpapers,
             startUpSound = ui.startUpSound,
             spotlight = ui.spotlight,
             library = ui.library,
+            gameLibrary = ui.gameLibrary,
+            artBook = ui.artBook,
             notifications = ui.notifications,
+            steamAutoSync = ui.steamAutoSync,
+            storeHideOwned = ui.storeHideOwned,
+            storeArtBackground = ui.storeArtBackground,
         )
     }
     val media = MediaDownloads()
-    controller.updateDownloads { it.copy(gameArt = media.gameArt, trailers = media.trailers, trailerCache = media.trailerCache) }
+    controller.updateDownloads { it.copy(gameArt = media.gameArt, trailers = media.trailers, trailerCache = media.trailerCache, paused = media.paused, installedOnly = media.installedOnly) }
     val defaults = ShellPreferenceDefaults
     with(controller.deps.preferences) {
         setSwapConfirmBack(defaults.SWAP_CONFIRM_BACK)
@@ -1236,6 +1460,7 @@ internal fun resetLumenSettings(controller: ShellController) {
         setHomeStartTab(defaults.HOME_START_TAB)
         setHomeStartFilter(defaults.HOME_START_FILTER)
         setStartUpAnimation(defaults.START_UP_ANIMATION)
+        setLoadingScreen(defaults.LOADING_SCREEN)
     }
     if (!controller.profiles.book.askAtStart) controller.profiles.setAskAtStart(true)
     controller.clearSystemEmulators()
@@ -1246,7 +1471,7 @@ private const val SEARCH_MAX_LENGTH = 30
 
 /**
  * The settings that differ from how Lumen ships (Selene's `IsChanged`): switches and choices only. Rows that open something
- * or mirror an Android setting (Use Lumen as home, the loading screen's service) never count. [storeTrailers] is null
+ * or mirror an Android setting (Use Lumen as home) never count; the loading screen counts when Lumen's own switch for it is off. [storeTrailers] is null
  * without the Store.
  */
 internal fun changedSettings(
@@ -1272,6 +1497,7 @@ internal fun changedSettings(
     homeStartTab: String = ShellPreferenceDefaults.HOME_START_TAB,
     homeStartFilter: String = ShellPreferenceDefaults.HOME_START_FILTER,
     startUpAnimation: Boolean = ShellPreferenceDefaults.START_UP_ANIMATION,
+    loadingScreen: Boolean = ShellPreferenceDefaults.LOADING_SCREEN,
 ): Set<String> = buildSet {
     val ui = UiSettings()
     if (settings.uiSize != ui.uiSize) add("ui_size")
@@ -1280,7 +1506,10 @@ internal fun changedSettings(
     if (settings.oledBlack != ui.oledBlack) add("oled_black")
     if (settings.highContrast != ui.highContrast) add(SettingsKeys.HIGH_CONTRAST)
     if (settings.batteryPercent != ui.batteryPercent) add("battery_percent")
+    if (settings.parallax != ui.parallax) add(SettingsKeys.PARALLAX)
+    if (settings.parallaxStrength != ui.parallaxStrength) add(SettingsKeys.PARALLAX_STRENGTH)
     if (settings.clock24Hour != ui.clock24Hour) add(SettingsKeys.CLOCK_24_HOUR)
+    if (settings.buttonGuide != ui.buttonGuide) add(SettingsKeys.HINTS_AUTO_HIDE)
     if (settings.shuffleWallpapers != ui.shuffleWallpapers) add("shuffle_wallpapers")
     addAll(changedSpotlightAndNotifications(settings))
     val defaults = ShellPreferenceDefaults
@@ -1303,12 +1532,15 @@ internal fun changedSettings(
     if (homeStartTab != defaults.HOME_START_TAB) add(SettingsKeys.HOME_START_TAB)
     if (homeStartFilter != defaults.HOME_START_FILTER) add(SettingsKeys.HOME_START_FILTER)
     if (startUpAnimation != defaults.START_UP_ANIMATION) add(SettingsKeys.START_UP_ANIMATION)
+    if (loadingScreen != defaults.LOADING_SCREEN) add("launch_cover")
     systemEmulators.keys.forEach { add(SettingsKeys.emulator(it)) }
     if (downloads != null) {
         val media = MediaDownloads()
         if (downloads.gameArt != media.gameArt) add(DownloadSettingsKeys.GAME_ART)
         if (downloads.trailers != media.trailers) add(DownloadSettingsKeys.TRAILERS)
+        if (downloads.installedOnly != media.installedOnly) add(DownloadSettingsKeys.INSTALLED_ONLY)
         if (downloads.trailerCache != media.trailerCache) add(DownloadSettingsKeys.TRAILER_CACHE)
+        if (downloads.paused != media.paused) add(DownloadSettingsKeys.PAUSE)
     }
 }
 

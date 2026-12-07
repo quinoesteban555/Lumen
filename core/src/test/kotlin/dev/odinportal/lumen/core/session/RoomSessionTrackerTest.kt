@@ -345,6 +345,24 @@ class RoomSessionTrackerTest {
         assertEquals(1, db.sessionDao().sessionsFor("b").size)
     }
 
+    @Test
+    fun aRestoredHistoryIsAddedWithoutDuplicatesAndKeepsWhatIsThere() = runBlocking {
+        val tracker = tracker(usageAccess = null)
+        tracker.onGameLaunched(game("a"), atMillis = 1_000)
+        tracker.onLumenResumed(atMillis = 61_000, runningGameId = null)
+        val backup = tracker.backUp()
+        assertEquals(listOf(BackedUpSession("a", "pkg.a", "ANDROID_NATIVE", 1_000, 61_000, SessionEndReason.LUMEN_RESUMED)), backup)
+
+        val more = backup + BackedUpSession("b", "pkg.b", "ANDROID_NATIVE", 100_000, 160_000)
+        assertEquals(1, tracker.restore(more))
+        assertEquals(0, tracker.restore(more))
+
+        assertEquals(1, db.sessionDao().sessionsFor("a").size)
+        assertEquals(60_000L, db.sessionDao().playStats("a")!!.totalPlayMillis)
+        assertEquals(60_000L, db.sessionDao().playStats("b")!!.totalPlayMillis)
+        assertEquals(100_000L, db.sessionDao().playStats("b")!!.lastPlayedAt)
+    }
+
     private fun tracker(usageAccess: UsageAccess?) =
         RoomSessionTracker(db, usageAccess, Dispatchers.Unconfined, bootTimeMillis = { 0L })
 

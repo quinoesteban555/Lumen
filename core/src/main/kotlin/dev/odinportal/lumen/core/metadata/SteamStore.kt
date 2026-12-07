@@ -46,6 +46,12 @@ object SteamStore {
         return CDN_ASSETS + format.replace("\${FILENAME}", fileName)
     }
 
+    /** Whether [url] is one of [appId]'s files at the app's top folder (`.../apps/<id>/logo.png`), not a hashed upload. */
+    fun isUnhashedAsset(url: String, appId: Int): Boolean {
+        val rest = url.substringBefore('?').substringAfter("/apps/$appId/", "")
+        return rest.isNotEmpty() && '/' !in rest
+    }
+
     /** Asset URLs to try in order: the store service's named files for [keys], then the plain [fallbackNames]. */
     fun assetCandidates(appId: Int, assets: SteamAssets?, keys: List<String>, fallbackNames: List<String>): List<String> {
         val named = keys.mapNotNull { key -> assets?.files?.get(key)?.let { assetUrl(appId, assets, it) } }
@@ -79,11 +85,13 @@ object SteamStore {
 
     /**
      * Steam's movies come in two shapes: the current one has `dash_h264`/`dash_av1`/`hls_h264` manifests, the older one
-     * `mp4`/`webm` objects keyed by `480` and `max`. Highlighted trailers come first.
+     * `mp4`/`webm` objects keyed by `480` and `max`. Highlighted trailers come first; trailers in another language
+     * ([EnglishMedia]) are left out.
      */
     fun parseMovies(movies: JSONArray?): List<Trailer> {
         if (movies == null) return emptyList()
         return movies.objects()
+            .filterNot { EnglishMedia.looksForeign(it.optString("name")) }
             .sortedByDescending { it.optBoolean("highlight", false) }
             .mapNotNull { movie ->
                 val mp4 = movie.optJSONObject("mp4")

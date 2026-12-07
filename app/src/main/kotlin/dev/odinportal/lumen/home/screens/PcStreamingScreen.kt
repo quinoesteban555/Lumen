@@ -52,8 +52,9 @@ import kotlinx.coroutines.launch
 const val PC_OFFLINE = "PC offline"
 const val PC_STREAMING_ABOUT = "Games on your PC through Moonlight, from Sunshine or Apollo."
 const val PC_LOGIN_ABOUT = "The username and password of Sunshine or Apollo's web page."
-const val PLAYNITE_HELP = "Use Playnite? Its free Sunshine App Export add-on adds every game on your PC."
-const val STEAM_TO_PC_ABOUT = "Steam games you've played. Lumen can't see what's installed on the PC."
+const val PLAYNITE_HELP = "With Vibepollo on the PC, Lumen also links its Playnite library and finds games in its folders, " +
+    "emulators' games included. Keep Playnite running on the PC."
+const val STEAM_TO_PC_ABOUT = "Steam games (Steam must be open on the PC), its Playnite games and games in its folders."
 
 object PcStreamingKeys {
     const val HOST = "pc:host"
@@ -76,7 +77,7 @@ internal fun steamAddLine(steam: SteamAddState?): String = when {
     steam == null -> STEAM_TO_PC_ABOUT
     steam.running -> "Adding ${steam.done + 1} of ${steam.total}…"
     steam.error != null -> if (steam.added > 0) "Added ${steam.added}. ${steam.error}" else steam.error.orEmpty()
-    steam.total == 0 -> "Every Steam game you've played is on the PC."
+    steam.total == 0 -> "Every installed Steam game is on the PC."
     else -> "Added ${steam.added} of ${steam.total}."
 }
 
@@ -148,7 +149,7 @@ internal fun pcStreamingItems(
         add(
             SettingsItem.Toggle(
                 key = PcStreamingKeys.STEAM,
-                label = "Add my Steam games to ${host.name}",
+                label = "Add installed games to ${host.name}",
                 about = steamAddLine(state.steam),
                 checked = host.autoAddSteam,
                 onToggle = pcHosts::setAutoAddSteam,

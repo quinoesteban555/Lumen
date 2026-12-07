@@ -20,6 +20,9 @@ enum class InputAction {
     /** R3: the playing trailer's sound on or off. */
     STICK_PRESS,
 
+    /** L3: the Library layout's sort (user, 2026-12-07: a button in the guide, one no screen used yet). */
+    LEFT_STICK_PRESS,
+
     /** L2 / R2: the home row's filter (Selene's All games, Installed, Recently played, Favorites, Not played yet). */
     PREV_FILTER, NEXT_FILTER,
 
@@ -68,6 +71,7 @@ object ControllerMap {
         KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU -> InputAction.MENU
         KeyEvent.KEYCODE_BUTTON_SELECT -> InputAction.OPTIONS
         KeyEvent.KEYCODE_BUTTON_THUMBR -> InputAction.STICK_PRESS
+        KeyEvent.KEYCODE_BUTTON_THUMBL -> InputAction.LEFT_STICK_PRESS
         KeyEvent.KEYCODE_BUTTON_L2 -> InputAction.PREV_FILTER
         KeyEvent.KEYCODE_BUTTON_R2 -> InputAction.NEXT_FILTER
         else -> null

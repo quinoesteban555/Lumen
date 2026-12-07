@@ -6,9 +6,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import kotlin.math.roundToInt
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideInVertically
@@ -52,6 +49,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -71,6 +69,7 @@ import androidx.compose.ui.text.style.LineBreak
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.home.shell.DialogSwitch
 import dev.odinportal.lumen.home.shell.DownloadCard
+import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.Notice
 import dev.odinportal.lumen.home.shell.ShellDialog
 import dev.odinportal.lumen.home.theme.Lumen
@@ -78,35 +77,37 @@ import dev.odinportal.lumen.home.theme.LumenSpacing
 import dev.odinportal.lumen.home.theme.su
 
 /**
- * A notice: one at a time, not focusable, in the hint bar's free middle (between its left and right hints, as measured
- * in [hints]). Under the top bar it covered the focused row it was about, and above the hints at the right it covered a
- * list's toggles (QA 2026-12-05): the hint bar is the one strip no list or focusable row uses, on every screen.
+ * A notice: one at a time, not focusable, at the top right like every other card (user, 2026-12-06): it slides in from
+ * the right edge. With a download or session card up it sits just below that card instead of over it. Compact like the
+ * PS5's (user, 2026-12-07): its icon (two lines tall) on the left, then with a body the title as a small dim line over
+ * the body as the message; without one, the title alone as the message. One line each. A new notice only comes in once
+ * the old one has slid out, so two never overlap.
  */
 @Composable
-fun NoticeHost(notice: Notice?, hints: HintExtents, modifier: Modifier = Modifier, onTap: () -> Unit = {}) {
+fun NoticeHost(
+    notice: Notice?,
+    modifier: Modifier = Modifier,
+    belowCard: Boolean = false,
+    /** A card is leaving the spot (it steps aside for the notice): the notice waits for it to go first. */
+    afterCard: Boolean = false,
+    onTap: () -> Unit = {},
+) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val motion = Lumen.motion
     val scale = Lumen.scale
-    val stripPx = scale.px(LumenSpacing.HINT_BAR_HEIGHT).roundToInt()
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val gap = LumenSpacing.CHROME_MARGIN.su + LumenSpacing.S34.su
+    val edgePx = scale.px(LumenSpacing.TOAST_EDGE).roundToInt()
+    val top = LumenSpacing.TOAST_TOP + if (belowCard) DOWNLOAD_CARD_HEIGHT + LumenSpacing.S18 else 0f
     Box(modifier.fillMaxSize()) {
-        Box(
-            Modifier
-                .align(Alignment.BottomStart)
-                .padding(start = gap + with(density) { hints.leftPx.toDp() }, end = gap + with(density) { hints.rightPx.toDp() })
-                .fillMaxWidth()
-                .height(LumenSpacing.HINT_BAR_HEIGHT.su),
-            contentAlignment = Alignment.Center,
-        ) {
         AnimatedContent(
             targetState = notice,
             contentKey = { it?.id },
             // a notice with a two-line body is a little taller than the bar: it grows evenly out of it
-            modifier = Modifier.wrapContentHeight(unbounded = true),
-            contentAlignment = Alignment.Center,
-            transitionSpec = { noticeSlide(motion, stripPx) },
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = top.su, end = LumenSpacing.TOAST_EDGE.su),
+            contentAlignment = Alignment.TopEnd,
+            transitionSpec = { cardSlide(motion, edgePx, enterAfterExit = (initialState != null || afterCard) && targetState != null) },
             label = "notice",
         ) { shown ->
             if (shown == null) return@AnimatedContent
@@ -119,37 +120,45 @@ fun NoticeHost(notice: Notice?, hints: HintExtents, modifier: Modifier = Modifie
                 Modifier
                     .testTag(NOTICE_TAG)
                     .pointerInput(shown.id) { detectTapGestures { onTap() } }
-                    // as wide as its text needs (no empty band on the right), up to the toast width
+                    // as wide as its text needs (no empty band on the right), up to the notice width
                     .width(IntrinsicSize.Max)
-                    .widthIn(min = NOTICE_MIN_WIDTH.su, max = LumenSpacing.TOAST_WIDTH.su)
+                    .widthIn(min = NOTICE_MIN_WIDTH.su, max = NOTICE_MAX_WIDTH.su)
                     .consoleGlass(Lumen.shapes.notice, tint, CARD_SHADOW_SU, CARD_SHADOW_ALPHA)
-                    .padding(start = LumenSpacing.S18.su, top = LumenSpacing.S18.su, end = 26.su, bottom = LumenSpacing.S18.su),
+                    // PS5's room around the content (user, 2026-12-07: the edge sat too close)
+                    // (user, 2026-12-07: then too much room left of the mark: closed up on that side)
+                    .padding(start = NOTICE_PAD_START.su, end = NOTICE_PAD_X.su, top = NOTICE_PAD_Y.su, bottom = NOTICE_PAD_Y.su),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                CardIcon(
-                    when (shown.kind) {
-                        dev.odinportal.lumen.home.shell.NoticeKind.ALERT -> LumenIcon.ERROR
-                        dev.odinportal.lumen.home.shell.NoticeKind.DONE -> LumenIcon.DONE
-                        dev.odinportal.lumen.home.shell.NoticeKind.INFO -> LumenIcon.INFO
-                    },
-                    tint,
-                )
-                Spacer(Modifier.width(LumenSpacing.S18.su))
-                Column {
-                    LText(shown.title, type.bodyStrong.copy(lineBreak = EvenLines), Modifier.testTag(NOTICE_TITLE_TAG), maxLines = 2)
-                    if (shown.body.isNotEmpty()) {
-                        Spacer(Modifier.height(LumenSpacing.S2.su))
-                        LText(
-                            shown.body,
-                            type.label.copy(lineBreak = EvenLines),
-                            Modifier.testTag(NOTICE_BODY_TAG),
-                            maxLines = 2,
-                            color = colors.ink70,
+                val mark: @Composable () -> Unit = {
+                    Box(Modifier.size(NOTICE_MARK.su), contentAlignment = Alignment.Center) {
+                        LumenIconImage(
+                            when (shown.kind) {
+                                dev.odinportal.lumen.home.shell.NoticeKind.ALERT -> LumenIcon.ERROR
+                                dev.odinportal.lumen.home.shell.NoticeKind.DONE -> LumenIcon.DONE
+                                dev.odinportal.lumen.home.shell.NoticeKind.INFO -> LumenIcon.INFO
+                            },
+                            tint,
+                            Modifier.size(NOTICE_MARK.su),
                         )
                     }
                 }
+                NoticeSubjectIcon(shown.art, shown.packageName, mark)
+                Spacer(Modifier.width(NOTICE_GAP.su))
+                Column {
+                    if (shown.body.isEmpty()) {
+                        LText(shown.title, type.body, Modifier.testTag(NOTICE_TITLE_TAG), maxLines = 2)
+                    } else {
+                        LText(shown.title, type.caption, Modifier.testTag(NOTICE_TITLE_TAG), maxLines = 2, color = colors.ink70)
+                        LText(shown.body, type.body, Modifier.testTag(NOTICE_BODY_TAG), maxLines = 2)
+                    }
+                }
+                if (shown.open != null) {
+                    // the button that opens it, at the far end like the PS5's PS button
+                    Spacer(Modifier.weight(1f))
+                    Spacer(Modifier.width(NOTICE_BUTTON_GAP.su))
+                    ButtonGlyph(InputAction.OPTIONS, LocalChrome.current.swapConfirmBack, Modifier.testTag(NOTICE_BUTTON_TAG))
+                }
             }
-        }
         }
     }
 }
@@ -162,11 +171,46 @@ private const val CARD_SHADOW_ALPHA = 0.45f
 private const val CARD_ICON = 48f
 private const val CARD_ICON_GLYPH = 30f
 
+/** A notice's icon: about as tall as its two lines, like the PS5's. */
+private const val NOTICE_ICON = 44f
+private const val NOTICE_MAX_WIDTH = 620f
+private const val NOTICE_MARK = 34f
+private const val NOTICE_PAD_X = 28f
+private const val NOTICE_PAD_START = 20f
+private const val NOTICE_PAD_Y = 20f
+private const val NOTICE_GAP = 16f
+private const val NOTICE_BUTTON_GAP = 28f
+internal const val NOTICE_BUTTON_TAG = "notice:button"
+
+/**
+ * A notice's icon when it is about a game ([art], its tile picture) or an app ([packageName], its icon), as the PS5's
+ * notices show the game's; [mark] (the kind's symbol) when there is neither or it can't be loaded.
+ */
+@Composable
+private fun NoticeSubjectIcon(art: String?, packageName: String?, mark: @Composable () -> Unit) {
+    val shape = Lumen.shapes.iconTile
+    val iconModifier = Modifier.size(NOTICE_ICON.su).clip(shape).testTag(NOTICE_ICON_TAG)
+    val appIcon by dev.odinportal.lumen.home.images.rememberAppIcon(if (art == null) packageName else null)
+    val decode = Lumen.scale.px(NOTICE_ICON).roundToInt()
+    when {
+        art != null -> ArtImage(art, iconModifier, decodeWidth = decode, decodeHeight = decode, fallback = mark)
+        appIcon != null -> androidx.compose.foundation.Image(
+            bitmap = appIcon!!,
+            contentDescription = null,
+            modifier = iconModifier,
+            contentScale = ContentScale.Crop,
+        )
+        else -> mark()
+    }
+}
+
+internal const val NOTICE_ICON_TAG = "notice:icon"
+
 /** The small icon of a card or question: the symbol in [tint] on a soft tile of it. */
 @Composable
-private fun CardIcon(icon: LumenIcon, tint: Color) {
-    Box(Modifier.size(CARD_ICON.su).background(tint.copy(alpha = 0.18f), Lumen.shapes.iconTile), contentAlignment = Alignment.Center) {
-        LumenIconImage(icon, tint, Modifier.size(CARD_ICON_GLYPH.su))
+private fun CardIcon(icon: LumenIcon, tint: Color, size: Float = CARD_ICON) {
+    Box(Modifier.size(size.su).background(tint.copy(alpha = 0.18f), Lumen.shapes.iconTile), contentAlignment = Alignment.Center) {
+        LumenIconImage(icon, tint, Modifier.size((size * CARD_ICON_GLYPH / CARD_ICON).su))
     }
 }
 
@@ -210,25 +254,22 @@ private const val DOWNLOAD_CARD_PADDING_Y = 18f
 private const val DOWNLOAD_CARD_MIN_WIDTH = 240f
 private const val CARD_IN_MILLIS = 340
 private const val CARD_OUT_MILLIS = 260
-private const val NOTICE_MIN_WIDTH = 300f
-
-/** A notice rises out of the bottom edge into the hint bar and drops back the same way: one movement, no fade. */
-private fun noticeSlide(motion: dev.odinportal.lumen.home.theme.LumenMotion, stripPx: Int): androidx.compose.animation.ContentTransform =
-    androidx.compose.animation.ContentTransform(
-        targetContentEnter = slideInVertically(motion.tween(CARD_IN_MILLIS)) { height -> height + stripPx },
-        initialContentExit = slideOutVertically(
-            if (motion.reduced) motion.tween(CARD_OUT_MILLIS) else tween(CARD_OUT_MILLIS, easing = androidx.compose.animation.core.Easing { it * it * it }),
-        ) { height -> height + stripPx },
-        sizeTransform = androidx.compose.animation.SizeTransform(clip = false),
-    )
+private const val NOTICE_MIN_WIDTH = 220f
 
 /**
  * Every top-right card (download card, session card) comes in from beyond the screen's right edge and slides left
  * into place, and leaves the same way: one movement, no fade (user, 2026-12-05).
  */
-private fun cardSlide(motion: dev.odinportal.lumen.home.theme.LumenMotion, edgePx: Int): androidx.compose.animation.ContentTransform =
+private fun cardSlide(
+    motion: dev.odinportal.lumen.home.theme.LumenMotion,
+    edgePx: Int,
+    enterAfterExit: Boolean = false,
+): androidx.compose.animation.ContentTransform =
     androidx.compose.animation.ContentTransform(
-        targetContentEnter = slideInHorizontally(motion.tween(CARD_IN_MILLIS)) { width -> width + edgePx },
+        // [enterAfterExit]: one card replacing another waits for it to leave instead of sliding in over it
+        targetContentEnter = slideInHorizontally(
+            motion.tween(CARD_IN_MILLIS, delayMillis = if (enterAfterExit) CARD_OUT_MILLIS else 0),
+        ) { width -> width + edgePx },
         initialContentExit = slideOutHorizontally(
             if (motion.reduced) motion.tween(CARD_OUT_MILLIS) else tween(CARD_OUT_MILLIS, easing = androidx.compose.animation.core.Easing { it * it * it }),
         ) { width -> width + edgePx },
@@ -239,10 +280,17 @@ private const val DOWNLOAD_BAR_MILLIS = 240
 /**
  * Selene's progress card (ProgressToast) for the media download: a solid strip under the top bar at the right, a 48-su
  * download tile, "Game media" over the game being fetched and its count, and a thin bar filling as games finish. It
- * slides in from the right edge and back out once done. Not focusable.
+ * slides in from the right edge and back out once done. Not focusable; a tap goes to [onTap] (the media card opens
+ * Settings > Downloads).
  */
 @Composable
-fun DownloadCardHost(card: DownloadCard?, modifier: Modifier = Modifier) {
+fun DownloadCardHost(
+    card: DownloadCard?,
+    modifier: Modifier = Modifier,
+    /** A notice is leaving the spot: the card waits for it to go before it slides back in. */
+    afterNotice: Boolean = false,
+    onTap: (DownloadCard) -> Unit = {},
+) {
     val motion = Lumen.motion
     val scale = Lumen.scale
     val edgePx = scale.px(LumenSpacing.TOAST_EDGE).roundToInt()
@@ -254,23 +302,23 @@ fun DownloadCardHost(card: DownloadCard?, modifier: Modifier = Modifier) {
                 .align(Alignment.TopEnd)
                 .padding(top = LumenSpacing.TOAST_TOP.su, end = LumenSpacing.TOAST_EDGE.su),
             contentAlignment = Alignment.TopEnd,
-            transitionSpec = { cardSlide(motion, edgePx) },
+            transitionSpec = { cardSlide(motion, edgePx, enterAfterExit = afterNotice) },
             label = "downloadCard",
         ) { shown ->
-            if (shown != null) DownloadCardView(shown)
+            if (shown != null) DownloadCardView(shown, Modifier.pointerInput(shown.title) { detectTapGestures { onTap(shown) } })
         }
     }
 }
 
 @Composable
-private fun DownloadCardView(card: DownloadCard) {
+private fun DownloadCardView(card: DownloadCard, modifier: Modifier = Modifier) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val motion = Lumen.motion
     val scale = Lumen.scale
     val fill by animateFloatAsState(card.fraction, motion.tween(DOWNLOAD_BAR_MILLIS), label = "downloadBar")
     Row(
-        Modifier
+        modifier
             .widthIn(min = DOWNLOAD_CARD_MIN_WIDTH.su, max = LumenSpacing.TOAST_WIDTH.su)
             .heightIn(min = DOWNLOAD_CARD_HEIGHT.su)
             .consoleGlass(Lumen.shapes.notice, colors.accent, CARD_SHADOW_SU, CARD_SHADOW_ALPHA)
@@ -285,73 +333,94 @@ private fun DownloadCardView(card: DownloadCard) {
             Spacer(Modifier.height(LumenSpacing.S2.su))
             LText(card.line, type.caption, color = colors.ink70)
             Spacer(Modifier.height(LumenSpacing.S8.su))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(4.su)
-                    .background(colors.inkAt(0.14f), RoundedCornerShape(scale.dp(2f))),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth(fill)
-                        .height(4.su)
-                        .lumenDropShadow(RoundedCornerShape(scale.dp(3f)), Shadow(radius = scale.dp(10f), color = colors.accent, alpha = 0.7f))
-                        .background(colors.accent, RoundedCornerShape(scale.dp(3f))),
-                )
-            }
+            ProgressLine(fill, Modifier.fillMaxWidth())
         }
     }
 }
 
+/** Selene's thin progress bar (ProgressToast's track, 4 su, Ink@0.14) with a glowing accent fill to [fill]. */
+@Composable
+fun ProgressLine(fill: Float, modifier: Modifier = Modifier) {
+    val colors = Lumen.colors
+    val scale = Lumen.scale
+    Box(
+        modifier
+            .height(4.su)
+            .background(colors.inkAt(0.14f), RoundedCornerShape(scale.dp(2f))),
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth(fill.coerceIn(0f, 1f))
+                .height(4.su)
+                .lumenDropShadow(RoundedCornerShape(scale.dp(3f)), Shadow(radius = scale.dp(10f), color = colors.accent, alpha = 0.7f))
+                .background(colors.accent, RoundedCornerShape(scale.dp(3f)))
+                .then(if (Lumen.motion.reduced || fill <= 0f || fill >= 1f) Modifier else Modifier.progressSweep()),
+        )
+    }
+}
+
+/**
+ * A soft light running along a progress fill and round again, so a slow download still shows it is moving (user
+ * 2026-12-07). Drawn from one infinite clock read while drawing: the bar isn't recomposed for it.
+ */
+@Composable
+private fun Modifier.progressSweep(): Modifier {
+    val clock = androidx.compose.animation.core.rememberInfiniteTransition(label = "progressSweep")
+    val t = clock.animateFloat(
+        0f,
+        1f,
+        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(PROGRESS_SWEEP_MILLIS, easing = androidx.compose.animation.core.LinearEasing)),
+        label = "sweep",
+    )
+    return clipToBounds().drawWithContent {
+        drawContent()
+        val band = size.width.coerceAtLeast(1f) * 0.35f
+        val x = -band + (size.width + 2 * band) * t.value
+        drawRect(
+            Brush.horizontalGradient(
+                0f to Color.Transparent,
+                0.5f to Color.White.copy(alpha = 0.55f),
+                1f to Color.Transparent,
+                startX = x - band,
+                endX = x + band,
+            ),
+        )
+    }
+}
+
+private const val PROGRESS_SWEEP_MILLIS = 1_600
+
 const val DOWNLOAD_CARD_TAG = "download_card"
 
 /**
- * A question over the whole shell: the screen dimmed (darker at its edges) behind [DialogCard]. The dim fades in over
- * 200 ms while the card rises and grows from 96 %; an answer sinks it to 95 % as both fade over 170 ms. Input reaches it
- * through [dev.odinportal.lumen.home.shell.ShellController]; taps work too.
+ * A question over the whole shell: the screen dimmed (darker at its edges) behind [DialogCard]. It comes and goes with
+ * [ModalMotion], like every modal: the dim fades in while the card rises into place, and an answer fades both out in
+ * place. Input reaches it through [dev.odinportal.lumen.home.shell.ShellController]; taps work too.
  */
 @Composable
 fun DialogHost(dialog: ShellDialog?, onSwitch: (Int) -> Unit, onAnswer: (Boolean) -> Unit) {
     val motion = Lumen.motion
-    val risePx = Lumen.scale.px(DIALOG_RISE_SU).roundToInt()
-    // Selene's dialog (`DialogLook`): the dim fades in over 200 ms while the card rises 22 and grows from 0.96 over 260
-    // (CubicOut); an answer sinks the card to 0.95 as both fade over 170 (CubicIn). Only the card moves: the dim always
-    // covers the whole screen.
+    val risePx = Lumen.scale.px(ModalMotion.RISE_SU).roundToInt()
+    // only the card moves, and only coming in: the dim always covers the whole screen
     AnimatedContent(
         targetState = dialog,
         modifier = Modifier.fillMaxSize(),
-        transitionSpec = {
-            fadeIn(motion.fade(DIALOG_FADE_IN_MILLIS)) togetherWith
-                fadeOut(if (motion.reduced) motion.fade(motion.fast) else tween(DIALOG_FADE_OUT_MILLIS, easing = CubicIn))
-        },
+        // no size animation: AnimatedContent's default shrank the box toward the empty state, so a closing card slid
+        // down and to the right as it faded (the user's "goes to the bottom right")
+        transitionSpec = { (ModalMotion.enter(motion) togetherWith ModalMotion.exit(motion)).using(null) },
         label = "dialog",
     ) { shown ->
         if (shown != null) {
             val card = Modifier.animateEnterExit(
-                enter = if (motion.reduced) {
-                    androidx.compose.animation.EnterTransition.None
-                } else {
-                    scaleIn(motion.tween(DIALOG_GROW_MILLIS), initialScale = DIALOG_START_SCALE) +
-                        androidx.compose.animation.slideInVertically(motion.tween(DIALOG_GROW_MILLIS)) { risePx }
-                },
-                exit = if (motion.reduced) {
-                    androidx.compose.animation.ExitTransition.None
-                } else {
-                    androidx.compose.animation.scaleOut(tween(DIALOG_FADE_OUT_MILLIS, easing = CubicIn), targetScale = DIALOG_END_SCALE)
-                },
+                enter = ModalMotion.panelEnter(motion, risePx),
+                // leaving, the card only fades with the dim, in place (user, 2026-12-07: no sinking or drifting away)
+                exit = androidx.compose.animation.ExitTransition.None,
             )
             DialogCard(shown, onSwitch, onAnswer, card)
         }
     }
 }
 
-private val CubicIn = androidx.compose.animation.core.Easing { it * it * it }
-private const val DIALOG_FADE_IN_MILLIS = 200
-private const val DIALOG_GROW_MILLIS = 260
-private const val DIALOG_FADE_OUT_MILLIS = 170
-private const val DIALOG_START_SCALE = 0.96f
-private const val DIALOG_END_SCALE = 0.95f
-private const val DIALOG_RISE_SU = 22f
 internal const val DIALOG_CARD_TAG = "dialog:card"
 internal const val NOTICE_TAG = "notice"
 internal const val DIALOG_TITLE_TAG = "dialog:title"
@@ -488,7 +557,7 @@ private fun DialogCard(dialog: ShellDialog, onSwitch: (Int) -> Unit, onAnswer: (
 
 const val DIALOG_TAG = "selene_dialog"
 
-/** A switch inside the card: faint glass, a 2-su focus ring when focused (the settings row idiom, instant). */
+/** A switch inside the card: faint glass, the focus outline and glow when focused (instant). */
 @Composable
 private fun DialogSwitchRow(switch: DialogSwitch, index: Int, focused: Boolean, onTap: () -> Unit) {
     val colors = Lumen.colors
@@ -498,7 +567,9 @@ private fun DialogSwitchRow(switch: DialogSwitch, index: Int, focused: Boolean, 
         Modifier
             .fillMaxWidth()
             .background(colors.inkAt(if (focused) 0.10f else 0.05f), shape)
-            .border(Lumen.strokes.focusBorder, if (focused) colors.focus else colors.inkAt(0.08f), shape)
+            .border(Lumen.strokes.focusBorder, if (focused) Color.Transparent else colors.inkAt(0.08f), shape)
+            // the focus look (outline and soft glow) on the one focused switch
+            .focusGlow(focused, fill = false)
             .semantics { selected = focused }
             .testTag(DIALOG_SWITCH_TAG + index)
             .pointerInput(onTap) { detectTapGestures { onTap() } }
@@ -599,7 +670,7 @@ class SessionCardContent(val id: Long, val game: GameView, val playedMillis: Lon
  * the logo at the right. Slides in like every card. Not focusable.
  */
 @Composable
-fun SessionCardHost(card: SessionCardContent?, modifier: Modifier = Modifier) {
+fun SessionCardHost(card: SessionCardContent?, modifier: Modifier = Modifier, afterNotice: Boolean = false) {
     val motion = Lumen.motion
     val scale = Lumen.scale
     val edgePx = scale.px(LumenSpacing.TOAST_EDGE).roundToInt()
@@ -611,7 +682,7 @@ fun SessionCardHost(card: SessionCardContent?, modifier: Modifier = Modifier) {
                 .align(Alignment.TopEnd)
                 .padding(top = LumenSpacing.TOAST_TOP.su, end = LumenSpacing.TOAST_EDGE.su),
             contentAlignment = Alignment.TopEnd,
-            transitionSpec = { cardSlide(motion, edgePx) },
+            transitionSpec = { cardSlide(motion, edgePx, enterAfterExit = afterNotice) },
             label = "sessionCard",
         ) { shown ->
             if (shown != null) SessionCardView(shown)
@@ -685,15 +756,7 @@ private fun SessionCardView(card: SessionCardContent) {
             }
             val logo = game.logoArt
             if (logo != null) {
-                ArtImage(
-                    logo,
-                    Modifier
-                        .padding(start = 18.su)
-                        .widthIn(max = 200.su)
-                        .heightIn(max = 104.su),
-                    decodeWidth = scale.px(480f).toInt(),
-                    contentScale = ContentScale.Fit,
-                )
+                GameLogo(logo, Modifier.padding(start = 18.su).width(200.su).height(104.su))
             }
         }
     }
@@ -780,7 +843,7 @@ fun ClosingScreen(game: GameView, modifier: Modifier = Modifier) {
         ) {
             val tile = game.tileArt
             if (tile != null) {
-                val tileShape = RoundedCornerShape(26.su)
+                val tileShape = Lumen.shapes.tileFace
                 ArtImage(
                     tile,
                     Modifier
@@ -805,13 +868,7 @@ fun ClosingScreen(game: GameView, modifier: Modifier = Modifier) {
                 )
             }
             if (logo != null) {
-                ArtImage(
-                    logo,
-                    Modifier.padding(top = 34.su).widthIn(max = 520.su).heightIn(max = 150.su),
-                    decodeWidth = scale.px(520f).toInt(),
-                    contentScale = ContentScale.Fit,
-                    fallback = title,
-                )
+                GameLogo(logo, Modifier.padding(top = 34.su).width(520.su).height(150.su), alignment = Alignment.Center, fallback = title)
             } else {
                 title()
             }

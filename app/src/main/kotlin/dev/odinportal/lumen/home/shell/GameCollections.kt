@@ -14,7 +14,13 @@ import java.util.UUID
  * One of the player's own collections ("Couch co-op", "Finish next"): a name and the games in it, in the order they were
  * added. Ids of games no longer in the library stay (the game may come back) and are simply not shown.
  */
-data class GameCollection(val id: String, val name: String, val gameIds: List<String> = emptyList()) {
+data class GameCollection(
+    val id: String,
+    val name: String,
+    val gameIds: List<String> = emptyList(),
+    /** A platform's icon, a [dev.odinportal.lumen.home.ui.SystemShape] name the player picked; null: guessed from its name. */
+    val icon: String? = null,
+) {
     /** Whether [gameId] is in it; any copy of a Steam game (GameNative's or DroidDeck's) counts as the game. */
     fun holds(gameId: String): Boolean = gameIds.any { sameGame(it, gameId) }
 
@@ -29,7 +35,7 @@ data class GameCollection(val id: String, val name: String, val gameIds: List<St
         }
 
         fun toJson(collections: List<GameCollection>): JSONArray = JSONArray(collections.map { c ->
-            JSONObject().put("id", c.id).put("name", c.name).put("games", JSONArray(c.gameIds))
+            JSONObject().put("id", c.id).put("name", c.name).put("games", JSONArray(c.gameIds)).apply { c.icon?.let { put("icon", it) } }
         })
 
         /** Reads [toJson]'s array, skipping entries without an id or a name. */
@@ -41,7 +47,7 @@ data class GameCollection(val id: String, val name: String, val gameIds: List<St
                 val name = o.optString("name").trim().ifEmpty { return@mapNotNull null }
                 val games = o.optJSONArray("games")
                 val ids = if (games == null) emptyList() else (0 until games.length()).map { games.optString(it) }.filter { it.isNotEmpty() }.distinct()
-                GameCollection(id, name.take(MAX_NAME), ids)
+                GameCollection(id, name.take(MAX_NAME), ids, o.optString("icon").takeIf { it.isNotBlank() })
             }.distinctBy { it.id }
         }
     }
@@ -61,8 +67,8 @@ class MemoryCollectionStore(initial: List<GameCollection> = emptyList()) : Colle
     }
 }
 
-class SharedPrefsCollectionStore(context: Context) : CollectionStore {
-    private val prefs = context.getSharedPreferences("lumen_collections", Context.MODE_PRIVATE)
+class SharedPrefsCollectionStore(context: Context, name: String = "lumen_collections") : CollectionStore {
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     override fun read(): List<GameCollection> = prefs.getString(KEY, null)?.let {
         try {
@@ -115,6 +121,9 @@ class GameCollections(private val store: CollectionStore, private val newId: () 
     }
 
     fun delete(id: String) = save(state.value.filterNot { it.id == id })
+
+    /** A platform's icon ([GameCollection.icon]); null goes back to the one its name suggests. */
+    fun setIcon(id: String, icon: String?) = save(state.value.map { if (it.id == id) it.copy(icon = icon) else it })
 
     /** Puts [gameId] in collection [id] (at the end) or takes every copy of it out. */
     fun setMember(id: String, gameId: String, member: Boolean) {

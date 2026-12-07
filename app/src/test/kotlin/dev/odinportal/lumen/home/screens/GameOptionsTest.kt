@@ -196,7 +196,8 @@ class GameOptionsTest {
         press(KeyEvent.KEYCODE_BUTTON_A)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(listOf(native.id), shell.metadata.ingestRequests.last())
-        assertEquals("Getting screenshots for Game 1 again.", controller.notice?.title)
+        assertEquals("Game 1", controller.notice?.title)
+        assertEquals("Getting new screenshots", controller.notice?.body)
     }
 
     @Test

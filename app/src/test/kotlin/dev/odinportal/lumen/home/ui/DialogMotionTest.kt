@@ -74,23 +74,23 @@ class DialogMotionTest {
         assertTrue("no overshoot: $cardTops", cardTops.all { it >= restTop - 0.5f })
     }
 
-    /** A notice showing when the download card comes stays where it is: the card is top right, the notice above the hints. */
+    /** An answer fades the card out where it is ([ModalMotion]): no sinking, scaling or drifting toward a corner. */
     @Test
-    fun aNoticeStaysPutWhenTheDownloadCardComes() {
-        compose.runOnUiThread { controller.showNotice("Saved", "Your settings are saved.", dev.odinportal.lumen.home.shell.NoticeKind.DONE) }
+    fun answeringFadesTheCardOutInPlace() {
+        compose.runOnUiThread { controller.askMediaDownloads(unasked = false) }
         compose.waitForIdle()
-        val before = bounds(NOTICE_TAG)!!.top
+        val rest = bounds(DIALOG_CARD_TAG)!!
         compose.mainClock.autoAdvance = false
-        compose.runOnUiThread {
-            shell.mediaStorage.state.value = MediaDownloads(consent = MediaConsent.ALLOWED)
-            shell.metadata.ingest.value = dev.odinportal.lumen.core.metadata.IngestState.Running(done = 1, total = 4, currentTitle = "Game 1")
-        }
-        val tops = (1..30).mapNotNull {
+        compose.runOnUiThread { controller.tapDialogAnswer(false) }
+        val during = mutableListOf<androidx.compose.ui.geometry.Rect>()
+        repeat(14) {
             compose.mainClock.advanceTimeBy(16)
-            bounds(NOTICE_TAG)?.top
+            bounds(DIALOG_CARD_TAG)?.let { during += it }
         }
         compose.mainClock.autoAdvance = true
         compose.waitForIdle()
-        assertTrue("never moved: $before then $tops", tops.all { kotlin.math.abs(it - before) < 0.5f })
+        assertTrue("the card was still fading for a few frames", during.size >= 3)
+        during.forEach { assertEquals("the card stays put while it fades: $it vs $rest", rest, it) }
+        assertTrue("then it is gone", bounds(DIALOG_CARD_TAG) == null)
     }
 }

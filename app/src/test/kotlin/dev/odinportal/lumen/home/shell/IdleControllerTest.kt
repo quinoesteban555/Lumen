@@ -22,12 +22,49 @@ class IdleControllerTest {
     }
 
     @Test
-    fun hintsHideAfterEightSecondsWithoutInput() = runTest {
+    fun hintsHideTwoAndAHalfSecondsAfterTheLastInput() = runTest {
         val idle = idle()
-        advance(7_999)
+        advance(2_499)
         assertTrue(idle.state.value.hintsVisible)
         advance(1)
         assertFalse(idle.state.value.hintsVisible)
+    }
+
+    @Test
+    fun hintsStayWhenAutoHideIsOff() = runTest {
+        val idle = idle()
+        advance(3_000)
+        assertFalse(idle.state.value.hintsVisible)
+        idle.setButtonGuide(dev.odinportal.lumen.core.settings.ButtonGuide.ALWAYS)
+        assertTrue(idle.state.value.hintsVisible)
+        advance(60_000)
+        assertTrue(idle.state.value.hintsVisible)
+        idle.setButtonGuide(dev.odinportal.lumen.core.settings.ButtonGuide.AUTO_HIDE)
+        idle.onInput()
+        advance(2_500)
+        assertFalse(idle.state.value.hintsVisible)
+    }
+
+    @Test
+    fun offNeverShowsTheGuideEvenOnInput() = runTest {
+        val idle = idle()
+        assertTrue(idle.state.value.hintsVisible)
+        idle.setButtonGuide(dev.odinportal.lumen.core.settings.ButtonGuide.OFF)
+        assertFalse(idle.state.value.hintsVisible)
+        idle.onInput()
+        assertFalse(idle.state.value.hintsVisible)
+        idle.setButtonGuide(dev.odinportal.lumen.core.settings.ButtonGuide.AUTO_HIDE)
+        assertTrue("just after input it shows again", idle.state.value.hintsVisible)
+    }
+
+    @Test
+    fun theGuideStillHidesWhilePausedButSeen() = runTest {
+        val idle = idle()
+        idle.pause()
+        idle.onInput()
+        assertTrue(idle.state.value.hintsVisible)
+        advance(2_500)
+        assertFalse("paused under an overlay, the guide still goes", idle.state.value.hintsVisible)
     }
 
     @Test
@@ -40,7 +77,7 @@ class IdleControllerTest {
         assertFalse("hidden hints alone do not swallow input", wasAsleep)
         assertTrue(idle.state.value.hintsVisible)
 
-        advance(7_999)
+        advance(2_499)
         assertTrue(idle.state.value.hintsVisible)
         advance(1)
         assertFalse(idle.state.value.hintsVisible)
@@ -114,7 +151,9 @@ class IdleControllerTest {
         val idle = idle()
         idle.pause()
         advance(60_000)
-        assertTrue(idle.state.value.hintsVisible)
+        // nothing calms, dims or starts the idle screen (only the button guide still goes: theGuideStillHidesWhilePausedButSeen)
+        val state = idle.state.value
+        assertFalse(state.chromeDimmed || state.screenDimmed || state.idleScreen)
     }
 
     @Test
@@ -127,7 +166,6 @@ class IdleControllerTest {
 
         advance(60_000)
         assertFalse(idle.state.value.ambientActive)
-        assertTrue(idle.state.value.hintsVisible)
 
         idle.start()
         assertTrue(idle.state.value.ambientActive)

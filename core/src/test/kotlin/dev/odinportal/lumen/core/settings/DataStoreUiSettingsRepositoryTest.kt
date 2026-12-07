@@ -82,6 +82,31 @@ class DataStoreUiSettingsRepositoryTest {
         assertEquals(library.copy(genres = true), repository.settings.first().library)
     }
 
+    /** Each layout's options, Steam's automatic update and the Store's owned games start as Lumen shipped and are kept. */
+    @Test
+    fun layoutAndAccountSettingsStartAsBeforeAndAreKept() = runBlocking {
+        repository.update { UiSettings() }
+        val fresh = repository.settings.first()
+        assertEquals(GameLibrarySettings(), fresh.gameLibrary)
+        assertEquals(ArtBookSettings(), fresh.artBook)
+        assertEquals(true, fresh.spotlight.achievements && fresh.spotlight.stats && fresh.spotlight.screenshots)
+        assertEquals(true, fresh.library.stats && fresh.library.logos)
+        assertEquals(true, fresh.steamAutoSync)
+        assertEquals(false, fresh.storeHideOwned)
+
+        val changed = fresh.copy(
+            spotlight = fresh.spotlight.copy(achievements = false, stats = false, screenshots = false),
+            library = fresh.library.copy(stats = false, logos = false),
+            gameLibrary = GameLibrarySettings(LibraryTileSize.LARGE, LibraryTileNames.OFF, LibraryBackground.GAME_ART, dimNotInstalled = false),
+            artBook = ArtBookSettings(ArtBookPanelArt.GAMES, logos = false, speed = ArtBookSpeed.SLOW, sources = false, systems = false),
+            steamAutoSync = false,
+            storeHideOwned = true,
+        )
+        repository.update { changed }
+        assertEquals(changed, DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).settings.first())
+        repository.update { UiSettings() }
+    }
+
     /** The 24-hour clock follows Android until it is set, then keeps what was chosen, and can go back to Android's. */
     @Test
     fun theClockFormatIsAndroidsUntilChosen() = runBlocking {
@@ -121,6 +146,21 @@ class DataStoreUiSettingsRepositoryTest {
 
         repository.updateMediaDownloads { it.copy(consent = MediaConsent.UNASKED) }
         assertEquals(MediaConsent.UNASKED, repository.mediaDownloads.first().consent)
+    }
+
+    /** Pause downloads is kept across restarts with consent and the switches untouched; a fresh install isn't paused. */
+    @Test
+    fun pausedDownloadsAreKept() = runBlocking {
+        assertEquals(false, MediaDownloads().paused)
+        repository.updateMediaDownloads { MediaDownloads() }
+        assertEquals(false, repository.mediaDownloads.first().paused)
+        repository.updateMediaDownloads { it.copy(paused = true) }
+        val read = DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).mediaDownloads.first()
+        assertEquals(true, read.paused)
+        assertEquals(MediaConsent.ALLOWED, read.consent)
+        assertEquals(true, read.allowed)
+        repository.updateMediaDownloads { it.copy(paused = false) }
+        assertEquals(false, repository.mediaDownloads.first().paused)
     }
 
     /** A "Not now" answered to the pre-release question (the old key) doesn't carry over: 1.0 starts with downloads on. */

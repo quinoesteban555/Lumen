@@ -14,6 +14,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,12 +85,12 @@ val STEAM_SIGN_IN_STEPS = listOf(
 )
 
 /** The code's white card on the sign-in screen (400 px on the Odin) and on an empty tab (330 px). */
-private const val QR_CARD_SU = 320f
+private const val QR_CARD_SU = 380f // the RetroAchievements and SteamGridDB codes' size (user, 2026-12-07: Steam's looked small)
 internal const val INLINE_QR_CARD_SU = 264f
 private const val QR_PADDING_SU = 24f
 
 /** The white margin around the code, in modules, at least (QR's quiet zone is 4). */
-private const val QR_QUIET_MODULES = 4
+private const val QR_QUIET_MODULES = 2
 
 /** How long "N games added" stays before the screen goes back by itself. */
 private const val DONE_HOLD_MILLIS = 1_600L
@@ -189,8 +194,7 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
 
     Box(Modifier.fillMaxSize().background(colors.scrimAt(0.35f))) {
         val fit = signInFit(Lumen.scale)
-        Row(
-            Modifier.align(Alignment.Center),
+        QrPanel(Modifier.align(Alignment.Center)) { Row(
             horizontalArrangement = Arrangement.spacedBy(fit.gap.su),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -217,13 +221,15 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
                         SteamQrState.Expired -> "The code expired." to colors.warning
                     }
                     LText("Sign in with Steam", type.screenTitle)
-                    Spacer(Modifier.height(LumenSpacing.S34.su))
+                    Spacer(Modifier.height(LumenSpacing.S22.su))
+                    PanelRule()
+                    Spacer(Modifier.height(LumenSpacing.S26.su))
                     STEAM_SIGN_IN_STEPS.forEachIndexed { index, step ->
                         StepRow(index + 1, step, done = qr == SteamQrState.Scanned)
                         Spacer(Modifier.height(LumenSpacing.S18.su))
                     }
                     Spacer(Modifier.height(LumenSpacing.S16.su))
-                    LText(status, type.bodyStrong, maxLines = 3, color = statusColor)
+                    LiveStatus(status, statusColor, pulsing = qr is SteamQrState.ShowingQr || qr == SteamQrState.Scanned || qr == SteamQrState.Idle)
                     if (retryShown) {
                         Spacer(Modifier.height(LumenSpacing.S26.su))
                         ActionPill("New code", focus, SteamSignInKeys.RETRY, ::retry)
@@ -236,7 +242,7 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
                     )
                 }
             }
-        }
+        } }
     }
 }
 
@@ -319,7 +325,7 @@ private fun SignedInSide(account: SteamAccountState.SignedIn?) {
     Rising(delayMillis = 135, fromSu = 18f, millis = 320) {
         val (line, color) = when {
             account == null -> "Saving the sign-in" to colors.ink70
-            account.syncError != null -> "${account.syncError} A in Settings > Games tries again." to colors.warning
+            account.syncError != null -> "${account.syncError} A in Settings > Users and Accounts tries again." to colors.warning
             account.syncing || account.gameCount == null -> "Finding your games…" to colors.ink70
             else -> "${account.gameCount} games added to your library" to colors.success
         }
@@ -345,10 +351,9 @@ internal fun QrCard(url: String?, placeholder: String, scanned: Boolean = false,
     Box(
         Modifier
             .size(sizeSu.su)
-            .lumenDropShadow(shapes.dialog, Shadow(radius = scale.dp(40f), color = Color.Black, alpha = 0.5f))
             .background(if (bitmap != null) Color.White else colors.glass86, shapes.dialog)
             .border(Lumen.strokes.hairline, colors.ink15, shapes.dialog)
-            .padding(QR_PADDING_SU.su),
+            .padding(if (bitmap != null) 0.su else QR_PADDING_SU.su),
         contentAlignment = Alignment.Center,
     ) {
         if (bitmap != null) {
@@ -462,13 +467,15 @@ fun SteamQrInline(
     // the state only once it says something the code card doesn't (its veil already asks to approve on the phone)
     val status = when (val state = qr) {
         SteamQrState.Approved -> when {
-            signedIn == null -> "Signed in" to colors.success
-            signedIn.syncError != null -> "${signedIn.syncError}" to colors.warning
-            signedIn.syncing || signedIn.gameCount == null -> "Signed in as ${signedIn.displayName}. Finding your games…" to colors.success
-            else -> "${signedIn.gameCount} games added" to colors.success
+            signedIn == null -> Triple("Signed in", colors.success, false)
+            signedIn.syncError != null -> Triple("${signedIn.syncError}", colors.warning, false)
+            signedIn.syncing || signedIn.gameCount == null -> Triple("Signed in as ${signedIn.displayName}. Finding your games…", colors.success, true)
+            else -> Triple("${signedIn.gameCount} games added", colors.success, false)
         }
-        is SteamQrState.Error -> state.message to colors.warning
-        SteamQrState.Expired -> "The code expired. Switch tabs and back for a new one." to colors.warning
+        is SteamQrState.ShowingQr -> Triple("Waiting for your phone", colors.ink70, true)
+        SteamQrState.Scanned -> Triple("Approve the sign-in on your phone", colors.accentInk, true)
+        is SteamQrState.Error -> Triple(state.message, colors.warning, false)
+        SteamQrState.Expired -> Triple("The code expired. Switch tabs and back for a new one.", colors.warning, false)
         else -> null
     }
     HeroWithCard(
@@ -499,7 +506,8 @@ internal fun signInFit(scale: dev.odinportal.lumen.home.theme.LumenScale, inline
     val qr = if (inline) scale.byWidth(INLINE_QR_CARD_NARROW_SU, INLINE_QR_CARD_SU) else scale.byWidth(QR_CARD_NARROW_SU, QR_CARD_SU)
     val gap = scale.byWidth(GAP_NARROW_SU, if (inline) INLINE_GAP_SU else LumenSpacing.S80)
     val words = if (inline) INLINE_WORDS_SU else WORDS_SU
-    return SignInFit(qr, gap, minOf(words, scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU)))
+    val room = scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU) - 2 * scale.byWidth(QR_PANEL_PAD_NARROW_SU, QR_PANEL_PAD_SU)
+    return SignInFit(qr, gap, minOf(words, room))
 }
 
 /** The text column beside the code (the sign-in screen's and the empty tab's). */
@@ -512,3 +520,53 @@ private const val GAP_NARROW_SU = 40f
 private const val MARGIN_SU = 98f
 private const val MARGIN_NARROW_SU = 40f
 
+
+/**
+ * The QR pages' frame (user, 2026-12-07: "improve the design"): the code and its words in one sharp glass panel with
+ * a hairline edge, PS5's sign-in card, instead of a bare white square floating on the wallpaper.
+ */
+@Composable
+internal fun QrPanel(modifier: Modifier = Modifier, lift: Float = 0f, content: @Composable () -> Unit) {
+    val colors = Lumen.colors
+    val shapes = Lumen.shapes
+    val pad = Lumen.scale.byWidth(QR_PANEL_PAD_NARROW_SU, QR_PANEL_PAD_SU)
+    Box(
+        modifier
+            .background(colors.glass70, shapes.dialog)
+            .border(Lumen.strokes.hairline, colors.ink15, shapes.dialog)
+            // with the keyboard up ([lift] 1) the top edge hugs the content so the field stays above the keyboard
+            .padding(start = pad.su, end = pad.su, bottom = pad.su, top = (pad * (1f - lift)).su),
+    ) { content() }
+}
+
+/** The hairline under a QR panel's title. */
+@Composable
+internal fun PanelRule() {
+    Box(Modifier.fillMaxWidth().height(Lumen.strokes.hairline).background(Lumen.colors.ink15))
+}
+
+/** A QR panel's state: a dot (breathing while it waits on the phone) and one short line. */
+@Composable
+internal fun LiveStatus(text: String, color: Color, pulsing: Boolean) {
+    if (text.isEmpty()) return
+    val pulse = if (pulsing) {
+        val breath by rememberInfiniteTransition(label = "liveStatus").animateFloat(
+            initialValue = 1f,
+            targetValue = 0.3f,
+            animationSpec = infiniteRepeatable(tween(LIVE_PULSE_MILLIS, easing = LumenEasing.CubicOut), RepeatMode.Reverse),
+            label = "liveDot",
+        )
+        breath
+    } else {
+        1f
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(12.su).graphicsLayer { alpha = pulse }.background(color, Lumen.shapes.circle))
+        Spacer(Modifier.width(LumenSpacing.S14.su))
+        LText(text, Lumen.typography.bodyStrong, maxLines = 3, color = color)
+    }
+}
+
+internal const val QR_PANEL_PAD_SU = 56f
+internal const val QR_PANEL_PAD_NARROW_SU = 32f
+private const val LIVE_PULSE_MILLIS = 900

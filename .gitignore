@@ -14,3 +14,6 @@ release.log
 
 # Wrangler local state (account cache)
 .wrangler/
+
+# build and test logs
+*.log

@@ -31,7 +31,7 @@ class InputRouterTest {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
             KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_BUTTON_B, KeyEvent.KEYCODE_BUTTON_X, KeyEvent.KEYCODE_BUTTON_Y,
             KeyEvent.KEYCODE_BUTTON_L1, KeyEvent.KEYCODE_BUTTON_R1, KeyEvent.KEYCODE_BUTTON_L2, KeyEvent.KEYCODE_BUTTON_R2,
-            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_THUMBR,
+            KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_THUMBR, KeyEvent.KEYCODE_BUTTON_THUMBL,
         )
         val held = setOf(InputAction.SEARCH, InputAction.SETTINGS)
         val reached = standard.mapNotNull { ControllerMap.keyToAction(it, swapConfirmBack = false) }.toSet()
@@ -162,6 +162,24 @@ class InputRouterTest {
         assertEquals(InputAction.UP, events.last().action)
     }
 
+    /** A Bluetooth pad that drops mid-hold never sends the key-up: the repeat must stop when the device goes. */
+    @Test
+    fun aControllerDisconnectingMidHoldStopsTheRepeat() = runTest {
+        val events = mutableListOf<Event>()
+        val router = router(events = events)
+        val disconnects = ControllerDisconnects(router::reset)
+        router.onKeyDown(KeyEvent.KEYCODE_DPAD_DOWN)
+        advanceTimeBy(400)
+        runCurrent()
+        assertTrue(events.any { it.repeat })
+
+        disconnects.onInputDeviceRemoved(5)
+        val before = events.size
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(before, events.size)
+    }
+
     @Test
     fun releaseOfOtherKeyDoesNotStopHeldDirection() = runTest {
         val events = mutableListOf<Event>()
@@ -272,7 +290,7 @@ class InputRouterTest {
     }
 
     @Test
-    fun viewPressedSwitchesTheViewAndHeldOpensSearch() = runTest {
+    fun viewPressedIsOptionsAndHeldIsSearch() = runTest {
         val events = mutableListOf<Event>()
         val router = router(events = events)
         router.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT)

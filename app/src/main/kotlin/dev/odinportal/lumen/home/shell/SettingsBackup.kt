@@ -2,6 +2,9 @@ package dev.odinportal.lumen.home.shell
 
 import dev.odinportal.lumen.core.library.EmulatorChoices
 import dev.odinportal.lumen.core.metadata.RetroAchievementsKeys
+import dev.odinportal.lumen.core.session.BackedUpSession
+import dev.odinportal.lumen.core.settings.ArtBookSettings
+import dev.odinportal.lumen.core.settings.GameLibrarySettings
 import dev.odinportal.lumen.core.settings.LibrarySettings
 import dev.odinportal.lumen.core.settings.MediaDownloads
 import dev.odinportal.lumen.core.settings.NotificationSettings
@@ -12,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Lumen's settings, favourites, hidden games and collections, for a new device or after a reset. No sign-ins, keys or folder grants
+ * Lumen's settings, favourites, hidden games, collections and play history, for a new device or after a reset. No sign-ins, keys or folder grants
  * (the RetroAchievements username only, never its key):
  * those stay on the device they were made on (Android wouldn't honour a folder grant elsewhere anyway).
  */
@@ -35,6 +38,7 @@ data class SettingsBackup(
     val homeStartTab: String = ShellPreferenceDefaults.HOME_START_TAB,
     val homeStartFilter: String = ShellPreferenceDefaults.HOME_START_FILTER,
     val startUpAnimation: Boolean = ShellPreferenceDefaults.START_UP_ANIMATION,
+    val loadingScreen: Boolean = ShellPreferenceDefaults.LOADING_SCREEN,
     val ui: UiSettings,
     val downloads: MediaDownloads?,
     val favourites: Set<String>,
@@ -50,12 +54,14 @@ data class SettingsBackup(
     val parentalPin: String? = null,
     /** The RetroAchievements username, to fill in its sign-in after a restore. Never the Web API key. */
     val retroAchievementsUser: String? = null,
+    /** The finished play sessions (game, when, how long). A restore adds the ones the device lacks and never removes any. */
+    val playHistory: List<BackedUpSession> = emptyList(),
 ) {
     fun toJson(): String = JSONObject()
         .put("lumenBackup", VERSION)
         .put("shell", JSONObject()
             .put("swapConfirmBack", swapConfirmBack)
-            .put("homeMode", homeMode.name)
+            .put("homeMode", homeMode.storageId)
             .put("interfaceSounds", interfaceSounds)
             .put("soundVolume", soundVolume)
             .put("trailerSound", trailerSound)
@@ -71,7 +77,8 @@ data class SettingsBackup(
             .put("refreshPolicy", refreshPolicy.name)
             .put("homeStartTab", homeStartTab)
             .put("homeStartFilter", homeStartFilter)
-            .put("startUpAnimation", startUpAnimation))
+            .put("startUpAnimation", startUpAnimation)
+            .put("loadingScreen", loadingScreen))
         .put("ui", JSONObject()
             .put("uiSize", ui.uiSize.name)
             .put("textSize", ui.textSize.name)
@@ -79,7 +86,10 @@ data class SettingsBackup(
             .put("oledBlack", ui.oledBlack)
             .put("highContrast", ui.highContrast)
             .put("batteryPercent", ui.batteryPercent)
+            .put("parallax", ui.parallax)
+            .put("parallaxStrength", ui.parallaxStrength.name)
             .put("clock24Hour", ui.clock24Hour ?: JSONObject.NULL)
+            .put("buttonGuide", ui.buttonGuide.name)
             .put("themeId", ui.themeId)
             .put("wallpaper", ui.wallpaper.orEmpty())
             .put("homeBackground", ui.homeBackground.name)
@@ -94,11 +104,30 @@ data class SettingsBackup(
                 .put("cardPictures", ui.spotlight.cardPictures)
                 .put("trailerDelay", ui.spotlight.trailerDelay.name)
                 .put("idleScreen", ui.spotlight.idleScreen.name)
-                .put("backgroundShade", ui.spotlight.backgroundShade))
+                .put("backgroundShade", ui.spotlight.backgroundShade)
+                .put("achievements", ui.spotlight.achievements)
+                .put("stats", ui.spotlight.stats)
+                .put("screenshots", ui.spotlight.screenshots))
             .put("library", JSONObject()
                 .put("trailers", ui.library.trailers)
                 .put("genres", ui.library.genres)
-                .put("achievements", ui.library.achievements))
+                .put("achievements", ui.library.achievements)
+                .put("stats", ui.library.stats)
+                .put("logos", ui.library.logos))
+            .put("gameLibrary", JSONObject()
+                .put("tileSize", ui.gameLibrary.tileSize.name)
+                .put("names", ui.gameLibrary.names.name)
+                .put("background", ui.gameLibrary.background.name)
+                .put("dimNotInstalled", ui.gameLibrary.dimNotInstalled))
+            .put("artBook", JSONObject()
+                .put("panelArt", ui.artBook.panelArt.name)
+                .put("logos", ui.artBook.logos)
+                .put("speed", ui.artBook.speed.name)
+                .put("sources", ui.artBook.sources)
+                .put("systems", ui.artBook.systems))
+            .put("ownedGamesSync", ui.steamAutoSync)
+            .put("storeHideOwned", ui.storeHideOwned)
+            .put("storeArtBackground", ui.storeArtBackground)
             .put("notifications", JSONObject()
                 .put("sessionCard", ui.notifications.sessionCard)
                 .put("progressCards", ui.notifications.progressCards)
@@ -111,7 +140,9 @@ data class SettingsBackup(
                     .put("consent", it.consent.name)
                     .put("gameArt", it.gameArt)
                     .put("trailers", it.trailers)
-                    .put("trailerCache", it.trailerCache.name))
+                    .put("installedOnly", it.installedOnly)
+                    .put("trailerCache", it.trailerCache.name)
+                    .put("paused", it.paused))
             }
         }
         .put("favourites", JSONArray(favourites.sorted()))
@@ -122,6 +153,7 @@ data class SettingsBackup(
         .put("collections", GameCollection.toJson(collections))
         .put("parental", JSONObject().put("pinSet", parentalPin != null).put("pinHash", parentalPin ?: JSONObject.NULL))
         .put("retroAchievements", JSONObject().put("username", retroAchievementsUser ?: JSONObject.NULL))
+        .apply { if (playHistory.isNotEmpty()) put("playHistory", sessionsJson(playHistory)) }
         .toString(2)
 
     companion object {
@@ -137,6 +169,8 @@ data class SettingsBackup(
             val spotlight = ui.optJSONObject("spotlight") ?: JSONObject()
             val notifications = ui.optJSONObject("notifications") ?: JSONObject()
             val library = ui.optJSONObject("library") ?: JSONObject()
+            val gameLibrary = ui.optJSONObject("gameLibrary") ?: JSONObject()
+            val artBook = ui.optJSONObject("artBook") ?: JSONObject()
             fun bool(o: JSONObject, key: String, fallback: Boolean) = if (o.has(key)) o.optBoolean(key, fallback) else fallback
             fun percent(o: JSONObject, key: String, fallback: Int) = if (o.has(key)) o.optInt(key, fallback).coerceIn(0, 100) else fallback
             fun packages(o: JSONObject?): Map<String, String> = o?.keys()?.asSequence()
@@ -149,7 +183,7 @@ data class SettingsBackup(
             }
             return SettingsBackup(
                 swapConfirmBack = bool(shell, "swapConfirmBack", current.swapConfirmBack),
-                homeMode = enumOr(shell.optString("homeMode"), current.homeMode),
+                homeMode = HomeMode.fromStorage(shell.optString("homeMode")) ?: current.homeMode,
                 interfaceSounds = bool(shell, "interfaceSounds", current.interfaceSounds),
                 soundVolume = percent(shell, "soundVolume", current.soundVolume),
                 trailerSound = bool(shell, "trailerSound", current.trailerSound),
@@ -166,6 +200,7 @@ data class SettingsBackup(
                 homeStartTab = shell.optString("homeStartTab").takeIf { it.isNotEmpty() } ?: current.homeStartTab,
                 homeStartFilter = shell.optString("homeStartFilter").takeIf { it.isNotEmpty() } ?: current.homeStartFilter,
                 startUpAnimation = bool(shell, "startUpAnimation", current.startUpAnimation),
+                loadingScreen = bool(shell, "loadingScreen", current.loadingScreen),
                 ui = UiSettings(
                     uiSize = enumOr(ui.optString("uiSize"), current.ui.uiSize),
                     textSize = enumOr(ui.optString("textSize"), current.ui.textSize),
@@ -173,7 +208,11 @@ data class SettingsBackup(
                     oledBlack = bool(ui, "oledBlack", current.ui.oledBlack),
                     highContrast = bool(ui, "highContrast", current.ui.highContrast),
                     batteryPercent = bool(ui, "batteryPercent", current.ui.batteryPercent),
+                    parallax = bool(ui, "parallax", current.ui.parallax),
+                    parallaxStrength = ui.optString("parallaxStrength").let { name -> dev.odinportal.lumen.core.settings.ParallaxStrength.entries.firstOrNull { it.name == name } } ?: current.ui.parallaxStrength,
                     clock24Hour = if (ui.has("clock24Hour")) ui.opt("clock24Hour") as? Boolean else current.ui.clock24Hour,
+                    buttonGuide = ui.optString("buttonGuide").let { name -> dev.odinportal.lumen.core.settings.ButtonGuide.entries.firstOrNull { it.name == name } }
+                        ?: if (ui.has("hintsAutoHide")) (if (ui.optBoolean("hintsAutoHide", true)) dev.odinportal.lumen.core.settings.ButtonGuide.AUTO_HIDE else dev.odinportal.lumen.core.settings.ButtonGuide.ALWAYS) else current.ui.buttonGuide,
                     themeId = ui.optString("themeId").takeIf { it.isNotEmpty() } ?: current.ui.themeId,
                     wallpaper = if (ui.has("wallpaper")) ui.optString("wallpaper").takeIf { it.isNotEmpty() } else current.ui.wallpaper,
                     homeBackground = enumOr(ui.optString("homeBackground"), current.ui.homeBackground),
@@ -190,6 +229,9 @@ data class SettingsBackup(
                             trailerDelay = enumOr(spotlight.optString("trailerDelay"), s.trailerDelay),
                             idleScreen = enumOr(spotlight.optString("idleScreen"), s.idleScreen),
                             backgroundShade = percent(spotlight, "backgroundShade", s.backgroundShade),
+                            achievements = bool(spotlight, "achievements", s.achievements),
+                            stats = bool(spotlight, "stats", s.stats),
+                            screenshots = bool(spotlight, "screenshots", s.screenshots),
                         )
                     },
                     library = current.ui.library.let { l ->
@@ -197,8 +239,31 @@ data class SettingsBackup(
                             trailers = bool(library, "trailers", l.trailers),
                             genres = bool(library, "genres", l.genres),
                             achievements = bool(library, "achievements", l.achievements),
+                            stats = bool(library, "stats", l.stats),
+                            logos = bool(library, "logos", l.logos),
                         )
                     },
+                    gameLibrary = current.ui.gameLibrary.let { g ->
+                        GameLibrarySettings(
+                            tileSize = enumOr(gameLibrary.optString("tileSize"), g.tileSize),
+                            names = enumOr(gameLibrary.optString("names"), g.names),
+                            background = enumOr(gameLibrary.optString("background"), g.background),
+                            dimNotInstalled = bool(gameLibrary, "dimNotInstalled", g.dimNotInstalled),
+                        )
+                    },
+                    artBook = current.ui.artBook.let { a ->
+                        ArtBookSettings(
+                            panelArt = enumOr(artBook.optString("panelArt"), a.panelArt),
+                            logos = bool(artBook, "logos", a.logos),
+                            speed = enumOr(artBook.optString("speed"), a.speed),
+                            sources = bool(artBook, "sources", a.sources),
+                            systems = bool(artBook, "systems", a.systems),
+                        )
+                    },
+                    // (not "steam...": a backup never names an account)
+                    steamAutoSync = bool(ui, "ownedGamesSync", current.ui.steamAutoSync),
+                    storeHideOwned = bool(ui, "storeHideOwned", current.ui.storeHideOwned),
+                    storeArtBackground = bool(ui, "storeArtBackground", current.ui.storeArtBackground),
                     notifications = current.ui.notifications.let { n ->
                         NotificationSettings(
                             sessionCard = bool(notifications, "sessionCard", n.sessionCard),
@@ -216,6 +281,8 @@ data class SettingsBackup(
                         gameArt = bool(it, "gameArt", base.gameArt),
                         trailers = bool(it, "trailers", base.trailers),
                         trailerCache = enumOr(it.optString("trailerCache"), base.trailerCache),
+                        paused = bool(it, "paused", base.paused),
+                        installedOnly = bool(it, "installedOnly", base.installedOnly),
                     )
                 } ?: current.downloads,
                 favourites = ids("favourites", current.favourites),
@@ -230,7 +297,41 @@ data class SettingsBackup(
                 retroAchievementsUser = root.optJSONObject("retroAchievements")?.let { ra ->
                     ra.optString("username").takeIf { ra.has("username") && !ra.isNull("username") && RetroAchievementsKeys.isValidUsername(it) }
                 } ?: current.retroAchievementsUser,
+                // never [current]'s: a restore only adds the file's sessions to the history
+                playHistory = sessionsFrom(root.optJSONArray("playHistory")),
             )
+        }
+
+        private fun sessionsJson(sessions: List<BackedUpSession>): JSONArray = JSONArray().apply {
+            sessions.forEach { s ->
+                put(JSONObject()
+                    .put("game", s.gameId)
+                    .put("package", s.packageName)
+                    .put("source", s.source)
+                    .put("start", s.startedAt)
+                    .put("end", s.endedAt)
+                    .put("reason", s.endReason ?: JSONObject.NULL))
+            }
+        }
+
+        /** The file's sessions; ones without a game or times are skipped (older files have none). */
+        private fun sessionsFrom(array: JSONArray?): List<BackedUpSession> {
+            array ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val o = array.optJSONObject(i) ?: return@mapNotNull null
+                val game = o.optString("game")
+                val start = o.optLong("start", -1)
+                val end = o.optLong("end", -1)
+                if (game.isEmpty() || start <= 0 || end < start) return@mapNotNull null
+                BackedUpSession(
+                    gameId = game,
+                    packageName = o.optString("package"),
+                    source = o.optString("source"),
+                    startedAt = start,
+                    endedAt = end,
+                    endReason = o.optString("reason").takeIf { o.has("reason") && !o.isNull("reason") && it.isNotEmpty() },
+                )
+            }
         }
 
         private inline fun <reified E : Enum<E>> enumOr(name: String, fallback: E): E =

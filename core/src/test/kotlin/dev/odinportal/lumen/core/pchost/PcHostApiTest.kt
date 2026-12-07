@@ -2,7 +2,7 @@ package dev.odinportal.lumen.core.pchost
 
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.Integrations
-import dev.odinportal.lumen.core.steam.OwnedSteamGame
+import dev.odinportal.lumen.core.steam.SteamClientApp
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,6 +80,15 @@ class PcHostApiTest {
     }
 
     @Test
+    fun onlyNamesAddedAfterTheStoredRulesHideAgain() {
+        fun app(name: String) = HostApp(name, "1", null, null, emptyList(), remoteSession = false, lumenSteamAppId = null)
+        assertTrue(HostAppRules.isUtility(app("Lossless Scaling")))
+        assertTrue(HostAppRules.addedSince(0, app("Lossless Scaling")))
+        assertFalse(HostAppRules.addedSince(0, app("Desktop")))
+        assertFalse(HostAppRules.addedSince(HostAppRules.VERSION, app("Wallpaper Engine")))
+    }
+
+    @Test
     fun heuristicsCatchRenamedPowerAppsButNeverLumensOwn() {
         fun app(name: String, cmd: String? = null, detached: List<String> = emptyList(), marker: Int? = null) =
             HostApp(name, null, null, cmd, detached, remoteSession = false, lumenSteamAppId = marker)
@@ -140,26 +149,51 @@ class PcHostApiTest {
     }
 
     @Test
-    fun onlyPlayedSteamGamesTheHostLacksAreAdded() {
+    fun onlyInstalledGamesTheHostLacksAreAdded() {
         val apps = PcHostApi.parseApps(APOLLO_APPS).apps
-        val owned = listOf(
-            OwnedSteamGame(1145350, "Hades II", 600, 30), // on the host by rungameid
-            OwnedSteamGame(620, "Portal 2", 120, 20), // Lumen's marker
-            OwnedSteamGame(400, "Portal", 60, 10),
-            OwnedSteamGame(70, "Half-Life", 0, 0), // never played
-            OwnedSteamGame(220, "Half-Life 2", 30, 40),
-            OwnedSteamGame(105600, "Terraria", 90, 50), // added before and deleted on the host by the player
-            OwnedSteamGame(1, "desktop", 5, 1), // a host app's name
+        val installed = listOf(
+            SteamClientApp(1145350, "Hades II", "game", true), // on the host by rungameid
+            SteamClientApp(620, "Portal 2", "game", true), // Lumen's marker
+            SteamClientApp(400, "Portal", "game", true),
+            SteamClientApp(220, "Half-Life 2", null, null), // no type or flag sent: trusted as an installed game
+            SteamClientApp(105600, "Terraria", "game", true), // added before and deleted on the host by the player
+            SteamClientApp(1, "desktop", "game", true), // a host app's name
+            SteamClientApp(228980, "Steamworks Common Redistributables", "tool", true),
+            SteamClientApp(1493710, "Proton Experimental", null, true),
+            SteamClientApp(431960, "Wallpaper Engine", "application", true),
+            SteamClientApp(250820, "SteamVR", null, true),
+            SteamClientApp(7, "Steam", null, true), // a launcher by name
+            SteamClientApp(8, null, "game", true), // no name to show
         )
-        val plan = SteamToHost.plan(owned, apps, addedBefore = setOf(105600))
+        val plan = SteamToHost.plan(installed, apps, addedBefore = setOf(105600))
         assertEquals(listOf(220, 400), plan.map { it.appId })
         assertEquals("Half-Life 2", plan.first().name)
     }
 
     @Test
     fun theAddPlanIsCapped() {
-        val owned = (1..500).map { OwnedSteamGame(it, "Game $it", 10, it.toLong()) }
-        assertEquals(SteamToHost.MAX_PER_RUN, SteamToHost.plan(owned, emptyList(), emptySet()).size)
+        val installed = (1..500).map { SteamClientApp(it, "Game $it", "game", true) }
+        assertEquals(SteamToHost.MAX_PER_RUN, SteamToHost.plan(installed, emptyList(), emptySet()).size)
+    }
+
+    @Test
+    fun onlyLumensAppsOfUninstalledGamesAreStale() {
+        val base = PcHostApi.parseApps(APOLLO_APPS).apps
+        fun app(name: String, uuid: String?, marker: Int?, rungame: Int? = marker) =
+            HostApp(name, null, uuid, null, listOfNotNull(rungame?.let { "steam://rungameid/$it" }), remoteSession = false, lumenSteamAppId = marker)
+        val apps = base + listOf(
+            app("Half-Life", "U-70", 70),
+            app("Hand-made", "U-71", null, rungame = 71), // the player's own app of a gone game: never Lumen's to remove
+            app("No uuid", null, 72), // upstream Sunshine: no stable id, left alone
+            app("Twin A", "U-SAME", 73),
+            app("Twin B", "U-SAME", null, rungame = 74), // shares the uuid: deleting it could hit the other app
+        )
+        val installed = listOf(SteamClientApp(1145350, "Hades II", "game", true))
+        // Portal 2 (620, Lumen's) and Half-Life (70) are no longer installed
+        assertEquals(listOf("Portal 2", "Half-Life"), SteamToHost.stale(installed, apps).map { it.name })
+        assertEquals(emptyList<HostApp>(), SteamToHost.stale(installed + SteamClientApp(620, "Portal 2", "game", true) + SteamClientApp(70, "Half-Life", "game", true), apps))
+        // an empty list from Steam removes nothing
+        assertEquals(emptyList<HostApp>(), SteamToHost.stale(emptyList(), apps))
     }
 
     @Test

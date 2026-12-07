@@ -2,5 +2,5 @@
 <resources>
     <string name="game_screen_service_label">Lumen loading screen</string>
     <string name="download_listener_label">Lumen GameNative downloads</string>
-    <string name="game_screen_service_description">Keeps Lumen\'s loading screen up until a game you started from Lumen is on screen, and lets B lift it. While that game is open, Home twice or Guide opens Lumen and holding Home opens the quick panel. Close game presses Force stop on the game\'s App info page for you. Game frames are checked on the device and discarded; nothing is stored or sent.</string>
+    <string name="game_screen_service_description">Keeps Lumen\'s loading screen up until a game you started from Lumen is on screen, and lets B lift it. While that game is open, Home twice or Guide opens Lumen and holding Home opens the quick panel. Close game presses Force stop on the game\'s App info page for you. It reads GameNative\'s own screens to tell which of your games it has installed. Game frames are checked on the device and discarded; nothing is stored or sent.</string>
 </resources>

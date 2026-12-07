@@ -62,7 +62,7 @@ class EmptyTabHeroTest {
 
     private fun start(installed: Set<GameSource>) {
         shell = FakeShell(games = listOf(fakeGame(1)), scope = scope, sourceApps = FakeSourceApps(installed), pcHosts = hosts)
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { false }).also { it.sink = controller }
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
@@ -120,9 +120,26 @@ class EmptyTabHeroTest {
         compose.waitForIdle()
         assertFalse("nothing searched once a PC is set up", hosts.discovering)
         compose.onNodeWithText("No games on tonky yet").assertExists()
+        assertTrue(compose.onAllNodesWithText("Add installed games").fetchSemanticsNodes().isNotEmpty())
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(listOf(true), hosts.steamSwitches)
         assertEquals(Destination.Home, current)
+    }
+
+    /** The PC's Steam client wasn't found: the reason is the body and A tries again. */
+    @Test
+    fun steamClosedOnThePcSaysSoAndATriesAgain() {
+        hosts.stateFlow.value = PcHostState(
+            loaded = true, host = PcHostSummary("tonky", "192.168.1.20", "uuid", autoAddSteam = true), reachable = true, games = 0,
+            steam = dev.odinportal.lumen.core.pchost.SteamAddState(0, 0, 0, running = false, error = "Open Steam on tonky to add its games."),
+        )
+        openMoonlightTab()
+        compose.runOnUiThread { shell.steam.state.value = dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn("player", "7656", gameCount = 3) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Open Steam on tonky to add its games.").assertExists()
+        assertTrue(compose.onAllNodesWithText("Add installed games").fetchSemanticsNodes().isNotEmpty())
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf(true), hosts.steamSwitches)
     }
 
     @Test
@@ -132,7 +149,7 @@ class EmptyTabHeroTest {
             steam = dev.odinportal.lumen.core.pchost.SteamAddState(3, 12, 3, running = true),
         )
         openMoonlightTab()
-        compose.onNodeWithText("Adding your Steam games to tonky").assertExists()
+        compose.onNodeWithText("Adding installed games to tonky").assertExists()
         compose.onNodeWithText("3 of 12").assertExists()
     }
 

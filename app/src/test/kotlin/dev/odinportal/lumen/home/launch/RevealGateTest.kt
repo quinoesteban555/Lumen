@@ -92,13 +92,72 @@ class RevealGateTest {
     }
 
     @Test
-    fun aBlackMoonlightStreamWaitsForItsPictureOrItsSound() {
+    fun aBlackMoonlightStreamWaitsForItsPictureNotItsSound() {
         val gate = RevealGate(RevealRules.forRunner(GameSource.MOONLIGHT, "com.limelight"))
         gate.sound(false)
         assertEquals(Next.LOOK_AT_FRAME, gate.look(Look.READY, 0))
         assertEquals(Next.LOOK_AT_FRAME, gate.look(Look.READY, 60_000))
+        // Moonlight's audio opens as the stream connects
         gate.sound(true)
-        assertEquals(Next.GAME, gate.look(Look.READY, 60_150))
+        assertEquals(Next.LOOK_AT_FRAME, gate.look(Look.READY, 60_150))
+    }
+
+    /** The PC's still desktop while Steam starts the game is no game: only a moving picture reveals the stream. */
+    @Test
+    fun aStillMoonlightPictureWaitsForMotion() {
+        val gate = RevealGate(RevealRules.forRunner(GameSource.MOONLIGHT, "com.limelight"))
+        gate.sound(false)
+        assertEquals(Next.LOOK_AT_FRAME, gate.look(Look.READY, 0))
+        assertEquals(Next.WAIT, gate.frame(true, null))
+        repeat(5) { assertEquals(Next.WAIT, gate.frame(true, false)) }
+        // the game's window: its loading screen moves
+        assertEquals(Next.WAIT, gate.frame(true, true))
+        assertEquals(Next.GAME, gate.frame(true, true))
+    }
+
+    @Test
+    fun aStillMoonlightPictureIsShownAfterAWhile() {
+        val gate = RevealGate(RevealRules.forRunner(GameSource.MOONLIGHT, "com.limelight"))
+        gate.look(Look.READY, 0)
+        repeat(RevealGate.STILL_PICTURES_CAP - 1) { assertEquals(Next.WAIT, gate.frame(true, false)) }
+        assertEquals(Next.GAME, gate.frame(true, false))
+    }
+
+    @Test
+    fun otherRunnersNeedNoMotion() {
+        val gate = RevealGate(RevealRules.forRunner(GameSource.ANDROID_NATIVE, "com.example.game"))
+        gate.look(Look.READY, 0)
+        assertEquals(Next.WAIT, gate.frame(true, false))
+        assertEquals(Next.GAME, gate.frame(true, false))
+    }
+
+    /** Measured on the Odin's stream of a Windows 11 desktop (dark taskbar) and of Detroit's loading screen. */
+    @Test
+    fun aDesktopsTaskbarIsToldFromAGamesPicture() {
+        val edge = IntArray(64) { 23 }
+        val icons = IntArray(64) { i -> if ((i in 24..40 && i % 3 == 0) || i == 60) 120 else 23 }
+        val desktopAbove = IntArray(64) { 0 }
+        assertEquals(true, GameScreenService.looksLikeTaskbar(edge, icons, desktopAbove))
+        // Detroit: one flat colour to the bottom, no icons
+        val game = IntArray(64) { 65 }
+        assertEquals(false, GameScreenService.looksLikeTaskbar(game, game, IntArray(64) { 90 }))
+        // Detroit's loading screen: its credit line at the bottom left, nothing at the right
+        val credit = IntArray(64) { i -> if (i in 1..12 && i % 2 == 0) 160 else 65 }
+        assertEquals(false, GameScreenService.looksLikeTaskbar(IntArray(64) { 65 }, credit, IntArray(64) { 90 }))
+        // a black loading screen: flat, but nothing in it
+        val black = IntArray(64) { 0 }
+        assertEquals(false, GameScreenService.looksLikeTaskbar(black, black, black))
+        // a picture to the edge: not flat
+        assertEquals(false, GameScreenService.looksLikeTaskbar(IntArray(64) { it * 3 }, icons, desktopAbove))
+    }
+
+    @Test
+    fun aPointerOrAClockIsNoMotion() {
+        val still = IntArray(32 * 18) { 80 }
+        val pointer = still.copyOf().also { it[100] = 250; it[101] = 250 }
+        val loading = still.copyOf().also { grid -> (0 until 60).forEach { grid[200 + it] = 200 } }
+        assertEquals(false, GameScreenService.moved(still, pointer))
+        assertEquals(true, GameScreenService.moved(still, loading))
     }
 
     @Test

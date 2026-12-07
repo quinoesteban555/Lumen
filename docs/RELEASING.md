@@ -33,4 +33,4 @@ The SHA-256 digest must match the fingerprint above.
 
 The build's default artwork server is `lumen.artServerUrl` in `gradle.properties` (the Cloudflare Worker in
 `server/art-proxy`, free plan, shared rate limit of 120 requests a minute per IP). A player's own SteamGridDB key always
-wins over it (Settings > Look > Art).
+wins over it (Settings > Art and Downloads > Art).

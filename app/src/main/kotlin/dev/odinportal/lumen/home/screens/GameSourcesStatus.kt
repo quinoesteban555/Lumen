@@ -17,6 +17,12 @@ sealed interface ExportState {
     data class NotExporting(val folder: String) : ExportState
 
     data class Connected(val folder: String, val games: Int) : ExportState
+
+    /**
+     * GameNative with no folder: Lumen works out which games it installed by itself ([games] of them so far); a Frontend
+     * Sync folder is optional, for exact install info.
+     */
+    data class Automatic(val games: Int) : ExportState
 }
 
 sealed interface RomsState {
@@ -38,8 +44,8 @@ data class StoredFolders(val library: String?, val gameNative: String?, val droi
 
 /**
  * Everything the Game sources screen and its Settings row show. [gameNative] / [droidDeck] are null when that app isn't
- * installed. Folder access is [accessNeeded] when an export app is installed (they say which games are installed only
- * through their folder); ROMs are always optional.
+ * installed. Folder access is [accessNeeded] when DroidDeck is installed or a GameNative folder is set (DroidDeck says
+ * which games are installed only through its folder; Lumen finds GameNative's itself); ROMs are always optional.
  */
 data class GameSourcesStatus(
     val accessAllowed: Boolean,
@@ -50,7 +56,8 @@ data class GameSourcesStatus(
 ) {
     val needsAttention: Boolean
         get() = (accessNeeded && !accessAllowed) ||
-            listOfNotNull(gameNative, droidDeck).any { it !is ExportState.Connected } ||
+            // GameNative's folder is optional: only a lost one needs the player
+            gameNative == ExportState.AccessLost || (droidDeck != null && droidDeck !is ExportState.Connected) ||
             roms == RomsState.AccessLost
 
     /**
@@ -63,13 +70,20 @@ data class GameSourcesStatus(
             // exporting reads as working (device check 2026-12-05: the row said "Set up" with 21 games connected)
             if ((accessNeeded && !accessAllowed) || roms == RomsState.AccessLost) return SET_UP
             val connected = listOfNotNull(
-                (gameNative as? ExportState.Connected)?.let { "GameNative" to it.games },
+                when (gameNative) {
+                    is ExportState.Connected -> "GameNative" to gameNative.games
+                    is ExportState.Automatic -> "GameNative" to gameNative.games
+                    // no sync files: Lumen still finds GameNative's installed games itself
+                    is ExportState.NotExporting -> "GameNative" to 0
+                    else -> null
+                },
                 (droidDeck as? ExportState.Connected)?.let { "DroidDeck" to it.games },
                 (roms as? RomsState.Connected)?.let { "ROMs" to it.games },
             )
             return when (connected.size) {
                 0 -> SET_UP
-                1 -> "${connected[0].first} · ${gamesLabel(connected[0].second)}"
+                // GameNative found automatically before any installed game is known: its name alone
+                1 -> if (connected[0].second == 0) connected[0].first else "${connected[0].first} · ${gamesLabel(connected[0].second)}"
                 else -> "${connected.size} sources · ${gamesLabel(connected.sumOf { it.second })}"
             }
         }
@@ -106,9 +120,11 @@ fun gameSourcesStatus(
     fun readable(folder: String?) = folder != null && hasAccess(folder)
     fun export(source: GameSource, folder: String?): ExportState? {
         if (source !in installed) return null
-        if (folder == null) return ExportState.NeedsAccess
-        if (!hasAccess(folder)) return ExportState.AccessLost
         val count = games.count { it.source == source && it.installState == InstallState.INSTALLED }
+        if (folder == null) return if (source == GameSource.GAMENATIVE) ExportState.Automatic(count) else ExportState.NeedsAccess
+        if (!hasAccess(folder)) return ExportState.AccessLost
+        // GameNative's installed games come from Lumen's own reading of it, a sync folder or not
+        if (source == GameSource.GAMENATIVE) return ExportState.Automatic(count)
         return if (count == 0) ExportState.NotExporting(folder) else ExportState.Connected(folder, count)
     }
     val gameNative = export(GameSource.GAMENATIVE, folders.gameNative)
@@ -126,7 +142,7 @@ fun gameSourcesStatus(
             }
         }
     }
-    val exportApps = listOfNotNull(gameNative, droidDeck)
+    val exportApps = listOfNotNull(gameNative, droidDeck).filter { it !is ExportState.Automatic }
     // a library folder, or (folders chosen one by one before it existed) every export app's folder readable
     val accessAllowed = readable(folders.library) ||
         (exportApps.isNotEmpty() && exportApps.all { it is ExportState.NotExporting || it is ExportState.Connected }) ||

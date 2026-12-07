@@ -89,7 +89,8 @@ class PcStreamingTest {
         start(Destination.GameSources)
         val card = compose.onNodeWithTag(GameSourcesKeys.card(GameSourcesKeys.PC))
         card.assertExists()
-        repeat(6) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+        // streaming is the list's last group
+        repeat(7) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         card.assertIsSelected()
         compose.onAllNodesWithText(PC_STREAMING_ABOUT).onFirst().assertExists()
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -184,7 +185,7 @@ class PcStreamingTest {
         assertEquals("nothing searched once set up", false, hosts.discovering)
         compose.onNodeWithText("Online").assertExists()
         compose.onNodeWithText("12 games").assertExists()
-        compose.onNodeWithText("Add my Steam games to gaming-pc").assertExists()
+        compose.onNodeWithText("Add installed games to gaming-pc").assertExists()
         compose.onNodeWithText("Adding 4 of 40…").assertExists()
 
         compose.onNodeWithTag(PcStreamingKeys.HOST).assertIsFocused()
@@ -206,7 +207,7 @@ class PcStreamingTest {
     fun theSteamLineSaysWhatHappened() {
         assertEquals(STEAM_TO_PC_ABOUT, steamAddLine(null))
         assertEquals("Added 38 of 40.", steamAddLine(SteamAddState(40, 40, 38, running = false)))
-        assertEquals("Every Steam game you've played is on the PC.", steamAddLine(SteamAddState(0, 0, 0, running = false)))
+        assertEquals("Every installed Steam game is on the PC.", steamAddLine(SteamAddState(0, 0, 0, running = false)))
         assertEquals("Sign in to Steam in Settings first.", steamAddLine(SteamAddState(0, 0, 0, running = false, error = "Sign in to Steam in Settings first.")))
     }
 
@@ -222,7 +223,7 @@ class PcStreamingTest {
         compose.onAllNodesWithText(PC_OFFLINE).onFirst().assertExists()
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(PC_OFFLINE, controller.notice?.title)
-        assertEquals("Turn on gaming-pc, then try again.", controller.notice?.body)
+        assertEquals("Turn on gaming-pc", controller.notice?.body)
         assertTrue(shell.launcher.launched.isEmpty())
     }
 }

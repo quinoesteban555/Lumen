@@ -114,6 +114,11 @@ private const val DETAILS_GLIDE_MILLIS = 320
 private const val DETAILS_FOOT_HEIGHT = 150f
 private const val DESCRIPTION_MAX_HEIGHT = 130f
 
+/** Where the description's edge fades end (fractions of its height), and how fast they come and go. */
+private const val DESCRIPTION_TOP_FADE = 0.18f
+private const val DESCRIPTION_BOTTOM_FADE = 0.72f
+private const val DESCRIPTION_FADE_MILLIS = 180
+
 /** Selene's page entrance (`DetailsStage.Enter`): a 280 ms fade while the content rises 22 su; it closes in 260. */
 internal const val DETAILS_ENTER_MILLIS = 280
 internal const val DETAILS_CLOSE_MILLIS = 260
@@ -133,7 +138,7 @@ internal fun detailsStats(game: GameView, sourcePackage: String?, compat: dev.od
     Stat("Playtime", formatPlaytime(game.entry.totalPlayMillis)),
     Stat("Last played", formatLastPlayed(game.entry.lastPlayedAtMillis)),
     game.meta?.releaseDate?.takeIf { it.isNotBlank() }?.let { Stat("Released", releaseDay(it)) },
-    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM]),
+    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM], game.entry.id),
     compatibilityStat(compat),
 )
 
@@ -157,7 +162,7 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
 
     InitialFocus(focus, game == null) { listOf(DetailsKeys.PLAY) }
     val achievements by detailsAchievements(controller, gameId)
-    val songGame = game?.let { SongGame(it.id, it.title) }
+    val songGame = game?.let { SongGame(it.id, it.title, listOfNotNull(it.meta?.developer, it.meta?.publisher)) }
     LaunchedEffect(songGame) { controller.music.select(songGame) }
 
     ScreenInput(controller, entry) { action, _ ->
@@ -387,7 +392,8 @@ private fun detailsAchievements(controller: ShellController, gameId: String): St
     val library by controller.deps.library.games.collectAsStateWithLifecycle()
     val rom = remember(library, gameId) { library.firstOrNull { it.id == gameId }?.let(dev.odinportal.lumen.core.retro.RomRef::of) }
     if (rom != null) return romAchievements(controller, rom)
-    val appId = steamAppIdOf(gameId)
+    val metadata by controller.deps.metadata.all.collectAsStateWithLifecycle()
+    val appId = achievementAppIdOf(gameId, metadata[gameId])
     val account by controller.deps.steam.state.collectAsStateWithLifecycle()
     val signedIn = account is dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn
     return produceState<Pair<Int, Int>?>(null, appId, signedIn) {
@@ -481,12 +487,10 @@ private fun DetailsHeader(game: GameView, logoSlot: Float) {
             )
         }
         if (logo != null) {
-            ArtImage(
+            dev.odinportal.lumen.home.ui.GameLogo(
                 logo,
-                Modifier.height(logoSlot.su).widthIn(max = LOGO_MAX_WIDTH.su),
-                decodeWidth = scale.px(LOGO_MAX_WIDTH).roundToInt(),
-                decodeHeight = scale.px(logoSlot).roundToInt(),
-                contentScale = ContentScale.Fit,
+                Modifier.height(logoSlot.su).width(LOGO_MAX_WIDTH.su),
+                alignment = Alignment.BottomStart,
                 fallback = title,
             )
         } else {
@@ -516,7 +520,7 @@ internal fun scoreChips(critics: Int?, players: Int?): List<Pair<String, Int>> =
 private fun ScoreChip(label: String, score: Int) {
     val colors = Lumen.colors
     val type = Lumen.typography
-    val shape = androidx.compose.foundation.shape.RoundedCornerShape(10.su)
+    val shape = Lumen.shapes.chip
     Row(
         Modifier
             .padding(end = 10.su)
@@ -543,8 +547,12 @@ private fun DetailsDescription(description: String?, controller: ShellController
         LText("No description for this game yet.", type.bodySmall, color = Lumen.colors.ink60)
         return
     }
-    val fade = remember { Brush.verticalGradient(0.72f to Color.Black, 1f to Color.Transparent) }
     val scroll = rememberScrollState()
+    // the edges fade only where there is more to read (user, 2026-12-07: a short description, all shown, faded its last
+    // line and looked cut off): the bottom while more is below, the top once scrolled
+    val motion = Lumen.motion
+    val fadeBottom by androidx.compose.animation.core.animateFloatAsState(if (scroll.canScrollForward) 1f else 0f, motion.tween(DESCRIPTION_FADE_MILLIS), label = "descFadeBottom")
+    val fadeTop by androidx.compose.animation.core.animateFloatAsState(if (scroll.canScrollBackward) 1f else 0f, motion.tween(DESCRIPTION_FADE_MILLIS), label = "descFadeTop")
     val topSpeedPx = Lumen.scale.px(DESCRIPTION_STICK_TOP_SPEED)
     LaunchedEffect(text) { scroll.scrollTo(0) }
     LaunchedEffect(scroll, topSpeedPx) {
@@ -571,7 +579,15 @@ private fun DetailsDescription(description: String?, controller: ShellController
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithContent {
                 drawContent()
-                drawRect(fade, blendMode = BlendMode.DstIn)
+                if (fadeTop > 0f || fadeBottom > 0f) {
+                    val fade = Brush.verticalGradient(
+                        0f to Color.Black.copy(alpha = 1f - fadeTop),
+                        DESCRIPTION_TOP_FADE to Color.Black,
+                        DESCRIPTION_BOTTOM_FADE to Color.Black,
+                        1f to Color.Black.copy(alpha = 1f - fadeBottom),
+                    )
+                    drawRect(fade, blendMode = BlendMode.DstIn)
+                }
             }
             // touch: the text follows a drag (as the right stick scrolls it)
             .draggable(rememberDraggableState { scroll.dispatchRawDelta(-it) }, Orientation.Vertical)

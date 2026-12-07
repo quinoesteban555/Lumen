@@ -142,14 +142,17 @@ internal object MetadataMapping {
         },
     ).toString()
 
-    fun decodeTrailers(json: String): List<Trailer> = JSONArray(json).objects().map { o ->
-        Trailer(
-            title = o.optString("title", "Trailer"),
-            posterUri = o.optStringOrNull("poster"),
-            dashUrl = o.optStringOrNull("dash"),
-            hlsUrl = o.optStringOrNull("hls"),
-            mp4Url = o.optStringOrNull("mp4"),
-            youtubeId = o.optStringOrNull("youtube"),
-        )
-    }
+    /** The stored trailers in English ([EnglishMedia]): one kept from before the rule in another language is dropped. */
+    fun decodeTrailers(json: String): List<Trailer> = EnglishMedia.trailers(
+        JSONArray(json).objects().map { o ->
+            Trailer(
+                title = o.optString("title", "Trailer"),
+                posterUri = o.optStringOrNull("poster"),
+                dashUrl = o.optStringOrNull("dash"),
+                hlsUrl = o.optStringOrNull("hls"),
+                mp4Url = o.optStringOrNull("mp4"),
+                youtubeId = o.optStringOrNull("youtube"),
+            )
+        },
+    )
 }

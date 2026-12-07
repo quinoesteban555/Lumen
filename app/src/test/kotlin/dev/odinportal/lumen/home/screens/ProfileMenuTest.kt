@@ -43,9 +43,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * The signed-in profile's avatar in the top bar and the menu under it (user, 2026-12-05, after the PS5's): Up from the
- * row reaches the avatar, Down comes back to the same game, A opens the menu, B closes. Its rows are the PS5's (user,
- * 2026-12-06): Profile, Trophies, Switch user and Log out (no Online status).
+ * The signed-in profile's menu (after the PS5's): the menu's profile item opens it (user, 2026-12-07: no avatar in the
+ * top bar any more, the profile is only in the menu), B closes. Its rows are the PS5's (user, 2026-12-06): Profile,
+ * Trophies, Switch user and Log out (no Online status).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w832dp-h468dp-land-xhdpi")
@@ -64,16 +64,21 @@ class ProfileMenuTest {
         kids = KidsSettings(allowedGames = (1..6).map { "g$it" }.toSet(), signedIn = listOf(SignedInSpan(1L, null))),
     )
 
-    private fun start(book: ProfileBook? = ProfileBook(listOf(parent, kid), activeId = "parent", askAtStart = false), mode: HomeMode = HomeMode.SPOTLIGHT) {
+    private fun start(
+        book: ProfileBook? = ProfileBook(listOf(parent, kid), activeId = "parent", askAtStart = false),
+        mode: HomeMode = HomeMode.SPOTLIGHT,
+        reducedMotion: Boolean = true,
+    ) {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val games = (1..6).map { fakeGame(it).copy(artwork = GameArtwork(coverUri = "file:///missing/g$it.png")) }
         val profiles = MemoryProfileStore().apply { if (book != null) write(book) }
         shell = FakeShell(games = games, scope = scope, profileStore = profiles, parentalPin = MemoryPinStore(ParentalPin.hash("2580")))
         shell.preferences.setHomeMode(mode)
+        if (!reducedMotion) shell.settings.state.value = shell.settings.state.value.copy(reducedMotion = false)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { false })
         router.sink = controller
-        compose.setContent { LumenShell(controller, systemReducedMotion = true) }
+        compose.setContent { LumenShell(controller, systemReducedMotion = reducedMotion) }
         compose.waitForIdle()
     }
 
@@ -96,9 +101,12 @@ class ProfileMenuTest {
 
     private fun shown(tag: String): Boolean = compose.onAllNodes(androidx.compose.ui.test.hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()
 
+    /** Start opens the menu (on Search); Left to its profile item, A opens the profile menu. */
     private fun openMenu() {
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        val menu = ControlCenter(controller)
+        val items = menu.items().map { it.key }
+        repeat(menu.openIndex(menu.items()) - items.indexOf("profile")) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertTrue(shown(PROFILE_MENU_TAG))
     }
@@ -108,99 +116,84 @@ class ProfileMenuTest {
         .filter { shown(profileMenuItemTag(it)) }
         .sortedBy { compose.onNodeWithTag(profileMenuItemTag(it)).fetchSemanticsNode().positionInRoot.y }
 
+    /** B fades the menu out where it is, as every modal ([dev.odinportal.lumen.home.ui.ModalMotion]): it used to drift up. */
     @Test
-    fun withNoProfilesThereIsNoAvatarAndUpStaysInTheRow() {
+    fun closingFadesTheMenuOutInPlace() {
+        start(reducedMotion = false)
+        openMenu()
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        fun panel() = compose.onAllNodes(androidx.compose.ui.test.hasTestTag(PROFILE_MENU_TAG)).fetchSemanticsNodes().firstOrNull()?.boundsInRoot
+        val rest = panel()!!
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread {
+            router.onKeyDown(KeyEvent.KEYCODE_BUTTON_B)
+            router.onKeyUp(KeyEvent.KEYCODE_BUTTON_B)
+        }
+        val during = mutableListOf<androidx.compose.ui.geometry.Rect>()
+        repeat(14) {
+            compose.mainClock.advanceTimeBy(16)
+            panel()?.let { during += it }
+        }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertTrue("the menu was still fading for a few frames", during.size >= 3)
+        during.forEach { assertEquals("the menu stays put while it fades: $it vs $rest", rest, it) }
+        assertFalse(shown(PROFILE_MENU_TAG))
+    }
+
+    @Test
+    fun withNoProfilesUpStaysInTheRow() {
         start(book = null)
-        assertFalse(shown(HomeKeys.AVATAR))
         assertEquals(HomeKeys.tile("g1"), focused())
         press(KeyEvent.KEYCODE_DPAD_UP)
         assertEquals(HomeKeys.tile("g1"), focused())
     }
 
     @Test
-    fun theSignedInProfilesAvatarIsInTheTopBar() {
+    fun theTopBarHasNoAvatar() {
         start()
-        compose.onNodeWithTag(HomeKeys.AVATAR).assertExists()
         assertTrue(shown(HOME_TOP_BAR_TAG))
+        assertFalse(shown(OLD_AVATAR_TAG))
     }
 
-    /** The avatar sits at the right of the top bar (before the clock) and the menu hangs under it, on screen. */
+    /** The menu hangs at the top right, under the top bar, on screen. */
     @Test
-    fun theMenuHangsUnderTheAvatarAtTheTopRight() {
+    fun theMenuOpensAtTheTopRightUnderTheTopBar() {
         start()
         openMenu()
         val bar = compose.onNodeWithTag(HOME_TOP_BAR_TAG).fetchSemanticsNode()
-        val avatar = compose.onNodeWithTag(HomeKeys.AVATAR, useUnmergedTree = true).fetchSemanticsNode()
         val panel = compose.onNodeWithTag(PROFILE_MENU_TAG).fetchSemanticsNode()
         val barRight = bar.positionInRoot.x + bar.size.width
-        val avatarLeft = avatar.positionInRoot.x
-        val avatarRight = avatarLeft + avatar.size.width
-        val avatarBottom = avatar.positionInRoot.y + avatar.size.height
-        assertTrue("avatar in the right half: $avatarLeft of $barRight", avatarLeft > barRight / 2)
-        assertTrue("room for the clock after it", avatarRight < barRight)
-        assertTrue("panel under the avatar", panel.positionInRoot.y >= avatarBottom)
-        val panelRight = panel.positionInRoot.x + panel.size.width
-        assertTrue("panel's right edge at the avatar's: $panelRight vs $avatarRight", kotlin.math.abs(panelRight - avatarRight) <= 2f)
-        assertTrue("panel on screen", panel.positionInRoot.x >= 0f)
+        assertTrue("panel in the right half", panel.positionInRoot.x > barRight / 2)
+        assertTrue("panel under the top bar", panel.positionInRoot.y >= bar.positionInRoot.y + bar.size.height - 1f)
+        assertTrue("panel on screen", panel.positionInRoot.x + panel.size.width <= barRight + 1f)
     }
 
+    /** Signed in, Up from a game, a card or a cover stays where it is, as with no profile (no avatar to reach). */
     @Test
-    fun upFromAGameReachesTheAvatarAndDownComesBackToTheSameGame() {
+    fun upFromTheRowStaysInIt() {
         start()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals(HomeKeys.tile("g3"), focused())
         press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
-        // Left / Right / Up stay on it
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(HomeKeys.tile("g3"), focused())
-        // B comes back too
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        press(KeyEvent.KEYCODE_BUTTON_B)
-        assertEquals(HomeKeys.tile("g3"), focused())
-    }
-
-    @Test
-    fun upFromACardReachesTheAvatarAndDownComesBackToTheCard() {
-        start()
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        repeat(3) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         val card = focused()
         assertTrue("on a card: $card", card?.startsWith("card:") == true)
         press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(card, focused())
     }
 
     @Test
-    fun upFromACoverInTheCollectionViewReachesTheAvatarToo() {
-        start(mode = HomeMode.LIBRARY)
+    fun upFromACoverInTheShelfStaysToo() {
+        start(mode = HomeMode.SHELF)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         val cover = focused()
         assertTrue("on a cover: $cover", cover?.startsWith("cover:") == true)
         press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(cover, focused())
-    }
-
-    /** QA 2026-12-05: Favourites with none, in the Collection: Up reaches the avatar (and its hint) as from a cover. */
-    @Test
-    fun upFromAnEmptyFilterReachesTheAvatar() {
-        start(mode = HomeMode.LIBRARY)
-        press(KeyEvent.KEYCODE_BUTTON_R2)
-        compose.onNodeWithText("No favourites yet").assertExists()
-        val before = focused()
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        assertEquals(HomeKeys.AVATAR, focused())
-        compose.onNodeWithText("Open").assertExists()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals(before, focused())
-        compose.onNodeWithText("Open").assertDoesNotExist()
     }
 
     @Test
@@ -231,12 +224,12 @@ class ProfileMenuTest {
         assertEquals(listOf(InputAction.BACK), controller.hints[controller.navigator.current.id]?.left?.map { it.action })
         press(KeyEvent.KEYCODE_BUTTON_B)
         assertFalse(shown(PROFILE_MENU_TAG))
-        assertEquals(HomeKeys.AVATAR, focused())
+        assertEquals(HomeKeys.tile("g1"), focused())
         assertEquals(Destination.Home, controller.navigator.current.destination)
     }
 
     @Test
-    fun upFromTheFirstRowClosesTheMenuOnTheAvatar() {
+    fun upFromTheFirstRowClosesTheMenu() {
         start()
         openMenu()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -244,7 +237,7 @@ class ProfileMenuTest {
         assertTrue(shown(PROFILE_MENU_TAG))
         press(KeyEvent.KEYCODE_DPAD_UP)
         assertFalse(shown(PROFILE_MENU_TAG))
-        assertEquals(HomeKeys.AVATAR, focused())
+        assertEquals(HomeKeys.tile("g1"), focused())
     }
 
     @Test
@@ -301,11 +294,9 @@ class ProfileMenuTest {
     }
 
     @Test
-    fun aTapOnTheAvatarOpensTheMenuAndATapOnARowOpensIt() {
+    fun aTapOnARowOpensIt() {
         start()
-        compose.onNodeWithTag(HomeKeys.AVATAR).performTouchInput { click() }
-        compose.waitForIdle()
-        assertTrue(shown(PROFILE_MENU_TAG))
+        openMenu()
         compose.onNodeWithTag(profileMenuItemTag(ProfileMenu.ITEM_TROPHIES)).performTouchInput { click() }
         compose.waitForIdle()
         assertEquals(Destination.AchievementsHub, controller.navigator.current.destination)
@@ -351,6 +342,8 @@ class ProfileMenuTest {
     }
 
     private companion object {
+        /** The avatar the top bar used to show. */
+        const val OLD_AVATAR_TAG = "home:avatar"
         val ALL_ROWS = listOf(ProfileMenu.ITEM_PROFILE, ProfileMenu.ITEM_TROPHIES, ProfileMenu.ITEM_SWITCH, ProfileMenu.ITEM_LOG_OUT)
     }
 }

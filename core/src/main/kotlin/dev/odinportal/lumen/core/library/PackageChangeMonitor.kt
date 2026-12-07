@@ -30,7 +30,7 @@ class PackageChangeMonitor(
             packageNames.forEach(onChange)
 
         override fun onShortcutsChanged(packageName: String, shortcuts: MutableList<ShortcutInfo>, user: UserHandle) {
-            if (packageName == Integrations.MOONLIGHT_PACKAGE) onChange(packageName)
+            if (Integrations.isMoonlightClient(packageName)) onChange(packageName)
         }
     }
 

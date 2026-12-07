@@ -50,6 +50,32 @@ class SteamAccountManagerTest {
     }
 
     @Test
+    fun theFamilysSharedGamesAreKnownBesideTheOwnedOnes() = runTest {
+        signInAnswers()
+        http.on(ownedGamesUrl, { ok(gamesAnswer) })
+        http.on(FakeSteamHttp.FAMILY_GROUP_URL, { ok("""{"response":{"family_groupid":"123456789"}}""") })
+        http.on(
+            FakeSteamHttp.SHARED_LIBRARY_URL,
+            {
+                ok(
+                    """{"response":{"apps":[{"appid":1145350,"name":"Hades II","exclude_reason":0},""" +
+                        """{"appid":10,"name":"Counter-Strike","exclude_reason":0},""" +
+                        """{"appid":555,"name":"Not shareable","exclude_reason":3}]}}""",
+                )
+            },
+        )
+        val account = manager()
+        account.startQrSignIn()
+        advanceUntilIdle()
+
+        // its own Counter-Strike and the one Steam won't share are left out
+        assertEquals(listOf(OwnedSteamGame(1145350, "Hades II", 0, 0L)), account.familyGamesNow())
+        assertTrue(http.callsTo(FakeSteamHttp.SHARED_LIBRARY_URL).single().url.contains("family_groupid=123456789"))
+        account.signOut()
+        assertEquals(emptyList<OwnedSteamGame>(), account.familyGamesNow())
+    }
+
+    @Test
     fun signedOutWhenNothingIsStored() = runTest {
         val account = manager()
         advanceUntilIdle()
@@ -90,7 +116,12 @@ class SteamAccountManagerTest {
 
         account.syncOwnedGames(force = false)
         advanceUntilIdle()
-        assertTrue("a fresh list is not fetched again", http.calls.isEmpty())
+        assertTrue("a fresh list is not fetched again", http.callsTo(ownedGamesUrl).isEmpty())
+        // the family's games aren't kept: fetched once a run
+        assertEquals(1, http.callsTo(FakeSteamHttp.FAMILY_GROUP_URL).size)
+        account.syncOwnedGames(force = false)
+        advanceUntilIdle()
+        assertEquals(1, http.callsTo(FakeSteamHttp.FAMILY_GROUP_URL).size)
     }
 
     private fun renewalAnswers(webToken: String?, cookieJwt: String = jwt(exp = now / 1000 + 86_400)) {

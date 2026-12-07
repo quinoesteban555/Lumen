@@ -124,6 +124,10 @@ class TrailerController(
     private var autoplayDelayMillis: Long? = null
     private var librarySound = false
     private var job: Job? = null
+    /** The picture waits ([holdFrames]): the first frame came while held, and the most it waits. */
+    private var framesHeld = false
+    private var frameWaiting = false
+    private var holdJob: Job? = null
 
     /** The playing trailer has its sound on. */
     var soundOn: Boolean by mutableStateOf(false)
@@ -132,7 +136,18 @@ class TrailerController(
     private val listener = object : TrailerPlayer.Listener {
         override fun onFirstFrame() {
             val playing = state as? TrailerState.Playing ?: return
-            if (!playing.showingFrames) state = playing.copy(showingFrames = true)
+            if (playing.showingFrames) return
+            if (framesHeld) {
+                // the game's song is still starting: the picture waits for it, a little at most
+                frameWaiting = true
+                holdJob?.cancel()
+                holdJob = scope.launch {
+                    delay(MAX_FRAME_HOLD_MILLIS)
+                    showFrames()
+                }
+                return
+            }
+            state = playing.copy(showingFrames = true)
         }
 
         override fun onEnded() {
@@ -151,6 +166,23 @@ class TrailerController(
             finish(current)
             this@TrailerController.onUnplayable(current)
         }
+    }
+
+    /**
+     * While [held], a trailer's first frame waits before it shows (the game's song starting, so both begin together),
+     * [MAX_FRAME_HOLD_MILLIS] at most.
+     */
+    fun holdFrames(held: Boolean) {
+        framesHeld = held
+        if (!held && frameWaiting) showFrames()
+    }
+
+    private fun showFrames() {
+        holdJob?.cancel()
+        holdJob = null
+        frameWaiting = false
+        val playing = state as? TrailerState.Playing ?: return
+        if (!playing.showingFrames) state = playing.copy(showingFrames = true)
     }
 
     /** Sets what [owner] wants shown; null stops it. The latest owner wins. */
@@ -284,6 +316,9 @@ class TrailerController(
     private fun cancelJob() {
         job?.cancel()
         job = null
+        holdJob?.cancel()
+        holdJob = null
+        frameWaiting = false
     }
 
     /** Frees the player (its decoders, its WebView); a trailer still wanted starts again on a new one. */
@@ -303,3 +338,6 @@ class TrailerController(
 private const val NEVER_DELAY = -1L
 
 private val SHIPPED_DELAY = dev.odinportal.lumen.core.settings.SpotlightSettings().trailerDelay
+
+/** The longest a trailer's picture waits for the game's song to start ([TrailerController.holdFrames]). */
+internal const val MAX_FRAME_HOLD_MILLIS = 3_000L

@@ -1,4 +1,10 @@
 package dev.odinportal.lumen.home.ui
+import androidx.compose.ui.unit.dp
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import kotlinx.coroutines.delay
+import androidx.compose.ui.draw.drawBehind
 
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.semantics.semantics
@@ -125,6 +131,8 @@ sealed interface SettingsItem {
         /** A success check before [trailingText] (signed in, set up). */
         val trailingCheck: Boolean = false,
         val chevron: Boolean = onActivate != null,
+        /** A live progress row (Selene's ProgressRow): a bar under the label, filled to this share. */
+        val progress: Float? = null,
     ) : SettingsItem
 
     /** A focusable block of text (credits, license paragraphs) so the D-pad can scroll through it. */
@@ -178,11 +186,13 @@ fun SettingsScreenFrame(
             val bringIntoViewSpec = remember(footPx) { ClearOfFootBringIntoViewSpec(footPx) }
             val fadeStartPx = scale.px(LumenSpacing.HINT_BAR_HEIGHT + LumenSpacing.S80)
             val fadeEndPx = scale.px(LumenSpacing.HINT_BAR_HEIGHT / 2f)
+            val glide = rememberGlideHighlight()
             CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
                 LazyColumn(
                     state = listState,
                     userScrollEnabled = false,
                     modifier = Modifier
+                        .glideHost(glide, SETTINGS_OUTLINE_RADIUS_SU)
                         .fillMaxSize()
                         .rowSwipe(items, focus, listState)
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -201,7 +211,7 @@ fun SettingsScreenFrame(
                     contentPadding = PaddingValues(top = LumenSpacing.S6.su, bottom = (LumenSpacing.HINT_BAR_HEIGHT + LumenSpacing.S40).su),
                     verticalArrangement = Arrangement.spacedBy(LumenSpacing.S8.su),
                 ) {
-                    items(items, key = { it.key }) { item -> SettingsRow(item, focus) }
+                    items(items, key = { it.key }) { item -> SettingsRow(item, focus, glide = glide) }
                 }
             }
         }
@@ -351,6 +361,11 @@ internal fun wholeTopCorrection(info: LazyListLayoutInfo, focusedKey: Any?, foot
     val over = (start - cut.offset).toFloat()
     if (over <= 0.5f) return 0f
     val focused = items.firstOrNull { it.key == focusedKey } ?: return 0f
+    // at the list's end the top row is cut by the last row resting on the foot: Up there leaves the list where it is
+    // (user, 2026-12-07: it pulled back a row on every Up from the bottom, then down again on Down, a jump each time)
+    val end = items.last()
+    val atEnd = end.index == info.totalItemsCount - 1 && end.offset + end.size + info.afterContentPadding <= info.viewportEndOffset + 0.5f
+    if (atEnd && focused.index != cut.index) return 0f
     if (focused.offset + focused.size + over <= info.viewportEndOffset - footPx) return -over
     val next = items.firstOrNull { it.index == cut.index + 1 } ?: return 0f
     val wanted = (next.offset - start).toFloat()
@@ -372,6 +387,15 @@ internal fun SettingsRow(
     onOpenChoice: (SettingsItem.Choice) -> Unit = {},
     /** Told where this row's value sits on screen while its list is open. */
     onValueBounds: ((Rect) -> Unit)? = null,
+    /** The list's moving outline; without one the row draws its own. */
+    glide: GlideHighlight? = null,
+    /** Settings' own rows (the PS5's): the caption shows on the focused row only, which grows to it. */
+    captionOnFocus: Boolean = false,
+    /**
+     * How far the row has risen in through [modifier] (0 to 1), read while drawing. Given, the outline reports from inside
+     * the rise and comes in with the row, not before it (user, 2026-12-07).
+     */
+    glideAppear: (() -> Float)? = null,
 ) {
     val colors = Lumen.colors
     val type = Lumen.typography
@@ -390,15 +414,37 @@ internal fun SettingsRow(
             { onOpenChoice(item) }
         }
         is SettingsItem.Toggle -> { { item.onToggle(!item.checked); playSound(UiSound.KEY) } }
-        is SettingsItem.Action -> item.onActivate
+        // every row that does something sounds Confirm (one that plays its own sound too is heard once: UiSounds)
+        is SettingsItem.Action -> item.onActivate?.let { run -> { playSound(UiSound.CONFIRM); run() } }
         is SettingsItem.Text, is SettingsItem.Header -> null
     }
     val isText = item is SettingsItem.Text
+    val divider = colors.inkAt(0.12f)
+    val reduced = Lumen.motion.reduced
+    val about = item.rowAbout
+    // with [captionOnFocus], once grown to its caption the row comes into view whole
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (!captionOnFocus || !focused || about.isNullOrEmpty()) return@LaunchedEffect
+        delay(if (reduced) 0L else CAPTION_GROW_MILLIS.toLong())
+        withFrameNanos { }
+        bringIntoView.bringIntoView()
+    }
     Row(
-        modifier
+        // with [glideAppear] the outline is live inside the rise; otherwise it reports outside it (a layer's move alone
+        // doesn't report a new place)
+        when {
+            glide == null -> modifier
+            glideAppear != null -> modifier.glideTarget(glide, item.key, focused, GlideLook(live = true, alpha = glideAppear))
+            else -> Modifier.glideTarget(glide, item.key, focused).then(modifier)
+        }
             .fillMaxWidth()
-            .background(if (isText) Color.Transparent else colors.glass70, shapes.settingsRow)
-            .border(Lumen.strokes.focusBorder, if (focused) colors.focus else Color.Transparent, shapes.settingsRow)
+            // the PS5's rows: plain, a thin line under each, the focused one outlined
+            .drawBehind {
+                if (!isText && !focused) drawLine(divider, Offset(0f, size.height), Offset(size.width, size.height), strokeWidth = 1.dp.toPx())
+            }
+            .then(if (glide != null) Modifier else Modifier.focusGlow(focused, SETTINGS_OUTLINE_RADIUS_SU))
+            .bringIntoViewRequester(bringIntoView)
             .lumenFocusable(focus, item.key, activate, onFocusChanged = { focused = it })
             .padding(start = LumenSpacing.S26.su, top = LumenSpacing.S18.su, end = 24.su, bottom = LumenSpacing.S18.su),
         verticalAlignment = Alignment.CenterVertically,
@@ -411,24 +457,46 @@ internal fun SettingsRow(
                 color = if (item.strong) colors.ink else colors.ink82,
             )
             else -> {
-                val (label, about) = when (item) {
-                    is SettingsItem.Choice -> item.label to item.about
-                    is SettingsItem.Toggle -> item.label to item.about
-                    is SettingsItem.Action -> item.label to item.about
-                    else -> "" to null
-                }
-                Column(Modifier.weight(1f)) {
+                val label = item.rowLabel.orEmpty()
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .then(if (reduced || !captionOnFocus) Modifier else Modifier.animateContentSize(tween(CAPTION_GROW_MILLIS, easing = LumenEasing.CubicOut))),
+                ) {
                     LText(label, type.bodyStrong)
-                    if (!about.isNullOrEmpty()) {
+                    if ((focused || !captionOnFocus) && !about.isNullOrEmpty()) {
                         Spacer(Modifier.height(LumenSpacing.S2.su))
-                        LText(about, type.caption, maxLines = 3)
+                        // the caption fades in and rises a little as the row opens for it (user, 2026-12-07: it popped)
+                        val reveal = remember { androidx.compose.animation.core.Animatable(if (captionOnFocus && !reduced) 0f else 1f) }
+                        LaunchedEffect(Unit) {
+                            reveal.animateTo(1f, tween(CAPTION_FADE_MILLIS, delayMillis = CAPTION_FADE_DELAY_MILLIS, easing = LumenEasing.CubicOut))
+                        }
+                        val risePx = Lumen.scale.px(CAPTION_RISE_SU)
+                        LText(
+                            about,
+                            type.caption,
+                            Modifier.graphicsLayer {
+                                alpha = reveal.value
+                                translationY = (1f - reveal.value) * risePx
+                            },
+                            maxLines = 3,
+                        )
+                    }
+                    (item as? SettingsItem.Action)?.progress?.let { progress ->
+                        val fill by androidx.compose.animation.core.animateFloatAsState(
+                            progress,
+                            Lumen.motion.tween(PROGRESS_FILL_MILLIS),
+                            label = "settingsProgress",
+                        )
+                        Spacer(Modifier.height(LumenSpacing.S10.su))
+                        ProgressLine(fill, Modifier.fillMaxWidth().testTag(SETTINGS_PROGRESS_TAG))
                     }
                 }
                 Spacer(Modifier.width(LumenSpacing.S22.su))
                 when (item) {
                     is SettingsItem.Choice -> {
                         val bounds = if (onValueBounds == null) Modifier else Modifier.onGloballyPositioned { onValueBounds(it.boundsInRoot()) }
-                        if (item.slider) SliderValue(item, bounds) else ChoicePill(item.value, bounds.popOnChange(item.value))
+                        if (item.slider) SliderValue(item, bounds) else ChoiceValue(item.value, bounds.popOnChange(item.value))
                     }
                     is SettingsItem.Toggle -> SwitchVisual(item.checked)
                     is SettingsItem.Action -> Row(verticalAlignment = Alignment.CenterVertically) {
@@ -466,39 +534,32 @@ internal fun Modifier.popOnChange(value: Any): Modifier {
     }
 }
 
+private const val PROGRESS_FILL_MILLIS = 240
+const val SETTINGS_PROGRESS_TAG = "settings_progress"
+
 private const val POP_FROM = 0.86f
 private const val POP_MILLIS = 220
 
-/** Selene's choice (`ChoiceLook.Pill`): the value, centred, and the small "opens" arrow on the soft pill. */
+/** A choice's value (the PS5's dropdown rows): plain dim text at the row's right; A opens the list beside it. */
 @Composable
-private fun ChoicePill(value: String, modifier: Modifier) {
-    val colors = Lumen.colors
-    Row(
-        modifier
-            .widthIn(max = LumenSpacing.SETTINGS_CHIP_MAX.su)
-            .background(colors.inkAt(0.12f), RoundedCornerShape(17.su))
-            .padding(start = 14.su, end = 10.su, top = 4.su, bottom = 5.su),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        LText(value, Lumen.typography.chip, Modifier.widthIn(min = 110.su), color = colors.ink, textAlign = TextAlign.Center)
-        Spacer(Modifier.width(6.su))
-        ExpandGlyph(colors.inkAt(0.6f))
-    }
+private fun ChoiceValue(value: String, modifier: Modifier) {
+    LText(
+        value,
+        Lumen.typography.label,
+        modifier.widthIn(max = LumenSpacing.SETTINGS_CHIP_MAX.su).testTag(CHOICE_VALUE_TAG),
+        color = Lumen.colors.ink60,
+        textAlign = TextAlign.End,
+    )
 }
 
-@Composable
-private fun ExpandGlyph(color: Color) {
-    Canvas(Modifier.size(16.su, 16.su)) {
-        val w = size.width
-        val h = size.height
-        val chevron = Path().apply {
-            moveTo(w * 0.22f, h * 0.38f)
-            lineTo(w * 0.5f, h * 0.66f)
-            lineTo(w * 0.78f, h * 0.38f)
-        }
-        drawPath(chevron, color, style = Stroke(width = w * 0.14f, cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
+/** A choice row's value text, for tests. */
+internal const val CHOICE_VALUE_TAG = "settings:choice_value"
+
+/** How long a focused row takes to grow to its caption. */
+private const val CAPTION_GROW_MILLIS = 220
+private const val CAPTION_FADE_MILLIS = 240
+private const val CAPTION_FADE_DELAY_MILLIS = 60
+private const val CAPTION_RISE_SU = 8f
 
 /** Selene's number (`SliderBar`): the value, then a 220-su line filled to it with a knob; a step glides over 160 ms. */
 @Composable

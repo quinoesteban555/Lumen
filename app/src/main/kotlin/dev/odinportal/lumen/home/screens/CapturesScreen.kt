@@ -103,7 +103,7 @@ import dev.odinportal.lumen.home.ui.decodePx
 import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.SeleneTile
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
+import kotlin.math.roundToInt
 
 private val FILTERS = listOf("All", "Screenshots", "Clips")
 
@@ -448,7 +448,7 @@ private fun CaptureTile(store: CaptureStore, capture: Capture, focused: Boolean,
             if (capture.isVideo && still != null) {
                 Box(
                     Modifier.align(Alignment.TopEnd).padding(top = (10f * k).su, end = (10f * k).su)
-                        .background(Color(0xB0000000), RoundedCornerShape((8f * k).su))
+                        .background(Color(0xB0000000), Lumen.shapes.chip)
                         .padding(horizontal = (7f * k).su, vertical = (4f * k).su),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -677,9 +677,9 @@ private fun CaptureViewerContent(store: CaptureStore, capture: Capture, open: In
                             }
                         }
                         .size((trackWidth * k).su, (6f * k).su)
-                        .background(Color(0x59FFFFFF), RoundedCornerShape((3f * k).su)),
+                        .background(Color(0x59FFFFFF), Lumen.shapes.chip),
                 ) {
-                    Box(Modifier.size((trackWidth * k * fraction).su, (6f * k).su).background(colors.focus, RoundedCornerShape((3f * k).su)))
+                    Box(Modifier.size((trackWidth * k * fraction).su, (6f * k).su).background(colors.focus, Lumen.shapes.chip))
                 }
                 if (scrub.active) ScrubMarks(at, fraction, trackWidth, scrub.pending, preview, k)
                 LText(
@@ -831,17 +831,17 @@ private fun VolumePanel(viewer: ViewerControls, k: Float, modifier: Modifier) {
     if (alpha == 0f) return
     Column(
         modifier.graphicsLayer { this.alpha = alpha }
-            .background(Color(0x8C000000), RoundedCornerShape((20f * k).su))
+            .background(Color(0x8C000000), Lumen.shapes.dialog)
             .padding(start = (16f * k).su, end = (16f * k).su, top = (18f * k).su, bottom = (20f * k).su),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Canvas(Modifier.size((30f * k).su)) { drawVolume(Color.White, viewer.volume) }
         Box(
             Modifier.padding(top = (14f * k).su).size((8f * k).su, (220f * k).su)
-                .background(Color(0x4DFFFFFF), RoundedCornerShape((4f * k).su)),
+                .background(Color(0x4DFFFFFF), Lumen.shapes.chip),
             contentAlignment = Alignment.BottomCenter,
         ) {
-            Box(Modifier.size((8f * k).su, (220f * k * viewer.volume).su).background(Color.White, RoundedCornerShape((4f * k).su)))
+            Box(Modifier.size((8f * k).su, (220f * k * viewer.volume).su).background(Color.White, Lumen.shapes.chip))
         }
     }
 }

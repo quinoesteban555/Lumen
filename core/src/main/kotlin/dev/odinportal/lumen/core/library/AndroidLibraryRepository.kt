@@ -53,14 +53,20 @@ class AndroidLibraryRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: () -> Long = System::currentTimeMillis,
     ownedSteamGames: suspend () -> List<OwnedSteamGame>? = { null },
+    /** Lumen's own evidence of which owned Steam games GameNative has installed ([GameNativeInstallStore]). */
+    gameNativeInstalls: () -> Map<Int, InstallEvidence> = { emptyMap() },
+    /** The games the player's Steam Family shares with them, for GameNative's installed ones. */
+    familySteamGames: () -> List<OwnedSteamGame> = { emptyList() },
+    /** Games on a RomM server for the Emulators tab ([dev.odinportal.lumen.core.romm.RomMLibrary.discover]). */
+    serverGames: suspend (Map<String, Set<String>>) -> List<DiscoveredGame> = { emptyList() },
 ) : LibraryRepository, HostLibrary {
     private val gameDao = database.gameDao()
     private val sources: List<LibrarySource> = sources ?: listOf(
         AndroidNativeSource(context),
-        GameNativeSource(context, { settings.currentAppPreferences().gameNativeTreeUri }, ownedSteamGames),
+        GameNativeSource(context, { settings.currentAppPreferences().gameNativeTreeUri }, ownedSteamGames, familySteamGames, gameNativeInstalls),
         MoonlightSource(context),
         DroidDeckSource(context, { settings.currentAppPreferences().droidDeckTreeUri }, ownedSteamGames),
-        EmulationSource(context, { settings.currentEmulatorChoices() }) { settings.currentAppPreferences().romsTreeUri },
+        EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUri },
     )
     private val refreshMutex = Mutex()
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
@@ -131,6 +137,25 @@ class AndroidLibraryRepository(
         }
     }
 
+    /**
+     * Rescans GameNative's source only (local reads: its sync folder and the Steam games already fetched), for a change
+     * in Lumen's own evidence of what it installed; no other source is touched and nothing goes over the network, so it
+     * may run with a game in front.
+     */
+    fun refreshGameNative() {
+        scope.launch(ioDispatcher) {
+            try {
+                refreshMutex.withLock {
+                    sources.firstOrNull { it.source == GameSource.GAMENATIVE }?.let { refreshSource(it) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // the next full refresh tries again
+            }
+        }
+    }
+
     /** Coalesces bursts of requests (e.g. install = added + changed) into one refresh. */
     fun requestRefresh() {
         refreshRequests.trySend(Unit)
@@ -157,7 +182,12 @@ class AndroidLibraryRepository(
 
     private suspend fun setFolder(uri: Uri, current: (AppPreferences) -> String?, save: suspend (String?) -> Unit) {
         withContext(ioDispatcher) {
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            // write too when the picker gave it (the ROMs folder takes games downloaded from RomM)
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            } catch (_: SecurityException) {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val previous = current(settings.currentAppPreferences())
             save(uri.toString())
             if (previous != null && previous != uri.toString()) releaseReadGrantIfUnused(Uri.parse(previous))
@@ -362,23 +392,44 @@ class AndroidLibraryRepository(
         require(appName.isNotBlank()) { "Moonlight app name is required" }
         val discovered = MoonlightSource.entry(hostUuid.trim(), hostName.trim(), appId, appName.trim(), hdr)
         return withContext(ioDispatcher) {
-            val providerInstalled = Integrations.isInstalled(context.packageManager, Integrations.MOONLIGHT_PACKAGE)
+            val providerInstalled = Integrations.isInstalled(context.packageManager, Integrations.refreshMoonlightClient(context.packageManager))
             gameDao.upsertManual(discovered.toEntity(installed = providerInstalled, manual = true))
             discovered.id
         }
     }
 
+    /**
+     * Any app as a game, added by the player from Apps (an emulator, a recomp, a port that doesn't call itself a game): a
+     * hand-added row, kept by every scan. One taken out before comes back. Its library id, or null without a launcher.
+     */
+    suspend fun addAndroidApp(packageName: String): String? {
+        val discovered = AndroidNativeSource(context).entryFor(packageName) ?: return null
+        return withContext(ioDispatcher) {
+            if (gameDao.get(discovered.id) == null) gameDao.upsertManual(discovered.toEntity(installed = true, manual = true))
+            gameDao.setRemoved(discovered.id, false)
+            gameDao.setHidden(discovered.id, false)
+            discovered.id
+        }
+    }
+
     override val moonlightInstalled: Boolean
-        get() = Integrations.isInstalled(context.packageManager, Integrations.MOONLIGHT_PACKAGE)
+        get() = Integrations.isInstalled(context.packageManager, Integrations.refreshMoonlightClient(context.packageManager))
 
     override suspend fun <T> locked(block: suspend () -> T): T = withContext(ioDispatcher) { refreshMutex.withLock { block() } }
 
-    override suspend fun applyHostApps(hostUuid: String, games: List<DiscoveredGame>, hideIfNew: Set<String>) {
+    override suspend fun applyHostApps(hostUuid: String, games: List<DiscoveredGame>, hideIfNew: Set<String>, hideNow: Set<String>) {
         withContext(ioDispatcher) {
             val now = clock()
-            val ids = games.map { it.id }.toSet()
+            // an app the host gave a new id keeps the game Lumen already has for it ([HostIdContinuity])
+            val known = gameDao.moonlightRows(GameIds.moonlight(hostUuid, ""))
+                .filter { it.launchExtras[PcHostApi.EXTRA_HOST] == hostUuid }
+                .map { dev.odinportal.lumen.core.pchost.KnownHostGame(it.id, it.title, it.addedAt) }
+            val remap = dev.odinportal.lumen.core.pchost.HostIdContinuity.remap(games, known)
+            val kept = games.map { game -> remap[game.id]?.let { game.copy(id = it) } ?: game }
+            val hide = hideIfNew.map { remap[it] ?: it }.toSet()
+            val ids = kept.map { it.id }.toSet()
             val gone = hostRows(hostUuid).map { it.id }.filter { it !in ids }
-            gameDao.replaceHostRows(games.map { it.toRow(now) }, gone, hideIfNew)
+            gameDao.replaceHostRows(kept.map { it.toRow(now) }, gone, hide, hideNow.map { remap[it] ?: it }.toSet())
         }
     }
 
@@ -427,9 +478,9 @@ class AndroidLibraryRepository(
     val emulatorChoices: Flow<EmulatorChoices> get() = settings.emulatorChoices
 
     /** The installed emulators for the system [systemId], best first (none for a system Lumen doesn't know). */
-    fun installedEmulators(systemId: String): List<String> {
+    fun installedEmulators(systemId: String, fileName: String? = null): List<String> {
         val system = Emulation.system(systemId) ?: return emptyList()
-        return Emulation.installedEmulators(system, context.packageManager).map { it.packageName }
+        return Emulation.installedEmulators(system, context.packageManager, fileName).map { it.packageName }
     }
 
     /** [packageName] null: the first installed again. Rescans, so each ROM's emulator follows. */

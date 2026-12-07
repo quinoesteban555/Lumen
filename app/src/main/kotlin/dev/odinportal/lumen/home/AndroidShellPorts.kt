@@ -87,10 +87,14 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     private val lastTab = MutableStateFlow(prefs.getString(KEY_LAST_HOME_TAB, null) ?: ShellPreferenceDefaults.HOME_START_TAB)
     private val startFilter = MutableStateFlow(prefs.getString(KEY_HOME_START_FILTER, null) ?: ShellPreferenceDefaults.HOME_START_FILTER)
     private val intro = MutableStateFlow(prefs.getBoolean(KEY_START_UP_ANIMATION, ShellPreferenceDefaults.START_UP_ANIMATION))
+    private val cover = MutableStateFlow(prefs.getBoolean(KEY_LOADING_SCREEN, ShellPreferenceDefaults.LOADING_SCREEN))
 
     override val swapConfirmBack: StateFlow<Boolean> = swap
     override val onboardingDone: StateFlow<Boolean> = onboarding
     override val homeMode: StateFlow<HomeMode> = mode
+    override var otherHomeMode: HomeMode = HomeMode.fromStorage(prefs.getString(KEY_HOME_OTHER, null))?.takeIf { it != HomeMode.SPOTLIGHT }
+        ?: mode.value.takeIf { it != HomeMode.SPOTLIGHT } ?: HomeMode.SHELF
+        private set
     override val interfaceSounds: StateFlow<Boolean> = sounds
     override val soundVolume: StateFlow<Int> = volume
     override val trailerSound: StateFlow<Boolean> = trailerAudio
@@ -110,6 +114,12 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     override val lastHomeTab: StateFlow<String> = lastTab
     override val homeStartFilter: StateFlow<String> = startFilter
     override val startUpAnimation: StateFlow<Boolean> = intro
+    override val loadingScreen: StateFlow<Boolean> = cover
+
+    override fun setLoadingScreen(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_LOADING_SCREEN, enabled).apply()
+        cover.value = enabled
+    }
 
     override fun setHomeStartTab(tab: String) {
         prefs.edit().putString(KEY_HOME_START_TAB, tab).apply()
@@ -143,7 +153,13 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     }
 
     override fun setHomeMode(mode: HomeMode) {
-        prefs.edit().putString(KEY_HOME_MODE, mode.name).apply()
+        // the old key keeps a value older builds read (they stop on one they don't know); the layout key holds the choice
+        val edit = prefs.edit().putString(KEY_HOME_MODE, mode.legacyId).putString(KEY_HOME_LAYOUT, mode.storageId)
+        if (mode != HomeMode.SPOTLIGHT) {
+            otherHomeMode = mode
+            edit.putString(KEY_HOME_OTHER, mode.storageId)
+        }
+        edit.apply()
         this.mode.value = mode
     }
 
@@ -229,8 +245,10 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
         prefs.getString(key, null)?.split(LIST_SEPARATOR)?.filter { it.isNotEmpty() }.orEmpty()
 
     private fun readHomeMode(): HomeMode {
+        HomeMode.fromStorage(prefs.getString(KEY_HOME_LAYOUT, null))?.let { return it }
+        // before the layout key: "SPOTLIGHT" or "LIBRARY" (the layout now called Shelf, same storage id)
         val stored = prefs.getString(KEY_HOME_MODE, null) ?: return ShellPreferenceDefaults.HOME_MODE
-        return HomeMode.entries.firstOrNull { it.name == stored }
+        return HomeMode.fromStorage(stored)
             ?: throw IllegalStateException("Unknown home mode '$stored' in $FILE_NAME")
     }
 
@@ -243,8 +261,11 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     companion object {
         const val FILE_NAME = "lumen_shell"
         private const val KEY_SWAP = "swap_confirm_back"
+        private const val KEY_LOADING_SCREEN = "loading_screen"
         private const val KEY_ONBOARDING = "onboarding_done"
         private const val KEY_HOME_MODE = "home_mode"
+        private const val KEY_HOME_LAYOUT = "home_layout"
+        private const val KEY_HOME_OTHER = "home_layout_other"
         private const val KEY_SOUNDS = "interface_sounds"
         private const val KEY_SOUND_VOLUME = "sound_volume"
         private const val KEY_TRAILER_SOUND = "trailer_sound"
@@ -294,6 +315,16 @@ class AndroidSystemActions(private val context: Context) : SystemActions {
 
     override fun hasUsageAccess(): Boolean = usageAccess.isGranted()
 
+    override fun screenOn(): Boolean = context.getSystemService(android.os.PowerManager::class.java).isInteractive
+
+    override fun keepDownloadingAsleep(on: Boolean) {
+        if (on) {
+            dev.odinportal.lumen.home.media.AsleepDownloadService.start(context)
+        } else {
+            dev.odinportal.lumen.home.media.AsleepDownloadService.stop(context)
+        }
+    }
+
     override fun openUsageAccessSettings(): Boolean = open(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
 
     override fun openHomeSettings(): Boolean = open(Intent(Settings.ACTION_HOME_SETTINGS))
@@ -305,7 +336,7 @@ class AndroidSystemActions(private val context: Context) : SystemActions {
         return pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
             .filter { it.activityInfo.packageName != context.packageName }
             .distinctBy { it.activityInfo.packageName }
-            .map { InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName) }
+            .map { InstalledApp(it.loadLabel(pm).toString(), it.activityInfo.packageName, it.activityInfo.applicationInfo.category) }
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.label })
     }
 
@@ -378,7 +409,7 @@ class AndroidSourceApps(private val context: Context) : SourceApps {
     override fun packageName(source: GameSource): String? = when (source) {
         GameSource.ANDROID_NATIVE -> null
         GameSource.GAMENATIVE -> Integrations.GAMENATIVE_PACKAGE
-        GameSource.MOONLIGHT -> Integrations.MOONLIGHT_PACKAGE
+        GameSource.MOONLIGHT -> Integrations.moonlightClient
         GameSource.DROIDDECK -> Integrations.DROIDDECK_PACKAGE
         GameSource.EMULATION -> null
     }
@@ -408,6 +439,8 @@ class AndroidLibraryActions(
     override suspend fun setFavourite(id: String, favourite: Boolean) = repository.setFavourite(id, favourite)
 
     override suspend fun setHidden(id: String, hidden: Boolean) = repository.setHidden(id, hidden)
+
+    override suspend fun addAppAsGame(packageName: String): String? = repository.addAndroidApp(packageName)
 
     override suspend fun setCustomTitle(id: String, title: String?) = repository.setCustomTitle(id, title)
 
@@ -440,7 +473,7 @@ class AndroidLibraryActions(
     override val emulatorChoices: StateFlow<EmulatorChoices> = repository.emulatorChoices
         .stateIn(scope, SharingStarted.Eagerly, EmulatorChoices())
 
-    override fun installedEmulators(systemId: String): List<String> = repository.installedEmulators(systemId)
+    override fun installedEmulators(systemId: String, fileName: String?): List<String> = repository.installedEmulators(systemId, fileName)
 
     override suspend fun setSystemEmulator(systemId: String, packageName: String?) = repository.setSystemEmulator(systemId, packageName)
 
@@ -458,6 +491,9 @@ class AndroidLibraryActions(
  * folder replaces it (unless a library source reads the same folder). The pictures are listed on each call, walking
  * the subfolders too (Selene's `Wallpapers.Yours`).
  */
+/** The pictures picked one by one that are kept, newest first. */
+private const val MAX_PICKED = 20
+
 class AndroidOwnWallpapers(
     private val context: Context,
     private val settings: DataStoreUiSettingsRepository,
@@ -467,7 +503,9 @@ class AndroidOwnWallpapers(
         .map { it.wallpapersTreeUri }
         .stateIn(scope, SharingStarted.Eagerly, null)
 
-    override suspend fun pictures(): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun pictures(): List<String> = pickedPictures().filter { readable(it) } + folderPictures().filter { it !in pickedPictures() }
+
+    private suspend fun folderPictures(): List<String> = withContext(Dispatchers.IO) {
         val tree = settings.currentAppPreferences().wallpapersTreeUri?.let(Uri::parse) ?: return@withContext emptyList()
         val found = mutableListOf<Pair<String, String>>()
         val pending = ArrayDeque<String>()
@@ -518,6 +556,21 @@ class AndroidOwnWallpapers(
         if (previous != null && previous != treeUri) releaseIfUnused(previous)
     }
 
+    private val picked = context.getSharedPreferences("lumen_wallpapers", Context.MODE_PRIVATE)
+
+    private fun pickedPictures(): List<String> = picked.getString("picked", null)?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+
+    override suspend fun addPicture(uri: String): String? = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.takePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: SecurityException) {
+            LumenLog.w("LumenWallpapers", "The picture's access couldn't be kept", e.message)
+            return@withContext null
+        }
+        picked.edit().putString("picked", (listOf(uri) + pickedPictures().filter { it != uri }).take(MAX_PICKED).joinToString("\n")).apply()
+        uri
+    }
+
     override suspend fun clearFolder() = withContext(Dispatchers.IO) {
         val previous = settings.currentAppPreferences().wallpapersTreeUri ?: return@withContext
         settings.setWallpapersTreeUri(null)
@@ -543,6 +596,38 @@ class AndroidOwnWallpapers(
  * Process-wide picker that forwards to the launcher of the current MainActivity. The pending callback
  * lives here so a result delivered to a recreated activity still reaches it.
  */
+/** [PicturePicker] over the activity's OpenDocument launcher (any image type). */
+class ActivityPicturePicker : dev.odinportal.lumen.home.shell.PicturePicker {
+    private var launcher: ActivityResultLauncher<Array<String>>? = null
+    private var pending: ((String) -> Unit)? = null
+
+    fun attach(launcher: ActivityResultLauncher<Array<String>>) {
+        this.launcher = launcher
+    }
+
+    fun detach(launcher: ActivityResultLauncher<Array<String>>) {
+        if (this.launcher === launcher) this.launcher = null
+    }
+
+    fun onResult(uri: Uri?) {
+        val callback = pending
+        pending = null
+        if (uri != null) callback?.invoke(uri.toString())
+    }
+
+    override fun pickPicture(onPicked: (String) -> Unit): Boolean {
+        val current = launcher ?: return false
+        pending = onPicked
+        return try {
+            current.launch(arrayOf("image/*"))
+            true
+        } catch (_: ActivityNotFoundException) {
+            pending = null
+            false
+        }
+    }
+}
+
 class ActivityFolderPicker : FolderPicker {
     private var launcher: ActivityResultLauncher<Uri?>? = null
     private var pending: ((String) -> Unit)? = null

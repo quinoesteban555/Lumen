@@ -261,6 +261,9 @@ class SteamAccountManager(
     @Volatile private var session: SteamSession? = null
 
     @Volatile private var owned: OwnedGamesSnapshot? = null
+
+    /** The games the player's Steam Family shares (not their own), for this run; null until fetched. */
+    @Volatile private var family: Pair<String, List<OwnedSteamGame>>? = null
     private var qrJob: Job? = null
     private var syncJob: Job? = null
 
@@ -298,11 +301,51 @@ class SteamAccountManager(
         }
     }
 
+    /**
+     * The games the signed-in player's Steam Family shares with them, not owned by them: a game app (GameNative) may have
+     * one installed. Empty when signed out, in no family, or not fetched yet. Doesn't wait.
+     */
+    fun familyGamesNow(): List<OwnedSteamGame> {
+        val current = session ?: return emptyList()
+        val (steamId, games) = family ?: return emptyList()
+        if (steamId != current.steamId) return emptyList()
+        val own = owned?.games.orEmpty().map { it.appId }.toSet()
+        return games.filter { it.appId !in own }
+    }
+
     /** The owned games of the signed-in account, or null when signed out or never fetched. */
     suspend fun ownedGames(): List<OwnedSteamGame>? {
         loaded.await()
         val current = session ?: return null
         return owned?.takeIf { it.steamId == current.steamId }?.games
+    }
+
+    /**
+     * What is installed on the Steam client of the PC called [hostName] ([SteamClientComm.pickClient]), read with the
+     * sign-in's token. Unavailable when Steam isn't open there, the PC is off, or Steam refuses; never a guess.
+     */
+    suspend fun installedGamesOn(hostName: String): PcSteamApps {
+        loaded.await()
+        val current = session ?: return PcSteamApps.SignedOut
+        return try {
+            val pc = SteamClientComm.pickClient(withToken(current) { client.clientSessions(it) }, hostName)
+                ?: return PcSteamApps.Unavailable()
+            val apps = withToken(current) { client.clientApps(it, pc.instanceId) }
+            val names = ownedGames().orEmpty().associate { it.appId to it.name }
+            PcSteamApps.Found(pc.machineName, apps.map { if (it.name == null) it.copy(name = names[it.appId]) else it })
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SignInNeeded) {
+            PcSteamApps.Unavailable("Sign in to Steam again in Settings.")
+        } catch (_: SteamApiException) {
+            PcSteamApps.Unavailable()
+        } catch (e: RenewalPaused) {
+            PcSteamApps.Unavailable(e.message)
+        } catch (_: IOException) {
+            PcSteamApps.Unavailable("Can't reach Steam.")
+        } catch (_: IllegalArgumentException) {
+            PcSteamApps.Unavailable()
+        }
     }
 
     override fun startQrSignIn() {
@@ -342,7 +385,10 @@ class SteamAccountManager(
                 val current = session ?: return@launch
                 val last = owned
                 val fresh = last != null && last.steamId == current.steamId && clock() - last.fetchedAtMillis < SYNC_MAX_AGE_MS
-                if (!force && fresh) return@launch
+                if (!force && fresh) {
+                    if (family?.first != current.steamId) fetchFamilyGames(current)
+                    return@launch
+                }
                 updateSignedIn { it.copy(syncing = true) }
                 val error = try {
                     fetchOwnedGames(current)
@@ -383,7 +429,22 @@ class SteamAccountManager(
         val snapshot = OwnedGamesSnapshot(start.steamId, clock(), games)
         cache.write(snapshot)
         owned = snapshot
+        fetchFamilyGames(start, notify = false)
         onLibraryChanged()
+    }
+
+    /** The family's shared games, best effort: a failure leaves them out until the next sync. */
+    private suspend fun fetchFamilyGames(start: SteamSession, notify: Boolean = true) {
+        val shared = try {
+            withToken(start) { client.familyGames(it, start.steamId) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
+            return
+        }
+        val changed = family?.second != shared
+        family = start.steamId to shared
+        if (notify && changed && shared.isNotEmpty()) onLibraryChanged()
     }
 
     /** Calls [call] with a valid access token; after a 401/403 renews the token once (unless it was just renewed) and retries. */
@@ -504,6 +565,7 @@ class SteamAccountManager(
         keyState.value = CredentialState.ABSENT
         session = null
         owned = null
+        family = null
         accountState.value = SteamAccountState.SignedOut()
         onLibraryChanged()
     }

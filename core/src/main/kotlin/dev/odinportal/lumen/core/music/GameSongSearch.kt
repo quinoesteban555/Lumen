@@ -9,8 +9,11 @@ import java.net.URL
 import java.net.URLEncoder
 import org.json.JSONObject
 
-/** One YouTube search result: its id, title and length in seconds (null for a live stream or when not given). */
-data class SongCandidate(val videoId: String, val title: String, val seconds: Int?)
+/**
+ * One YouTube search result: its id, title, length in seconds (null for a live stream or when not given) and the
+ * channel that uploaded it.
+ */
+data class SongCandidate(val videoId: String, val title: String, val seconds: Int?, val channel: String? = null)
 
 /**
  * Finds a game's song the way UniPlaySong falls back to YouTube (its first choice, KHInsider, sits behind a bot
@@ -26,7 +29,7 @@ object GameSongSearch {
     private const val MAX_CANDIDATES = 5
 
     /** Raised when [pick] changes, so songs chosen by an older rule are searched again. */
-    const val PICK_VERSION = 2
+    const val PICK_VERSION = 3
 
     fun query(gameTitle: String): String = "${cleanTitle(gameTitle)} main theme OST"
 
@@ -40,8 +43,9 @@ object GameSongSearch {
             val id = block.substring(RESULT_MARK.length).take(11)
             val title = jsonString(block, "\"title\":{\"runs\":[{\"text\":\"")
             val length = lengthSimpleText(block)
+            val channel = jsonString(block, "\"ownerText\":{\"runs\":[{\"text\":\"")
             if (VIDEO_ID.matches(id) && !title.isNullOrBlank() && found.none { it.videoId == id }) {
-                found += SongCandidate(id, title, length?.let(::parseLength))
+                found += SongCandidate(id, title, length?.let(::parseLength), channel)
             }
             at = next
         }
@@ -49,36 +53,44 @@ object GameSongSearch {
     }
 
     /**
-     * The candidates that are this game's music, best first: the title names the game, says it is music (theme, OST,
-     * soundtrack, menu music), isn't a video about the game (review, gameplay, trailer...), and runs between a minute
-     * and a few hours.
+     * The candidates that are this game's music, best first, aiming at what a console plays on the game's page: its main
+     * menu or title theme, as the game's makers released it. The title must name the game; an upload by the game's
+     * [makers] (its developer or publisher channel) or a YouTube "Topic" channel (official releases) counts as music even
+     * without saying so, any other must say it is music (theme, OST, soundtrack, menu music). Videos about the game
+     * (review, gameplay, trailer...), whole albums, hour-long loops, covers and live versions are left out, and so is
+     * anything outside 45 s to 20 min (user, 2026-12-07: the songs weren't the games' own).
      */
-    fun pick(gameTitle: String, candidates: List<SongCandidate>): List<String> {
+    fun pick(gameTitle: String, candidates: List<SongCandidate>, makers: List<String> = emptyList()): List<String> {
         val words = significantWords(gameTitle)
         if (words.isEmpty()) return emptyList()
+        val makerWords = makers.map { maker -> significantWords(maker).filter { it !in MAKER_FILLER } }.filter { it.isNotEmpty() }
         return candidates
-            .mapNotNull { candidate -> score(words, candidate)?.let { candidate to it } }
+            .mapNotNull { candidate -> score(words, makerWords, candidate)?.let { candidate to it } }
             .sortedByDescending { it.second }
             .take(MAX_CANDIDATES)
             .map { it.first.videoId }
     }
 
-    private fun score(words: List<String>, candidate: SongCandidate): Int? {
+    private fun score(words: List<String>, makerWords: List<List<String>>, candidate: SongCandidate): Int? {
         val title = normalize(candidate.title)
         val tokens = title.split(' ').toSet()
         val named = words.count { it in tokens }
         if (named * 10 < words.size * 7) return null
         if (NOT_MUSIC.any { title.contains(it) }) return null
-        if (MUSIC.none { title.contains(it) }) return null
         val seconds = candidate.seconds ?: return null
         if (seconds < MIN_SECONDS || seconds > MAX_SECONDS) return null
+        val channel = candidate.channel?.let(::normalize).orEmpty()
+        val channelTokens = channel.split(' ').toSet()
+        val official = channel.endsWith(" topic") || makerWords.any { maker -> maker.all { it in channelTokens } }
+        if (!official && MUSIC.none { title.contains(it) }) return null
         var score = named * 10
-        if (title.contains("main theme") || title.contains("main menu") || title.contains("title theme")) score += 25
-        if (seconds in 90..900) score += 15
+        if (MENU_THEME.any { title.contains(it) }) score += 25
+        if (official) score += 20
+        if (seconds in 90..600) score += 10
         return score
     }
 
-    suspend fun search(gameTitle: String): List<String> = withContext(Dispatchers.IO) {
+    suspend fun search(gameTitle: String, makers: List<String> = emptyList()): List<String> = withContext(Dispatchers.IO) {
         val url = URL(SEARCH_URL + URLEncoder.encode(query(gameTitle), "UTF-8"))
         val connection = url.openConnection() as HttpURLConnection
         try {
@@ -89,7 +101,7 @@ object GameSongSearch {
             val status = connection.responseCode
             if (status != 200) throw IOException("YouTube search answered HTTP $status")
             val bytes = connection.inputStream.use { it.readNBytes(MAX_PAGE_BYTES) }
-            pick(gameTitle, parseResults(String(bytes, Charsets.UTF_8)))
+            pick(gameTitle, parseResults(String(bytes, Charsets.UTF_8)), makers)
         } finally {
             connection.disconnect()
         }
@@ -155,10 +167,22 @@ object GameSongSearch {
     private val MUSIC = listOf("theme", "ost", "soundtrack", "music", "menu", "score", "song")
     private val NOT_MUSIC = listOf(
         "review", "gameplay", "trailer", "walkthrough", "let s play", "reaction", "full game", "playthrough",
-        "tutorial", "guide", "speedrun", "how to", "piano cover", "remix", "emulator", "benchmark", "snapdragon",
+        "tutorial", "guide", "speedrun", "how to", "cover", "remix", "emulator", "benchmark", "snapdragon",
+        // whole albums and loops, not one song
+        "full album", "full soundtrack", "full ost", "complete soundtrack", "complete ost", "all songs", "hour", "extended",
+        // other people's versions
+        "live", "concert", "metal", "lofi", "lo fi", "8 bit", "but it s", "shorts",
+    )
+    private val MENU_THEME = listOf(
+        "main theme", "main menu", "title theme", "title screen", "menu theme", "menu music", "opening title", "title music",
+    )
+    /** Words in a maker's name that don't identify it ("Supergiant Games" is "supergiant"). */
+    private val MAKER_FILLER = setOf(
+        "games", "game", "studio", "studios", "entertainment", "interactive", "software", "inc", "ltd", "llc", "co",
+        "corporation", "corp", "publishing", "digital", "media", "productions", "sa", "gmbh", "ab",
     )
     private const val MIN_SECONDS = 45
-    private const val MAX_SECONDS = 4 * 3600
+    private const val MAX_SECONDS = 20 * 60
     private const val USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 }
 

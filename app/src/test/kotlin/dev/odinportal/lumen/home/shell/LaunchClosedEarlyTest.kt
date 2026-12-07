@@ -109,8 +109,8 @@ class LaunchClosedEarlyTest {
         idle(1_500)
 
         assertNull(controller.runningGameId)
-        assertEquals("Ball x Pit closed before it started", controller.notice?.title)
-        assertEquals("GameNative closed it. Try again, or open GameNative to see why.", controller.notice?.body)
+        assertEquals("Ball x Pit", controller.notice?.title)
+        assertEquals("GameNative closed it", controller.notice?.body)
         assertNull("no session card for a try that never played", controller.sessionCard)
         assertEquals(listOf("launchFailed g2 since ${launchedAt - 2_000}"), failedCalls())
     }
@@ -123,8 +123,8 @@ class LaunchClosedEarlyTest {
         val first = controller.notice
         idle(20_000)
 
-        assertEquals("Game 1 closed before it started", first?.title)
-        assertEquals("It may have crashed. Try again.", first?.body)
+        assertEquals("Game 1", first?.title)
+        assertEquals("Closed before it started", first?.body)
         assertEquals(1, failedCalls().size)
     }
 
@@ -167,7 +167,7 @@ class LaunchClosedEarlyTest {
         idle(5_000)
 
         assertNull(controller.runningGameId)
-        assertFalse(controller.notice?.title.orEmpty().contains("closed before it started"))
+        assertFalse(controller.notice?.body.orEmpty().contains("closed"))
     }
 
     /** Without proof the app went (no Shizuku, no usage evidence), a guess is still never a failure notice. */

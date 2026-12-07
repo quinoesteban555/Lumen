@@ -29,7 +29,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import dev.odinportal.lumen.home.ui.SwitchVisual
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -145,7 +144,7 @@ private fun StatusRail(battery: BatteryInfo?, clock: String) {
         Modifier
             .width(RAIL_WIDTH.su)
             .fillMaxHeight()
-            .background(colors.inkAt(0.05f), RoundedCornerShape(topStart = 28.su, bottomStart = 28.su))
+            .background(colors.inkAt(0.05f), Lumen.shapes.dialog)
             .padding(vertical = 36.su),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -230,7 +229,7 @@ private fun ActionButton(state: QuickPanelState, item: QuickItem, label: String,
     val progress by animateFloatAsState(if (focused) 1f else 0f, Lumen.motion.focusSpec(), label = "quickAction")
     val accent = if (item == QuickItem.CLOSE_GAME && state.closeArmed) colors.warning else colors.focus
     val ink = lerpColor(colors.ink, colors.onFocus, progress)
-    val shape = RoundedCornerShape(18.su)
+    val shape = Lumen.shapes.pill
     val glow = Lumen.scale.dp(LumenFocus.action.glowRadiusSu)
     Row(
         modifier
@@ -259,7 +258,7 @@ private fun ControlRow(state: QuickPanelState, item: QuickItem) {
     val type = Lumen.typography
     val focused = state.focused == item
     val progress by animateFloatAsState(if (focused) 1f else 0f, Lumen.motion.focusSpec(), label = "quickRow")
-    val shape = RoundedCornerShape(18.su)
+    val shape = Lumen.shapes.settingsRow
     val glow = Lumen.scale.dp(LumenFocus.action.glowRadiusSu)
     val look = rowLook(state, item)
     val icon = look.icon

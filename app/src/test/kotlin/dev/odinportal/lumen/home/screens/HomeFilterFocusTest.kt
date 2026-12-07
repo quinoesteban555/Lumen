@@ -8,11 +8,13 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.home.fakes.FakeShell
 import dev.odinportal.lumen.home.fakes.fakeGame
 import dev.odinportal.lumen.home.input.InputRouter
+import dev.odinportal.lumen.home.shell.Destination
 import dev.odinportal.lumen.home.shell.HomeMode
 import dev.odinportal.lumen.home.shell.LumenShell
 import dev.odinportal.lumen.home.shell.ShellController
@@ -44,8 +46,8 @@ class HomeFilterFocusTest(private val mode: HomeMode, private val motion: Boolea
         fun cases() = listOf(
             arrayOf<Any>(HomeMode.SPOTLIGHT, true),
             arrayOf<Any>(HomeMode.SPOTLIGHT, false),
-            arrayOf<Any>(HomeMode.LIBRARY, true),
-            arrayOf<Any>(HomeMode.LIBRARY, false),
+            arrayOf<Any>(HomeMode.SHELF, true),
+            arrayOf<Any>(HomeMode.SHELF, false),
         )
     }
 
@@ -106,6 +108,17 @@ class HomeFilterFocusTest(private val mode: HomeMode, private val motion: Boolea
             router.onKeyUp(keyCode)
         }
         if (idle) compose.waitForIdle()
+    }
+
+    /** Flips Spotlight and the Shelf in Settings > Home Screen > Layout and comes back with B (View opens Search now). */
+    private fun flipLayout(idle: Boolean = true) {
+        compose.runOnUiThread {
+            controller.navigate(Destination.Settings)
+            val now = shell.preferences.homeMode.value
+            controller.setHomeMode(if (now == HomeMode.SPOTLIGHT) HomeMode.SHELF else HomeMode.SPOTLIGHT)
+        }
+        if (idle) compose.waitForIdle()
+        press(KeyEvent.KEYCODE_BUTTON_B, idle)
     }
 
     private fun focused(): String? = compose.onAllNodes(isFocused(), useUnmergedTree = true).fetchSemanticsNodes()
@@ -245,7 +258,7 @@ class HomeFilterFocusTest(private val mode: HomeMode, private val motion: Boolea
     fun switchingModeRightAfterAFilterChangeKeepsTheNewRowsGame() {
         walkTo(18)
         press(KeyEvent.KEYCODE_BUTTON_L2) // Recently played, g28 first
-        press(KeyEvent.KEYCODE_BUTTON_SELECT)
+        flipLayout()
         val other = if (mode == HomeMode.SPOTLIGHT) HomeKeys.cover("g28") else HomeKeys.tile("g28")
         assertFocused(other, "the other mode opens on the same game")
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -256,7 +269,7 @@ class HomeFilterFocusTest(private val mode: HomeMode, private val motion: Boolea
     fun switchingModeFasterThanTheFilterLands() {
         walkTo(18)
         press(KeyEvent.KEYCODE_BUTTON_L2, idle = false)
-        press(KeyEvent.KEYCODE_BUTTON_SELECT, idle = false)
+        flipLayout(idle = false)
         compose.waitForIdle()
         val other = if (mode == HomeMode.SPOTLIGHT) HomeKeys.cover("g28") else HomeKeys.tile("g28")
         assertFocused(other, "the other mode opens on the new row's first game")
@@ -269,12 +282,22 @@ class HomeFilterFocusTest(private val mode: HomeMode, private val motion: Boolea
     @Test
     fun switchingModeOnAGameFarAlongTheRowKeepsIt() {
         walkTo(25)
-        press(KeyEvent.KEYCODE_BUTTON_SELECT)
+        flipLayout()
         assertFocused(otherKey(25), "the other mode opens on the same game, scrolled to it")
-        press(KeyEvent.KEYCODE_BUTTON_SELECT)
+        flipLayout()
         assertFocused(key(25), "and back")
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertFocused(key(26), "Right")
+    }
+
+    @Test
+    fun switchingModeFromTheTabsKeepsTheTab() {
+        walkTo(25)
+        compose.onNodeWithTag(HomeKeys.tab(SourceTab.ALL), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        assertEquals("on the tab", HomeKeys.tab(SourceTab.ALL), focused())
+        flipLayout()
+        assertEquals("back on the same tab", HomeKeys.tab(SourceTab.ALL), focused())
     }
 
     @Test

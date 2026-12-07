@@ -43,7 +43,7 @@ class ProfilesTest {
     fun theBookReadsBackAsItWasWritten() {
         val book = ProfileBook(
             listOf(
-                Profile("a", "Matt", "selene", setOf("g1", "g2"), HomeMode.LIBRARY),
+                Profile("a", "Matt", "selene", setOf("g1", "g2"), HomeMode.SHELF),
                 Profile("b", "Ana", "gruvbox", emptySet(), HomeMode.SPOTLIGHT),
             ),
             activeId = "b",
@@ -60,7 +60,7 @@ class ProfilesTest {
         val profiles = controller.profiles
         shell.library.setFavourite("g1", true)
         shell.settings.update { it.copy(themeId = "kanagawa") }
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
 
         profiles.add("Ana", "gruvbox")
         assertEquals("Ana", profiles.active?.name)
@@ -71,7 +71,7 @@ class ProfilesTest {
         val first = profiles.book.profiles.first { it.name == "Player 1" }
         profiles.switchTo(first.id)
         assertEquals("kanagawa", shell.settings.state.value.themeId)
-        assertEquals(HomeMode.LIBRARY, shell.preferences.homeMode.value)
+        assertEquals(HomeMode.SHELF, shell.preferences.homeMode.value)
         assertTrue(shell.library.games.value.first { it.id == "g1" }.isFavourite)
         assertFalse(shell.library.games.value.first { it.id == "g3" }.isFavourite)
 

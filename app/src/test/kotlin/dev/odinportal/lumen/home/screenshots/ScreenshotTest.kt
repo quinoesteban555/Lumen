@@ -71,6 +71,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import dev.odinportal.lumen.home.screens.SettingsGroup
 import dev.odinportal.lumen.home.screens.SettingsPlace
+import dev.odinportal.lumen.home.screens.SettingsKeys
+import dev.odinportal.lumen.home.screens.DownloadSettingsKeys
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -200,16 +202,16 @@ open class ScreenshotTest {
     fun settings() = shoot("settings") { navigate(Destination.Settings) }
 
     @Test
-    fun settingsSoundSection() = shoot("settings-sound") { openSettingsOn(SettingsGroup.SOUND) }
+    fun settingsSoundSection() = shoot("settings-sound") { openSettingsOn(SettingsGroup.SOUND, "music_volume") }
 
     @Test
-    fun settingsLibrarySection() = shoot("settings-library", folder = FOLDER_URI) { openSettingsOn(SettingsGroup.GAMES) }
+    fun settingsLibrarySection() = shoot("settings-library", folder = FOLDER_URI) { openSettingsOn(SettingsGroup.GAMES, SettingsKeys.GAME_SOURCES) }
 
     @Test
-    fun settingsArtworkSection() = shoot("settings-artwork", scrollToKey = "header:Art") { openSettingsOn(SettingsGroup.LOOK) }
+    fun settingsArtworkSection() = shoot("settings-artwork", scrollToKey = "header:Art") { openSettingsOn(SettingsGroup.DOWNLOADS, SettingsKeys.STEAMGRIDDB_KEY) }
 
     @Test
-    fun settingsDownloadsSection() = shoot("settings-downloads", scrollToKey = "header:Downloads") { openSettingsOn(SettingsGroup.GAMES) }
+    fun settingsDownloadsSection() = shoot("settings-downloads", scrollToKey = "header:Downloads") { openSettingsOn(SettingsGroup.DOWNLOADS, DownloadSettingsKeys.STATUS) }
 
     @Test
     fun mediaConsent() = shoot("media-consent", downloads = MediaDownloads(consent = MediaConsent.UNASKED))
@@ -598,7 +600,7 @@ open class ScreenshotTest {
     private fun sampleProfiles(askAtStart: Boolean) = dev.odinportal.lumen.home.shell.ProfileBook(
         listOf(
             dev.odinportal.lumen.home.shell.Profile("matt", "Matt", "selene", emptySet(), HomeMode.SPOTLIGHT),
-            dev.odinportal.lumen.home.shell.Profile("alex", "Alexandra", "nord", emptySet(), HomeMode.LIBRARY),
+            dev.odinportal.lumen.home.shell.Profile("alex", "Alexandra", "nord", emptySet(), HomeMode.SHELF),
             dev.odinportal.lumen.home.shell.Profile(
                 "kid", "Sam", "selene", emptySet(), HomeMode.SPOTLIGHT,
                 kids = dev.odinportal.lumen.home.shell.KidsSettings(allowedGames = setOf("celeste", "stardew")),
@@ -609,8 +611,9 @@ open class ScreenshotTest {
     )
 
     /** Opens Settings on [group]'s rows, as if it had been left there. */
-    private fun ShellController.openSettingsOn(group: SettingsGroup) {
-        lastSettingsKey = SettingsPlace(group, null).encode()
+    /** Opens Settings on [group]'s page with [row] focused (on no row, Settings opens on the groups' page). */
+    private fun ShellController.openSettingsOn(group: SettingsGroup, row: String) {
+        lastSettingsKey = SettingsPlace(group, row).encode()
         navigate(Destination.Settings)
     }
 
@@ -620,7 +623,7 @@ open class ScreenshotTest {
         idleScreen: Boolean = false,
         folder: String? = null,
         scrollToKey: String? = null,
-        mode: HomeMode = HomeMode.LIBRARY,
+        mode: HomeMode = HomeMode.SHELF,
         installed: Set<GameSource> = emptySet(),
         trailerDelayMillis: Long = TimeUnit.HOURS.toMillis(1),
         afterSettle: List<InputAction> = emptyList(),

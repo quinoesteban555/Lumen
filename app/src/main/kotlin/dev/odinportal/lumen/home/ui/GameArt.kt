@@ -1,8 +1,8 @@
 package dev.odinportal.lumen.home.ui
 
+import coil3.request.transformations
 import android.graphics.Matrix
 import android.graphics.SweepGradient
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
@@ -26,6 +26,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -56,6 +58,7 @@ import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.LumenAlpha
 import dev.odinportal.lumen.home.theme.LumenFocus
 import dev.odinportal.lumen.home.theme.LumenScale
+import dev.odinportal.lumen.home.theme.LumenShapes
 import dev.odinportal.lumen.home.theme.LumenSpacing
 import dev.odinportal.lumen.home.theme.su
 import kotlin.math.ceil
@@ -114,6 +117,8 @@ fun ArtImage(
     fadeInMillis: Int = 0,
     /** The loaded picture's own width and height (as decoded), for layouts that depend on its shape. */
     onLoaded: ((Int, Int) -> Unit)? = null,
+    /** Coil transformations on the decoded picture (a logo's empty border trimmed). */
+    transformations: List<coil3.transform.Transformation> = emptyList(),
 ) {
     var failed by remember(model) { mutableStateOf(false) }
     if (failed && fallback != null) {
@@ -121,17 +126,21 @@ fun ArtImage(
         return
     }
     val context = LocalContext.current
-    val request = remember(model, decodeWidth, decodeHeight) {
+    val request = remember(model, decodeWidth, decodeHeight, transformations) {
         ImageRequest.Builder(context).data(model).apply {
             artRequestSize(decodeWidth, decodeHeight)?.let { size(it) }
+            if (transformations.isNotEmpty()) transformations(transformations)
         }.build()
     }
     val fade = if (fadeInMillis > 0) remember(model) { androidx.compose.animation.core.Animatable(0f) } else null
+    // a picture already in memory shows at once: a card scrolled back into view faded in from black every time (Store,
+    // user 2026-12-07); only one decoded now fades in
+    var fromMemory by remember(model) { mutableStateOf(false) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     AsyncImage(
         model = request,
         contentDescription = null,
-        modifier = if (fade != null) modifier.graphicsLayer { alpha = fade.value } else modifier,
+        modifier = if (fade != null) modifier.graphicsLayer { alpha = if (fromMemory) 1f else fade.value } else modifier,
         alignment = alignment,
         contentScale = contentScale,
         filterQuality = filterQuality,
@@ -139,7 +148,13 @@ fun ArtImage(
         onSuccess = if (fade != null || onLoaded != null) {
             { state ->
                 onLoaded?.invoke(state.result.image.width, state.result.image.height)
-                if (fade != null) scope.launch { fade.animateTo(1f, androidx.compose.animation.core.tween(fadeInMillis, easing = dev.odinportal.lumen.home.theme.LumenEasing.CubicOut)) }
+                if (fade != null) {
+                    if (state.result.dataSource == coil3.decode.DataSource.MEMORY_CACHE) {
+                        fromMemory = true
+                    } else {
+                        scope.launch { fade.animateTo(1f, androidx.compose.animation.core.tween(fadeInMillis, easing = dev.odinportal.lumen.home.theme.LumenEasing.CubicOut)) }
+                    }
+                }
             }
         } else {
             null
@@ -166,8 +181,11 @@ fun BlurredBackdrop(model: String, modifier: Modifier = Modifier, darken: Float 
 }
 
 /**
- * Full-bleed art for a game with a crossfade pair (≤ 2 decoded heroes), decoded at the window size.
- * [artAlpha] fades the art toward black (a trailer taking over the background).
+ * Full-bleed art for a game, decoded at the stage's size (the size [ArtPrefetch] warms, so a neighbour's art is ready).
+ * A new game's picture fades in over the last one as soon as it has decoded; the last one stays whole under it until
+ * then ([HeldLayers]), so a move never dips to black or to the wallpaper (the old Crossfade faded the old art out at
+ * once while the new one was still decoding: on a busy decoder the art came in seconds late, user 2026-12-07). No
+ * game: the art fades away. [artAlpha] fades the art toward black (a trailer taking over the background).
  */
 @Composable
 fun BackgroundStage(
@@ -178,18 +196,38 @@ fun BackgroundStage(
     shades: @Composable BoxScope.() -> Unit = {},
 ) {
     val motion = Lumen.motion
-    Box(modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = artAlpha() }) {
-            Crossfade(targetState = game, animationSpec = motion.fade(crossfadeMillis), label = "stage") { shown ->
-                Box(Modifier.fillMaxSize()) {
-                    if (shown != null) {
-                        val hero = shown.heroArt
-                        val cover = shown.coverArt
-                        when {
-                            hero != null -> ArtImage(hero, Modifier.fillMaxSize())
-                            cover != null -> BlurredBackdrop(cover, Modifier.fillMaxSize())
-                            // no art (yet): the generated cover's colours, never a blown-up app icon
-                            else -> GeneratedBackdrop(shown.entry, Modifier.fillMaxSize(), shown.meta?.dominantColor)
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxSize()) {
+        val width = constraints.maxWidth.takeIf { it in 1 until Constraints.Infinity }
+        val height = constraints.maxHeight.takeIf { it in 1 until Constraints.Infinity }
+        val held = remember { HeldLayers(StageKey(game)) }
+        LaunchedEffect(StageKey(game)) { held.show(StageKey(game)) }
+        // Settings > Parallax: the art drifts a little as the Odin is tilted
+        Box(Modifier.fillMaxSize().backdropParallax().graphicsLayer { alpha = artAlpha() }) {
+            val layers = held.layers
+            layers.forEachIndexed { i, layer ->
+                androidx.compose.runtime.key(layer) {
+                    val shown = layer.key.game
+                    LaunchedEffect(layer, layer.ready) {
+                        if (!layer.ready) return@LaunchedEffect
+                        shown?.let { BackdropProgress.loaded = it.id }
+                        layer.alpha.animateTo(1f, motion.fade(crossfadeMillis))
+                        held.revealed(layer)
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                // an opaque picture covers the ones under it; an empty one (no game) fades them out
+                                var a = layer.alpha.value
+                                for (j in i + 1 until layers.size) if (layers[j].key.game == null) a *= 1f - layers[j].alpha.value
+                                alpha = a
+                            }
+                            .testTag(backgroundStageTag(shown?.id)),
+                    ) {
+                        if (shown == null) {
+                            LaunchedEffect(Unit) { layer.ready = true }
+                        } else {
+                            StageFace(shown, width, height) { layer.ready = true }
                         }
                     }
                 }
@@ -197,6 +235,44 @@ fun BackgroundStage(
         }
         shades()
     }
+}
+
+/** One background: the hero (ready once decoded), else the blurred cover, else the generated colours (ready at once). */
+@Composable
+private fun StageFace(game: GameView, width: Int?, height: Int?, ready: () -> Unit) {
+    val hero = game.heroArt
+    val cover = game.coverArt
+    val instead: @Composable () -> Unit = {
+        if (cover != null) {
+            BlurredBackdrop(cover, Modifier.fillMaxSize())
+        } else {
+            // no art (yet): the generated cover's colours, never a blown-up app icon
+            GeneratedBackdrop(game.entry, Modifier.fillMaxSize(), game.meta?.dominantColor)
+        }
+        LaunchedEffect(Unit) { ready() }
+    }
+    if (hero == null) {
+        instead()
+    } else {
+        ArtImage(hero, Modifier.fillMaxSize(), decodeWidth = width, decodeHeight = height, onLoaded = { _, _ -> ready() }, fallback = instead)
+    }
+}
+
+/** A background's game: one layer per game and picture (the same game with new metadata keeps its layer). */
+private class StageKey(val game: GameView?) {
+    override fun equals(other: Any?): Boolean =
+        other is StageKey && other.game?.id == game?.id && other.game?.heroArt == game?.heroArt && other.game?.coverArt == game?.coverArt
+    override fun hashCode(): Int = listOf(game?.id, game?.heroArt, game?.coverArt).hashCode()
+}
+
+internal fun backgroundStageTag(id: String?) = "stage:${id ?: "none"}"
+
+/**
+ * The last game whose background has come in (decoded, or shown without a picture to decode). [ArtPrefetch] waits for
+ * it, so the neighbours' art never queues ahead of the art on screen in the image decoder.
+ */
+internal object BackdropProgress {
+    var loaded: String? by mutableStateOf(null)
 }
 
 /**
@@ -226,7 +302,10 @@ fun ArtOrGeneratedCover(game: GameView, art: String?, modifier: Modifier, decode
     }
 }
 
-/** Focused-element ring + glow drawn outside the face, compensating for the layer scale. */
+/**
+ * Focused-element ring drawn outside the face, compensating for the layer scale. Given a [sheen] (and no sweep) it is
+ * the focus look: the outline ([drawFocusGlowLine]) and the PS5's sheen over the face ([drawFocusSheen]).
+ */
 internal fun Modifier.focusRing(
     progress: () -> Float,
     currentScale: () -> Float,
@@ -236,6 +315,7 @@ internal fun Modifier.focusRing(
     color: Color,
     sweepColors: List<Color>?,
     sweepPhase: () -> Float,
+    sheen: FocusSheen? = null,
 ): Modifier = drawWithCache {
     val sweep = sweepColors?.let { colorsList ->
         SweepGradient(size.width / 2f, size.height / 2f, colorsList.map { it.toArgb() }.toIntArray(), null)
@@ -248,6 +328,18 @@ internal fun Modifier.focusRing(
         val s = currentScale()
         val gap = gapPx / s
         val stroke = strokePx / s
+        if (sweep == null && sheen != null) {
+            drawFocusSheen(Rect(Offset.Zero, size), cornerPx, sheen.phase, p)
+            val out = gap + stroke
+            drawFocusGlowLine(
+                Rect(-out, -out, size.width + out, size.height + out),
+                color,
+                stroke,
+                (cornerPx + gapPx) / s + stroke / 2f,
+                p,
+            )
+            return@onDrawWithContent
+        }
         val inset = -gap - stroke / 2f
         val brush = if (sweep != null) {
             matrix.setRotate(sweepPhase() * 360f, size.width / 2f, size.height / 2f)
@@ -265,7 +357,18 @@ internal fun Modifier.focusRing(
     }
 }
 
+/** A section card's face: the theme's shade at [SPOTLIGHT_CARD_FILL_ALPHA] (opaque-ish with high contrast). */
+internal fun spotlightCardFill(colors: dev.odinportal.lumen.home.theme.LumenColors): Color = colors.scrimAt(SPOTLIGHT_CARD_FILL_ALPHA)
+
+/** How dark a section card's see-through face is (the PS5's are about 40 % black over the backdrop). */
+internal const val SPOTLIGHT_CARD_FILL_ALPHA = 0.40f
+
+internal const val SPOTLIGHT_CARD_FACE_TAG = "spotlightCardFace"
+
 /** Extra push for the tiles after an open trailer card: its (284 + 14) × 1.5 footprint against a focused tile's. */
+/** The focused tile's outline is gone by 1 / this of the trailer card's opening. */
+private const val CARD_OUTLINE_FADE = 8f
+
 const val TRAILER_CARD_EXTRA_SHIFT_SU =
     (LumenSpacing.TRAILER_CARD_WIDTH + 14f) * LumenSpacing.TRAILER_CARD_SCALE - LumenSpacing.SPOTLIGHT_PITCH -
         LumenSpacing.SPOTLIGHT_TILE * (1.3f - 1f)
@@ -290,17 +393,18 @@ fun SpotlightTile(
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     shadowAlpha: () -> Float = { 1f },
+    glide: GlideHighlight? = null,
 ) {
-    SpotlightTileFrame(focus, focusKey, shift, ambientAllowed, cardProgress, cardPush, onActivate, onFocusChanged, modifier, glint = true, shadowAlpha = shadowAlpha) {
-        TileContent(game)
+    SpotlightTileFrame(focus, focusKey, shift, ambientAllowed, cardProgress, cardPush, onActivate, onFocusChanged, modifier, glint = true, shadowAlpha = shadowAlpha, glide = glide) {
+        progress -> TileContent(game, progress)
     }
 }
 
 /** A tile's face as the row draws it: its art (or fallback), dimmed with a download badge when not installed. */
 @Composable
-private fun androidx.compose.foundation.layout.BoxScope.TileContent(game: GameView) {
+private fun androidx.compose.foundation.layout.BoxScope.TileContent(game: GameView, focus: () -> Float = { 0f }) {
     val notInstalled = game.entry.installState == InstallState.NOT_INSTALLED
-    TileFace(game, Modifier.fillMaxSize().notInstalledDim(notInstalled).clip(Lumen.shapes.tileClip))
+    TileFace(game, Modifier.fillMaxSize().notInstalledDim(notInstalled).clip(Lumen.shapes.spotlightCardClip))
     if (notInstalled) DownloadBadge(Modifier.align(Alignment.BottomEnd).padding(end = 8.su, bottom = 8.su))
 }
 
@@ -316,8 +420,9 @@ fun animateTileShift(shifted: Boolean): State<Float> =
 fun spotlightTileShiftPx(scale: LumenScale): Float = scale.px(LumenSpacing.SPOTLIGHT_TILE * (LumenFocus.tile.scale - 1f))
 
 /**
- * One of Selene's section cards at the start of Spotlight's row (Activity, Surprise me, Collection...): a glass face
- * with an ink-15 edge and the card's mark drawn large, with the same focus as a game's tile.
+ * One of Selene's section cards at the start of Spotlight's row (Activity, Surprise me, Collection...): a dark
+ * see-through face (the backdrop shows through, as the PS5's cards) with a faint edge and the card's mark drawn large,
+ * with the same focus as a game's tile.
  */
 @Composable
 fun SpotlightCardTile(
@@ -330,15 +435,17 @@ fun SpotlightCardTile(
     modifier: Modifier = Modifier,
     icon: LumenIcon,
     shadowAlpha: () -> Float = { 1f },
+    glide: GlideHighlight? = null,
 ) {
-    SpotlightTileFrame(focus, focusKey, shift, ambientAllowed, { 0f }, { 0f }, onActivate, onFocusChanged, modifier, shadowAlpha = shadowAlpha) {
+    SpotlightTileFrame(focus, focusKey, shift, ambientAllowed, { 0f }, { 0f }, onActivate, onFocusChanged, modifier, shadowAlpha = shadowAlpha, glide = glide, translucent = true) {
         val colors = Lumen.colors
         Box(
             Modifier
                 .fillMaxSize()
-                .clip(Lumen.shapes.tileClip)
-                .background(colors.glass86)
-                .border(Lumen.strokes.hairline, colors.ink15, Lumen.shapes.tileClip),
+                .clip(Lumen.shapes.spotlightCardClip)
+                .background(spotlightCardFill(colors))
+                .border(Lumen.strokes.hairline, colors.ink10, Lumen.shapes.spotlightCardClip)
+                .testTag(SPOTLIGHT_CARD_FACE_TAG),
             contentAlignment = Alignment.Center,
         ) {
             LumenIconImage(icon, colors.ink, Modifier.size(68.su))
@@ -363,6 +470,13 @@ private fun SpotlightTileFrame(
      * closer than at rest and each one's shadow darkened the right side of the tile before it (user, 2026-12-05).
      */
     shadowAlpha: () -> Float = { 1f },
+    /**
+     * The row's gliding outline: given, it takes the place of Selene's ring and pulsing glow. It is measured from inside
+     * the tile's layer while drawing, so it grows with the tile and moves with its push and the row's scroll.
+     */
+    glide: GlideHighlight? = null,
+    /** A see-through face (the section cards): its drop shadow stays outside it, so it doesn't darken the glass. */
+    translucent: Boolean = false,
     content: @Composable androidx.compose.foundation.layout.BoxScope.(progress: () -> Float) -> Unit,
 ) {
     val colors = Lumen.colors
@@ -377,7 +491,7 @@ private fun SpotlightTileFrame(
     var phase by remember { mutableFloatStateOf(0f) }
     var pulse by remember { mutableFloatStateOf(LumenFocus.TILE_GLOW_PULSE_MAX) }
     var shine by remember { mutableFloatStateOf(SHINE_REST) }
-    val animateAmbient = focused && ambientAllowed && !motion.reduced
+    val animateAmbient = focused && ambientAllowed && !motion.reduced && glide == null
     LaunchedEffect(animateAmbient) {
         if (!animateAmbient) {
             pulse = LumenFocus.TILE_GLOW_PULSE_MAX
@@ -404,22 +518,42 @@ private fun SpotlightTileFrame(
                 transformOrigin = TransformOrigin(0f, 0f)
             }
             .size(LumenSpacing.SPOTLIGHT_TILE.su)
-            .lumenDropShadow(shapes.tileFace, Shadow(radius = scale.dp(18f), color = Color.Black, alpha = 0.55f)) { shadowAlpha() }
-            .lumenDropShadow(shapes.tileFace, Shadow(radius = scale.dp(LumenFocus.tile.glowRadiusSu), color = colors.focus)) {
-                pulse * (if (focused) 1f else 0f) * (1f - cardProgress())
-            }
-            // Selene's Ring (and its glow) is set on the selected tile, not animated: it jumps while the tiles zoom
-            .focusRing(
-                progress = { (if (focused) 1f else 0f) * (1f - cardProgress()) },
-                currentScale = { 1f + (LumenFocus.tile.scale - 1f) * progress },
-                gapPx = scale.px(LumenFocus.tile.ringGapSu),
-                strokePx = strokes.focusRingPx,
-                cornerPx = scale.px(14f),
-                color = colors.focus,
-                sweepColors = if (motion.reduced) null else Lumen.brushes.ringSweepColors,
-                sweepPhase = { phase },
+            .lumenDropShadow(shapes.spotlightCardFace, Shadow(radius = scale.dp(18f), color = Color.Black, alpha = 0.55f), outsideOnly = translucent) { shadowAlpha() }
+            .then(
+                if (glide != null) {
+                    // the grow, the push and the card's opening move the tile in its layer: read here, they redraw the
+                    // host on their frames; the outline fades under an opening trailer card and mid-flight in the intro
+                    val look = GlideLook(
+                        cornerPx = scale.px(LumenShapes.SPOTLIGHT_CARD_SU),
+                        outsetPx = scale.px(LumenFocus.tile.ringGapSu),
+                        live = true,
+                        alpha = {
+                            val moving = progress + shift() + cardPush()
+                            // gone in the card's first few frames: the outline is drawn over the row, so a slow fade
+                            // left the tile's outline standing on the growing card (user 2026-12-07)
+                            if (moving.isNaN()) 0f else (1f - cardProgress() * CARD_OUTLINE_FADE).coerceIn(0f, 1f) * shadowAlpha()
+                        },
+                    )
+                    Modifier.glideTarget(glide, focusKey, focused, look)
+                } else {
+                    Modifier
+                        .lumenDropShadow(shapes.spotlightCardFace, Shadow(radius = scale.dp(LumenFocus.tile.glowRadiusSu), color = colors.focus)) {
+                            pulse * (if (focused) 1f else 0f) * (1f - cardProgress())
+                        }
+                        // Selene's Ring (and its glow) is set on the selected tile, not animated: it jumps while the tiles zoom
+                        .focusRing(
+                            progress = { (if (focused) 1f else 0f) * (1f - cardProgress()) },
+                            currentScale = { 1f + (LumenFocus.tile.scale - 1f) * progress },
+                            gapPx = scale.px(LumenFocus.tile.ringGapSu),
+                            strokePx = strokes.focusRingPx,
+                            cornerPx = scale.px(LumenShapes.SPOTLIGHT_CARD_SU),
+                            color = colors.focus,
+                            sweepColors = if (motion.reduced) null else Lumen.brushes.ringSweepColors,
+                            sweepPhase = { phase },
+                        )
+                },
             )
-            .then(if (glint) Modifier.tileGlint(shapes.tileFace, { shine }, { focused }, Lumen.brushes) else Modifier)
+            .then(if (glint && glide == null) Modifier.tileGlint(shapes.spotlightCardFace, { shine }, { focused }, Lumen.brushes) else Modifier)
             .lumenFocusable(
                 focus = focus,
                 key = focusKey,
@@ -470,7 +604,7 @@ private fun Modifier.notInstalledDim(notInstalled: Boolean): Modifier =
 
 /** 26 su disc like the trailer sound badge, holding a download arrow: the game is owned but not installed. */
 @Composable
-private fun DownloadBadge(modifier: Modifier) {
+internal fun DownloadBadge(modifier: Modifier) {
     val colors = Lumen.colors
     val glyph = colors.ink90
     Box(
@@ -526,6 +660,7 @@ fun TrailerCard(
     val tile = LumenSpacing.SPOTLIGHT_TILE
     val restZoom = if (closing) 1f else LumenFocus.tile.scale
     fun zoom(p: Float) = restZoom + (LumenSpacing.TRAILER_CARD_SCALE - restZoom) * p
+    val sheen = rememberFocusSheen(!closing)
     Box(
         modifier
             .layout { measurable, _ ->
@@ -543,19 +678,20 @@ fun TrailerCard(
                     }
                 }
             }
-            .lumenDropShadow(shapes.tileFace, Shadow(radius = scale.dp(24f), color = Color.Black, alpha = 0.6f))
+            .lumenDropShadow(shapes.spotlightCardFace, Shadow(radius = scale.dp(24f), color = Color.Black, alpha = 0.6f))
             .focusRing(
                 progress = { if (closing) 0f else 1f },
                 currentScale = { zoom(progress()) },
                 gapPx = scale.px(LumenFocus.tile.ringGapSu),
                 strokePx = Lumen.strokes.focusRingPx,
-                cornerPx = scale.px(14f),
+                cornerPx = scale.px(LumenShapes.SPOTLIGHT_CARD_SU),
                 color = colors.focus,
                 sweepColors = null,
                 sweepPhase = { 0f },
+                sheen = sheen,
             ),
     ) {
-        val face = Modifier.fillMaxSize().clip(shapes.tileClip).background(colors.glass86)
+        val face = Modifier.fillMaxSize().clip(shapes.spotlightCardClip).background(colors.glass86)
         Box(face) {
             val poster = game.trailerPoster ?: game.tileArt
             if (closing) {
@@ -602,6 +738,8 @@ fun CoverCard(
     onActivate: () -> Unit,
     onFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** The row's gliding outline (the Shelf); it grows with the cover. Without it the cover draws its own. */
+    glide: GlideHighlight? = null,
 ) {
     val colors = Lumen.colors
     val shapes = Lumen.shapes
@@ -609,6 +747,7 @@ fun CoverCard(
     val scale = Lumen.scale
     var focused by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if (focused) 1f else 0f, motion.focusSpec(), label = "coverFocus")
+    val sheen = rememberFocusSheen(focused && glide == null)
     Box(
         modifier
             .zIndex(if (focused) 1f else 0f)
@@ -618,18 +757,29 @@ fun CoverCard(
                 scaleY = s
             }
             .size(LumenSpacing.LIBRARY_COVER_WIDTH.su, LumenSpacing.LIBRARY_COVER_HEIGHT.su)
-            .lumenDropShadow(shapes.coverClip, Shadow(radius = scale.dp(LumenFocus.cover.glowRadiusSu), color = colors.focus, alpha = LumenFocus.cover.glowAlpha)) {
-                progress
-            }
-            .focusRing(
-                progress = { progress },
-                currentScale = { 1f + (LumenFocus.cover.scale - 1f) * progress },
-                gapPx = scale.px(LumenFocus.cover.ringGapSu),
-                strokePx = Lumen.strokes.focusRingPx,
-                cornerPx = scale.px(12f),
-                color = colors.focus,
-                sweepColors = null,
-                sweepPhase = { 0f },
+            .then(
+                if (glide != null) {
+                    val look = GlideLook(
+                        cornerPx = scale.px(LumenShapes.SHARP_SU),
+                        outsetPx = scale.px(LumenFocus.cover.ringGapSu),
+                        live = true,
+                        // the grow is in the layer: read here, it redraws the host on its frames
+                        alpha = { if (progress.isNaN()) 0f else 1f },
+                    )
+                    Modifier.glideTarget(glide, focusKey, focused, look)
+                } else {
+                    Modifier.focusRing(
+                        progress = { progress },
+                        currentScale = { 1f + (LumenFocus.cover.scale - 1f) * progress },
+                        gapPx = scale.px(LumenFocus.cover.ringGapSu),
+                        strokePx = Lumen.strokes.focusRingPx,
+                        cornerPx = scale.px(LumenShapes.SHARP_SU),
+                        color = colors.focus,
+                        sweepColors = null,
+                        sweepPhase = { 0f },
+                        sheen = sheen,
+                    )
+                },
             )
             .lumenFocusable(
                 focus = focus,
@@ -681,6 +831,7 @@ fun MediaTile(
     val scale = Lumen.scale
     var focused by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(if (focused) 1f else 0f, motion.focusSpec(), label = "mediaFocus")
+    val sheen = rememberFocusSheen(focused)
     Box(
         modifier
             .zIndex(if (focused) 1f else 0f)
@@ -695,10 +846,11 @@ fun MediaTile(
                 currentScale = { 1f + (focusScale - 1f) * progress },
                 gapPx = scale.px(4f) - Lumen.strokes.focusRingPx / 2f,
                 strokePx = Lumen.strokes.focusRingPx,
-                cornerPx = scale.px(14f),
+                cornerPx = scale.px(LumenShapes.SHARP_SU),
                 color = colors.focus,
                 sweepColors = null,
                 sweepPhase = { 0f },
+                sheen = sheen,
             )
             // touch: the first tap focuses, the next opens (as the row's tiles)
             .lumenFocusable(focus, focusKey, onActivate, tapActivatesUnfocused = false, onFocusChanged = { focused = it }),

@@ -78,7 +78,7 @@ fun CapabilitiesScreen(controller: ShellController, entry: BackStackEntry) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            controller.showNotice("System check failed", error.message ?: error::class.java.simpleName)
+            controller.showNotice("System check failed", "")
         } finally {
             probing = false
         }

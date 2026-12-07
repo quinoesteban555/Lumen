@@ -36,12 +36,15 @@ data class GameMetadata(
     /** 0-100: the critics' score and the players' (Playnite's CriticScore and CommunityScore). */
     val criticScore: Int? = null,
     val communityScore: Int? = null,
+    /** The Steam app the game was matched to (a PC or Android game that is also on Steam): its achievements are Steam's. */
+    val steamAppId: Int? = null,
 )
 
 sealed interface IngestState {
     data object Idle : IngestState
     data class Running(val done: Int, val total: Int, val currentTitle: String?) : IngestState
-    data class Paused(val reason: String) : IngestState
+    /** Waiting for [reason]; a pause the player chose ([IngestPolicy.PAUSE_USER]) keeps the pass's [done] of [total]. */
+    data class Paused(val reason: String, val done: Int = 0, val total: Int = 0) : IngestState
 }
 
 interface MetadataRepository {
@@ -49,6 +52,9 @@ interface MetadataRepository {
     val all: StateFlow<Map<String, GameMetadata>>
     val ingestState: StateFlow<IngestState>
     fun requestIngest(gameIds: Collection<String>, force: Boolean = false)
+
+    /** Game options > Next square art: the next of SteamGridDB's squares for [gameId]. */
+    fun nextSquareArt(gameId: String) = Unit
     fun setPaused(paused: Boolean, reason: String = "")
 
     /**

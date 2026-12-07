@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -232,12 +231,9 @@ private fun IdleCaption(slide: IdleSlide, at: Int, animate: Boolean) {
             }
             val logo = slide.logo
             if (logo != null) {
-                ArtImage(
+                GameLogo(
                     logo,
-                    Modifier.widthIn(max = 520.su).heightIn(max = 170.su),
-                    decodeWidth = scale.px(520f).toInt(),
-                    decodeHeight = scale.px(170f).toInt(),
-                    contentScale = ContentScale.Fit,
+                    Modifier.width(520.su).height(170.su),
                     alignment = if (end) Alignment.BottomEnd else Alignment.BottomStart,
                     fallback = name,
                 )
@@ -255,7 +251,7 @@ private fun IdleFacts(slide: IdleSlide, modifier: Modifier) {
     val type = Lumen.typography
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         if (slide.status.isNotEmpty()) {
-            val pill = RoundedCornerShape(12.su)
+            val pill = Lumen.shapes.chip
             LText(
                 slide.status,
                 type.chip.copy(fontSize = scale.sp(14f), color = Color.White.copy(alpha = 0xE6 / 255f)),

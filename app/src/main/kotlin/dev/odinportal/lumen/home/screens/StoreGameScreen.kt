@@ -135,8 +135,9 @@ fun StoreGameScreen(controller: ShellController, entry: BackStackEntry, store: S
     }
     LaunchedEffect(item) { elsewhere = catalog.elsewhere(item) }
 
-    // Selene's second pill, X Web page: the game's page in the browser, when the main pill doesn't open it there (its
-    // store's app takes the link, or the game is yours and the main pill plays it)
+    // a second button, Web page: the game's page in the browser, when the main button doesn't open it there (its store's
+    // app takes the link, or the game is yours and the main button plays it). Focus it (Right) and press A; no letter
+    // shortcut (user, 2026-12-07)
     val systemActions = controller.deps.systemActions
     val webPage by produceState(owned != null, item.link, owned != null) {
         value = owned != null || withContext(Dispatchers.IO) { runCatching { systemActions.opensInApp(item.link) }.getOrDefault(false) }
@@ -191,7 +192,7 @@ fun StoreGameScreen(controller: ShellController, entry: BackStackEntry, store: S
     fun openWebPage() {
         controller.sounds.play(UiSound.CONFIRM)
         if (!controller.deps.systemActions.openInBrowser(item.link)) {
-            controller.showNotice("Couldn't open the web page", "No browser is installed.")
+            controller.showNotice("No browser installed", "")
         }
     }
 
@@ -224,7 +225,6 @@ fun StoreGameScreen(controller: ShellController, entry: BackStackEntry, store: S
                 controller.sounds.play(UiSound.CONFIRM)
                 controller.deps.systemActions.openUrl(it.link)
             }
-            InputAction.INFO -> if (webPage) openWebPage()
             InputAction.DOWN -> {
                 val next = when {
                     zone == -1 && strip.isNotEmpty() -> 0
@@ -411,7 +411,7 @@ fun StoreGameScreen(controller: ShellController, entry: BackStackEntry, store: S
                     )
                     if (webPage) {
                         SeleneActionPill(
-                            InputAction.INFO,
+                            InputAction.CONFIRM,
                             "Web page",
                             main = zone == -1 && pill == 1,
                             modifier = Modifier.padding(start = (14f * k).su).testTag(STORE_GAME_WEB_TAG).graphicsLayer {
@@ -419,7 +419,7 @@ fun StoreGameScreen(controller: ShellController, entry: BackStackEntry, store: S
                                 scaleX = grow
                                 scaleY = grow
                             },
-                            onTap = { zone = -1; pill = 1; dispatch(InputAction.INFO) },
+                            onTap = { zone = -1; pill = 1; dispatch(InputAction.CONFIRM) },
                         )
                     }
                 }

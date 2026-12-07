@@ -4,7 +4,8 @@ import dev.odinportal.lumen.core.library.GameEntry
 
 sealed interface LaunchResult {
     data object Started : LaunchResult
-    data class Failed(val reason: String) : LaunchResult
+    /** [romUnreadable]: the ROM file is gone or its folder can't be read, so another emulator wouldn't help. */
+    data class Failed(val reason: String, val romUnreadable: Boolean = false) : LaunchResult
 }
 
 interface GameLauncher {

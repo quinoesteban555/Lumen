@@ -209,7 +209,7 @@ class GameSelfExitTest {
         back()
 
         assertNull(controller.runningGameId)
-        assertEquals("Game 1 closed before it started", controller.notice?.title)
+        assertEquals("Game 1", controller.notice?.title)
     }
 
     @Test

@@ -86,14 +86,19 @@ class MoonlightPinRequestsTest {
         assertEquals("Cyberpunk", stored.title)
     }
 
+    /** Another app's shortcut (a Switch port's from Peanuts Native) is a game of its own (user, 2026-12-07). */
     @Test
-    fun foreignShortcutIsRejectedWithoutAccepting() = runBlocking {
-        val request = FakeRequest(fields("com.example.other", extras = gameExtras(hdr = false)))
+    fun anotherAppsShortcutIsAddedAsAGameOfItsOwn() = runBlocking {
+        val request = FakeRequest(MoonlightSource.ShortcutFields("dev.nxnative.android.peanuts", "0100F43008C44000", "Pokemon Legends Z-A", emptyMap()))
 
         val result = MoonlightPinRequests.accept(request, library)
 
-        assertTrue(result is MoonlightPinResult.Rejected)
-        assertFalse(request.accepted)
+        assertTrue(request.accepted)
+        val id = GameIds.shortcut("dev.nxnative.android.peanuts", "0100F43008C44000")
+        assertEquals(MoonlightPinResult.Added(id), result)
+        val stored = db.gameDao().get(id)!!
+        assertEquals("Pokemon Legends Z-A", stored.title)
+        assertEquals("0100F43008C44000", stored.launchExtras[PinnedShortcuts.EXTRA_SHORTCUT_ID])
         assertNull(db.gameDao().get(GameIds.moonlight(hostUuid, "7")))
     }
 

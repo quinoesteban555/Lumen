@@ -25,6 +25,9 @@ object IngestPolicy {
     const val PAUSE_SCREEN_OFF = "Screen off"
     const val PAUSE_OFFLINE = "Offline"
 
+    /** The player paused background downloads in Settings > Downloads ([dev.odinportal.lumen.core.settings.MediaDownloads.paused]). */
+    const val PAUSE_USER = "Paused"
+
     /**
      * Evicted art is fetched back once the art on disk is under this share of the storage cap: well clear of the cap, so
      * bringing one game back never evicts another (no thrashing), and at once after Clear downloaded media.

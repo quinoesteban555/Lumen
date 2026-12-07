@@ -18,6 +18,9 @@ interface MetadataDao {
     )
     fun observeArt(): Flow<List<MetadataArtRow>>
 
+    @Query("SELECT gameId, providerId FROM metadata_match WHERE provider = 'steam' AND providerId IS NOT NULL")
+    fun observeSteamMatches(): Flow<List<SteamMatchRow>>
+
     @Query("SELECT * FROM metadata WHERE gameId = :gameId")
     suspend fun get(gameId: String): MetadataEntity?
 

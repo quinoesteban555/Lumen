@@ -24,7 +24,45 @@ import dev.odinportal.lumen.home.theme.su
 enum class SystemShape(
     /** The share of the square canvas the silhouette spans across, so a tall one sits as close to its name as a wide one. */
     val inkWidth: Float = 1f,
-) { PAD, PAD_ROUND, HANDHELD_TALL(0.66f), HANDHELD_WIDE, CLAMSHELL(0.8f), DISC(0.92f), REMOTE(0.4f), JOYSTICK(0.82f) }
+) { PAD, PAD_ROUND, HANDHELD_TALL(0.66f), HANDHELD_WIDE, CLAMSHELL(0.8f), DISC(0.92f), REMOTE(0.4f), JOYSTICK(0.82f), MONITOR }
+
+/** What a platform icon is called where the player picks one (Game options > Platform > Icon). */
+val SystemShape.label: String
+    get() = when (this) {
+        SystemShape.PAD -> "Classic controller"
+        SystemShape.PAD_ROUND -> "Controller"
+        SystemShape.HANDHELD_TALL -> "Pocket handheld"
+        SystemShape.HANDHELD_WIDE -> "Handheld"
+        SystemShape.CLAMSHELL -> "Dual screen"
+        SystemShape.DISC -> "Disc"
+        SystemShape.REMOTE -> "Motion remote"
+        SystemShape.JOYSTICK -> "Arcade stick"
+        SystemShape.MONITOR -> "PC"
+    }
+
+/**
+ * The icon a platform the player names gets until they pick one (user, 2026-12-07): "Switch Ports" a handheld, "PS4"
+ * a disc, "PC recomps" a monitor; a controller for a name that says nothing about a console.
+ */
+fun guessPlatformShape(name: String): SystemShape {
+    val n = " " + name.lowercase().replace(Regex("[^a-z0-9]+"), " ") + " "
+    fun has(vararg words: String) = words.any { n.contains(" $it ") || n.contains(" $it") && it.length > 3 }
+    return when {
+        has("3ds", "ds", "nds", "dual") -> SystemShape.CLAMSHELL
+        has("switch", "nx", "ns", "vita", "psp", "deck", "handheld", "gba") -> SystemShape.HANDHELD_WIDE
+        has("gameboy", "game boy", "gb", "gbc", "pocket") -> SystemShape.HANDHELD_TALL
+        has("wii") -> SystemShape.REMOTE
+        has("arcade", "mame", "neo", "fbneo") -> SystemShape.JOYSTICK
+        has("pc", "windows", "steam", "dos", "computer") -> SystemShape.MONITOR
+        has("ps", "ps1", "ps2", "ps3", "ps4", "ps5", "playstation", "psx", "saturn", "dreamcast", "cd") -> SystemShape.DISC
+        has("nes", "snes", "famicom", "genesis", "megadrive", "retro") -> SystemShape.PAD
+        else -> SystemShape.PAD_ROUND
+    }
+}
+
+/** A platform's icon: the one the player picked ([SystemShape] name), else [guessPlatformShape] from its name. */
+fun platformShape(name: String, picked: String?): SystemShape =
+    picked?.let { p -> SystemShape.entries.firstOrNull { it.name == p } } ?: guessPlatformShape(name)
 
 /** A ROM system on the Platform stat: a short wordmark in Lumen's font, its full name spoken, and a silhouette. */
 data class SystemBadge(val id: String, val short: String, val fullName: String, val shape: SystemShape)
@@ -38,10 +76,10 @@ private val SYSTEM_BADGES = listOf(
     SystemBadge("gba", "GBA", "Game Boy Advance", SystemShape.HANDHELD_WIDE),
     SystemBadge("nds", "NDS", "Nintendo DS", SystemShape.CLAMSHELL),
     SystemBadge("n3ds", "3DS", "Nintendo 3DS", SystemShape.CLAMSHELL),
+    SystemBadge("switch", "Switch", "Nintendo Switch", SystemShape.HANDHELD_WIDE),
     SystemBadge("gc", "GC", "Nintendo GameCube", SystemShape.PAD_ROUND),
     SystemBadge("wii", "Wii", "Wii", SystemShape.REMOTE),
     SystemBadge("wiiu", "Wii U", "Wii U", SystemShape.HANDHELD_WIDE),
-    SystemBadge("switch", "Switch", "Nintendo Switch", SystemShape.HANDHELD_WIDE),
     SystemBadge("psx", "PS1", "PlayStation", SystemShape.DISC),
     SystemBadge("ps2", "PS2", "PlayStation 2", SystemShape.DISC),
     SystemBadge("ps3", "PS3", "PlayStation 3", SystemShape.DISC),
@@ -58,7 +96,7 @@ private val SYSTEM_BADGES = listOf(
     SystemBadge("arcade", "Arcade", "Arcade", SystemShape.JOYSTICK),
     SystemBadge("ngp", "NGP", "Neo Geo Pocket", SystemShape.HANDHELD_WIDE),
     SystemBadge("wonderswan", "WS", "WonderSwan", SystemShape.HANDHELD_WIDE),
-    SystemBadge("windows", "PC", "Windows", SystemShape.PAD_ROUND),
+    SystemBadge("windows", "PC", "Windows", SystemShape.MONITOR),
 ).associateBy { it.id }
 
 /** The badge for a ROM's system id (`Emulation.EXTRA_SYSTEM`: "nes", "gbc", "psx"); null for one Lumen doesn't know. */
@@ -139,6 +177,13 @@ fun DrawScope.drawSystem(shape: SystemShape, color: Color) {
             drawLine(color, Offset(w * 0.42f, h * 0.66f), Offset(w * 0.42f, h * 0.3f), w * 0.09f, StrokeCap.Round)
             drawCircle(color, w * 0.15f, Offset(w * 0.42f, h * 0.22f))
             hole(w * 0.72f, h * 0.79f, w * 0.06f)
+        }
+        SystemShape.MONITOR -> {
+            // a screen on a stand
+            drawRoundRect(color, Offset(w * 0.04f, h * 0.14f), Size(w * 0.92f, h * 0.56f), CornerRadius(w * 0.05f))
+            drawRoundRect(Color.Black, Offset(w * 0.11f, h * 0.21f), Size(w * 0.78f, h * 0.42f), CornerRadius(w * 0.02f), blendMode = clear)
+            drawRect(color, Offset(w * 0.44f, h * 0.7f), Size(w * 0.12f, h * 0.12f))
+            drawRoundRect(color, Offset(w * 0.28f, h * 0.8f), Size(w * 0.44f, h * 0.07f), CornerRadius(w * 0.03f))
         }
     }
 }

@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,7 +63,7 @@ import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.LoadingCard
 import dev.odinportal.lumen.home.ui.SeleneTile
 import kotlinx.coroutines.delay
-import kotlin.math.roundToInt
+import kotlin.math.roundToInt
 
 private const val NEWS_TILE_W = 420f
 private const val NEWS_TILE_H = 236f
@@ -363,7 +362,7 @@ private fun NewsRow(articles: List<NewsArticle>, index: Int, focused: Boolean, k
                             article.image?.let { ArtImage(it, Modifier.fillMaxSize(), decodePx(scale, NEWS_TILE_W * k, 1.04f), decodePx(scale, NEWS_TILE_H * k, 1.04f)) }
                             Box(
                                 Modifier.align(Alignment.BottomStart).padding((10f * k).su)
-                                    .background(Color(0xB4000000), RoundedCornerShape((9f * k).su))
+                                    .background(Color(0xB4000000), Lumen.shapes.chip)
                                     .padding(start = (10f * k).su, end = (12f * k).su, top = (4f * k).su, bottom = (5f * k).su),
                             ) {
                                 LText(article.title, type.bodyStrong.copy(fontSize = scale.sp(16f * k)), Modifier.widthIn(max = ((NEWS_TILE_W - 64f) * k).su), color = Color.White)

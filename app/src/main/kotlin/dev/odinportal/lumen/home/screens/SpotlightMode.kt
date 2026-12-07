@@ -108,6 +108,8 @@ import dev.odinportal.lumen.home.ui.SpotlightTile
 import dev.odinportal.lumen.home.ui.Stat
 import dev.odinportal.lumen.home.ui.StatRow
 import dev.odinportal.lumen.home.ui.TrailerCard
+import dev.odinportal.lumen.home.ui.glideHost
+import dev.odinportal.lumen.home.ui.rememberGlideHighlight
 import dev.odinportal.lumen.home.ui.animateTileShift
 import dev.odinportal.lumen.home.ui.spotlightTileShiftPx
 import dev.odinportal.lumen.home.ui.easedScrim
@@ -254,8 +256,11 @@ internal fun SpotlightContent(
     // the row's top in root pixels (the trailer card hangs from it; the logo checks it before making room)
     val rowTopPx = remember { mutableFloatStateOf(0f) }
     val owner = remember { Any() }
+    // (drawn out of sight for Settings > Layout's preview: no trailer)
+    val offstage = dev.odinportal.lumen.home.ui.LocalSnapshotRender.current
     // a new row (L2 / R2's filter) closes the playing trailer; the focused game's starts again in the new row
     LaunchedEffect(controller, trailerGame, rowKey) {
+        if (offstage) return@LaunchedEffect
         controller.trailers.request(owner, null)
         snapshotFlow { trailerGame.value }.collect { game ->
             val source = game?.trailer
@@ -329,7 +334,7 @@ internal fun SpotlightContent(
     // Selene's home: a section card (or "Background only") shows the backdrop instead of a game's art
     val backgroundOnly = controller.deps.uiSettings.collectAsStateWithLifecycle().value.homeBackground == HomeBackground.BACKGROUND_ONLY
     val artGame = remember(backgroundOnly) { derivedStateOf { if (backgroundOnly || focusedCard.value != null) null else settledGame.value } }
-    LaunchedEffect(artGame) { snapshotFlow { artGame.value != null }.collect { controller.homeArtShown = it } }
+    LaunchedEffect(artGame) { if (!offstage) snapshotFlow { artGame.value != null }.collect { controller.homeArtShown = it } }
 
     // Selene's hero as one (`HomeNav.cs` HeroOnMove / HeroOut / HeroIn): the game block (logo, buttons, stats) fades out
     // over 120 ms as a move starts, stays out while a direction is held, and comes back over 240 ms once the new game
@@ -366,7 +371,7 @@ internal fun SpotlightContent(
 
     // Selene's first-open fly-in (`HomeNav.cs` hub intro): the first time Spotlight shows after Lumen starts, unless
     // Settings > Start-up > Start-up animation is off
-    val introOn = controller.deps.preferences.startUpAnimation.value
+    val introOn = controller.deps.preferences.startUpAnimation.collectAsStateWithLifecycle().value
     val intro = remember { IntroClock(spotlightIntroPlayed || !introOn) }
     val introPlan = remember { mutableStateOf<IntroPlan?>(null) }
 
@@ -439,6 +444,9 @@ internal fun SpotlightContent(
             val leftEdge by animateFloatAsState(if (leftCut) 1f else 0f, motion.fade(ROW_EDGE_MILLIS), label = "rowLeftEdge")
             val rightEdge by animateFloatAsState(if (rightCut) 1f else 0f, motion.fade(ROW_EDGE_MILLIS), label = "rowRightEdge")
             val rowEdgePx = scale.px(ROW_EDGE_SU)
+            // the PS5's focus: one outline gliding from tile to tile, growing with the focused tile (drawn over the row,
+            // outside the list, so its outline isn't cut)
+            val focusGlide = rememberGlideHighlight()
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -446,6 +454,7 @@ internal fun SpotlightContent(
                     .onGloballyPositioned { rowTopPx.floatValue = it.positionInRoot().y }
                     .height((LumenSpacing.SPOTLIGHT_ROW_HEIGHT + LumenSpacing.S16).su)
                     .graphicsLayer { alpha = 1f - lift }
+                    .glideHost(focusGlide, fill = false)
                     // touch: a drag steps the focus a tile at a time, so the row glides as for Left / Right (the row itself
                     // never scrolls under the finger, which would fight the glide)
                     .testTag(SPOTLIGHT_ROW_TAG)
@@ -504,6 +513,7 @@ internal fun SpotlightContent(
                                         }
                                     },
                                     icon = card.icon,
+                                    glide = focusGlide,
                                 )
                             }
                             itemsIndexed(games, key = { _, game -> game.id }) { gameIndex, game ->
@@ -537,6 +547,7 @@ internal fun SpotlightContent(
                                             focusedTileIndex.intValue = -1
                                         }
                                     },
+                                    glide = focusGlide,
                                 )
                             }
                         }
@@ -556,10 +567,14 @@ internal fun SpotlightContent(
                 }
             }
 
+            // the achievements block beside the pills, its middle on theirs (user, 2026-12-07)
+            val blockTopPx = remember { mutableFloatStateOf(Float.NaN) }
+            val pillsMiddlePx = remember { mutableFloatStateOf(Float.NaN) }
             Box(
                 Modifier
                     .fillMaxWidth()
                     .height(layout.blockBottom.su)
+                    .onGloballyPositioned { blockTopPx.floatValue = it.positionInRoot().y }
                     .graphicsLayer {
                         alpha = introInfoAlpha(intro.value)
                         translationY = introInfoRise(intro.value) * introRisePx
@@ -599,10 +614,29 @@ internal fun SpotlightContent(
                     sourcePackage = controller.deps.sourceApps::packageName,
                     isRunning = { controller.isRunning(it.entry) },
                     compat = controller.deps.gameNativeCompat,
+                    onPillsPlaced = { pillsMiddlePx.floatValue = it },
+                    showStats = spotlightSettings.stats,
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = LumenSpacing.CONTENT_LEFT.su)
                         .graphicsLayer { alpha = if (focusedCard.value != null) 0f else blockAlpha.value },
+                )
+                if (spotlightSettings.achievements) LibraryAchievements(
+                    controller,
+                    settledGame,
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(end = 64.su)
+                        .offset {
+                            val middle = pillsMiddlePx.floatValue - blockTopPx.floatValue
+                            IntOffset(0, if (middle.isNaN()) 0 else middle.roundToInt())
+                        }
+                        .graphicsLayer {
+                            val placed = !pillsMiddlePx.floatValue.isNaN() && !blockTopPx.floatValue.isNaN()
+                            alpha = if (focusedCard.value != null || !placed) 0f else blockAlpha.value
+                            // its middle on the pills' middle
+                            translationY = -size.height / 2f
+                        },
                 )
             }
 
@@ -622,7 +656,7 @@ internal fun SpotlightContent(
                     still = controller.deps.captureStore::still,
                 )
             }
-            if (games.isNotEmpty() && focusedCard.value == null) {
+            if (games.isNotEmpty() && focusedCard.value == null && spotlightSettings.screenshots) {
                 ScreenshotStrip(
                     game = stripGame,
                     moving = { selectedGame.value?.id != stripGame.value?.id },
@@ -964,7 +998,7 @@ private fun FocusedTileTitle(
                 val x = listState.restingItemX(index, LumenSpacing.SPOTLIGHT_ANCHOR_SLOT) ?: 0
                 IntOffset((x + leftOffsetPx).roundToInt(), topPx.roundToInt())
             }
-            .widthIn(max = 420.su)
+            // the whole name, as far as the screen goes (user, 2026-12-07: it stopped at 420 with room to its right)
             .graphicsLayer { this.alpha = if (fadedFor.value == shown) fade.value * introTitleAlpha(intro.value) else 0f }
             .testTag(SPOTLIGHT_TITLE_TAG),
     )
@@ -976,6 +1010,8 @@ private data class TitleFor(val index: Int, val text: String, val rowKey: Any?)
 internal const val SPOTLIGHT_TITLE_TAG = "spotlight:title"
 
 internal fun trailerCardTag(gameId: String) = "trailerCard:$gameId"
+
+internal const val SPOTLIGHT_STATS_TAG = "spotlight:stats"
 
 /** Where Selene's game block is: under a card, out for a move, or in for the game it shows. */
 private enum class HeroPhase {
@@ -1014,6 +1050,10 @@ private fun GameBlock(
     sourcePackage: (GameSource) -> String?,
     isRunning: (GameView) -> Boolean,
     compat: dev.odinportal.lumen.core.library.GameNativeCompatibility,
+    /** The pills row's middle, in root pixels. */
+    onPillsPlaced: (Float) -> Unit = {},
+    /** Settings > Home Screen > Spotlight > Game stats. */
+    showStats: Boolean = true,
     modifier: Modifier,
 ) {
     val motion = Lumen.motion
@@ -1073,12 +1113,9 @@ private fun GameBlock(
             }
             if (logo != null) {
                 Box(Modifier.height(logoSlot.su).widthIn(max = LOGO_MAX_WIDTH.su).then(slotPlace).then(logoIn), contentAlignment = Alignment.BottomStart) {
-                    ArtImage(
+                    dev.odinportal.lumen.home.ui.GameLogo(
                         logo,
-                        Modifier.height(minOf(logoSlot, 215f).su).widthIn(max = LOGO_MAX_WIDTH.su),
-                        decodeWidth = scale.px(LOGO_MAX_WIDTH).roundToInt(),
-                        decodeHeight = scale.px(215f).roundToInt(),
-                        contentScale = ContentScale.Fit,
+                        Modifier.height(minOf(logoSlot, 215f).su).width(LOGO_MAX_WIDTH.su),
                         alignment = Alignment.BottomStart,
                         // a logo file that can't be read (cleared, damaged) shows the name instead of nothing
                         fallback = name,
@@ -1099,7 +1136,10 @@ private fun GameBlock(
                 // Selene's pills sit 18 under the logo (Main.xaml, SelenePillsRow)
                 Spacer(Modifier.height(18.su))
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
+            Row(
+                Modifier.onGloballyPositioned { onPillsPlaced(it.positionInRoot().y + it.size.height / 2f) },
+                horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su),
+            ) {
                 val install = !running && shown.entry.installState == dev.odinportal.lumen.core.library.InstallState.NOT_INSTALLED
                 ActionPill(
                     if (running) "Resume" else if (shown.entry.hostOffline) PC_OFFLINE else if (install) "Install" else "Play",
@@ -1126,7 +1166,7 @@ private fun GameBlock(
                     },
                 )
                 // Selene's SeleneAchBtn, after the heart: a game with achievements (Steam ones, as in Game options)
-                if (steamAppIdOf(shown.id) != null) {
+                if (achievementAppIdOf(shown.id, shown.meta) != null) {
                     ActionPill(
                         "",
                         focus,
@@ -1138,8 +1178,10 @@ private fun GameBlock(
                     )
                 }
             }
-            Spacer(Modifier.height(26.su))
-            StatRow(spotlightStats(shown, sourcePackage(shown.entry.source), rememberGameNativeVerdict(compat, shown.id)))
+            if (showStats) {
+                Spacer(Modifier.height(26.su))
+                StatRow(spotlightStats(shown, sourcePackage(shown.entry.source), rememberGameNativeVerdict(compat, shown.id)), Modifier.testTag(SPOTLIGHT_STATS_TAG))
+            }
         }
     }
 }
@@ -1148,7 +1190,7 @@ private fun GameBlock(
 internal fun spotlightStats(game: GameView, sourcePackage: String?, compat: dev.odinportal.lumen.core.library.GameNativeVerdict?): List<Stat> = listOfNotNull(
     Stat("Playtime", formatPlaytime(game.entry.totalPlayMillis)),
     Stat("Last played", formatLastPlayed(game.entry.lastPlayedAtMillis)),
-    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM]),
+    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM], game.entry.id),
     compatibilityStat(compat),
 )
 
@@ -1158,8 +1200,8 @@ private const val LOGO_MAX_WIDTH = 620f
 private const val LOGO_CARD_GAP = 16f
 
 /** How tall a logo of [aspect] (width / height) is drawn, fitted into [maxHeight] x [maxWidth] su. */
-internal fun logoDrawnHeight(aspect: Float, maxHeight: Float, maxWidth: Float): Float =
-    if (aspect <= 0f) maxHeight else minOf(maxHeight, maxWidth / aspect)
+internal fun logoDrawnHeight(aspect: Float, maxHeight: Float, maxWidth: Float, coverage: Float = dev.odinportal.lumen.home.ui.REF_COVERAGE): Float =
+    if (aspect <= 0f) maxHeight else dev.odinportal.lumen.home.ui.logoSize(aspect, maxWidth, maxHeight, coverage).second
 private const val TITLE_DELAY_MILLIS = 230L
 private const val TITLE_FADE_MILLIS = 200
 private const val STRIP_OUT_MILLIS = 140

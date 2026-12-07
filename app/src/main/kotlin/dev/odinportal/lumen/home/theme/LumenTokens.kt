@@ -249,7 +249,17 @@ object LumenSpacing {
     const val S80 = 80f
 
     const val TOP_BAR_HEIGHT = 110f
-    const val HINT_BAR_HEIGHT = 104f
+    /** The button guide's own height. */
+    const val HINT_BAR_FULL = 104f
+    /** The room the screens keep at the foot when the button guide is off (user, 2026-12-07: no big empty band). */
+    const val HINT_BAR_OFF_ROOM = 40f
+    internal val hintRoom = mutableFloatStateOf(HINT_BAR_FULL)
+
+    /**
+     * The room the screens keep at the bottom for the button guide: its height, or [HINT_BAR_OFF_ROOM] when it's off
+     * (Settings > Button guide). State: what reads it while composing follows a change.
+     */
+    val HINT_BAR_HEIGHT: Float get() = hintRoom.floatValue
     const val CHROME_MARGIN = 64f
     const val CONTENT_LEFT = 80f
     const val SPOTLIGHT_ROW_TOP = 120f
@@ -287,22 +297,45 @@ object LumenSpacing {
 class LumenShapes(private val scale: LumenScale) {
     private fun r(su: Float) = RoundedCornerShape(scale.dp(su))
 
-    val tileFace = r(14f)
-    val tileClip = r(12f)
-    val tileRing = r(19f)
-    val coverClip = r(12f)
-    val coverRing = r(16f)
-    val pill = r(26f)
+    // Sharp corners everywhere (user, 2026-12-07: "lets make all sharp ... except the cards in spotlight").
+    val tileFace = r(SHARP_SU)
+    val tileClip = r(SHARP_SU)
+    val tileRing = r(SHARP_SU)
+    val coverClip = r(SHARP_SU)
+    val coverRing = r(SHARP_SU)
+    // buttons stay pill-shaped as on the PS5 (user, 2026-12-07): round ends, so a square icon button is a circle
+    val pill = RoundedCornerShape(50)
     val hintBadge = RoundedCornerShape(50)
     val shoulderBadge = r(8f)
-    val settingsRow = r(16f)
-    val chip = r(14f)
-    val toast = r(12f)
-    val notice = r(22f)
-    val dialog = r(28f)
-    val iconTile = r(14f)
+    val settingsRow = r(SHARP_SU)
+    val chip = r(SHARP_SU)
+    val toast = r(SHARP_SU)
+    val notice = r(SHARP_SU)
+    val dialog = r(SHARP_SU)
+    val iconTile = r(SHARP_SU)
     val switchTrack = r(15f)
     val circle = RoundedCornerShape(50)
+
+    /** Spotlight's game cards keep their round corners: the one exception to the sharp look. */
+    val spotlightCardFace = r(SPOTLIGHT_CARD_SU)
+    val spotlightCardClip = r(SPOTLIGHT_CARD_CLIP_SU)
+
+    companion object {
+        /** The corner of every panel, row, button, tile and notice. */
+        const val SHARP_SU = 2f
+        const val SPOTLIGHT_CARD_SU = 14f
+        const val SPOTLIGHT_CARD_CLIP_SU = 12f
+
+        /**
+         * A [SeleneTile]'s corner: a circle (an avatar) stays one, Spotlight's cards ([keepRound]) keep [radiusSu], every
+         * other tile goes sharp.
+         */
+        fun tileRadiusSu(radiusSu: Float, widthSu: Float, heightSu: Float, keepRound: Boolean = false): Float = when {
+            keepRound -> radiusSu
+            radiusSu * 2f >= minOf(widthSu, heightSu) -> radiusSu
+            else -> minOf(radiusSu, SHARP_SU)
+        }
+    }
 }
 
 @Immutable
@@ -402,10 +435,12 @@ class LumenMotion(
     fun <T> glideTween(): FiniteAnimationSpec<T> =
         if (reduced) androidx.compose.animation.core.tween(100) else androidx.compose.animation.core.tween(GLIDE_MILLIS, easing = GlideEasing)
 
-    private companion object {
-        const val GLIDE_OMEGA = 18f
-        const val GLIDE_MILLIS = 333
-        val GlideEasing: Easing = run {
+    companion object {
+        private const val GLIDE_OMEGA = 18f
+
+        /** The row glide's length and curve; the gliding focus outline moves on them too, so it keeps pace with a row. */
+        internal const val GLIDE_MILLIS = 333
+        internal val GlideEasing: Easing = run {
             val span = GLIDE_OMEGA * GLIDE_MILLIS / 1000f
             val end = 1f - kotlin.math.exp(-span)
             Easing { t -> (1f - kotlin.math.exp(-span * t)) / end }

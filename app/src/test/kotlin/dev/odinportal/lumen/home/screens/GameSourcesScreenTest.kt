@@ -3,8 +3,10 @@ package dev.odinportal.lumen.home.screens
 import android.app.Application
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -103,8 +105,10 @@ class GameSourcesScreenTest {
     fun settingsShowsOneRowThatSummarisesAndOpensTheScreen() {
         start(destination = Destination.Settings)
         compose.showSettingsRow(SettingsKeys.GAME_SOURCES)
-        compose.onNodeWithText("Game sources").assertExists()
-        compose.onNodeWithText(GameSourcesStatus.SET_UP).assertExists()
+        // the row, under the Game sources heading of the same name
+        compose.onNode(hasText("Game sources") and hasAnyAncestor(hasTestTag(SettingsKeys.GAME_SOURCES))).assertExists()
+        // GameNative needs no folder: Lumen finds its installed games itself
+        compose.onNodeWithText(GameSourcesStatus.SET_UP).assertDoesNotExist()
         compose.onNodeWithText("Library folder").assertDoesNotExist()
         compose.onNodeWithText("GameNative folder").assertDoesNotExist()
 
@@ -121,30 +125,54 @@ class GameSourcesScreenTest {
     }
 
     @Test
-    fun aCardPerInstalledSourceAndFocusStartsOnTheFirstThatNeedsSomething() {
+    fun aRowPerInstalledSourceInGroupsAndFocusStartsOnTheFirstThatNeedsSomething() {
         start(installed = setOf(GameSource.GAMENATIVE))
         card(GameSourcesKeys.ACCESS).assertExists()
         card(GameSourcesKeys.GAMENATIVE).assertExists()
         card(GameSourcesKeys.DROIDDECK).assertDoesNotExist()
         card(GameSourcesKeys.ROMS).assertExists()
         card(GameSourcesKeys.ACCESS).assertIsSelected()
-        shown("NOT ALLOWED")
+        shown("STORAGE")
+        shown("APPS")
+        // GameNative alone needs no folder access
+        shown("OPTIONAL")
         compose.onNodeWithText(FOLDER_ACCESS_STEP).assertExists()
 
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
-        compose.onNodeWithText("Allow folder access first.").assertExists()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        shown("AUTOMATIC")
+        compose.onNodeWithText(GAMENATIVE_SYNC_OPTIONAL).assertExists()
+        // A rescans GameNative; without Lumen's accessibility service it says why it can't
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals("GameNative", controller.notice?.title)
+        // emulators: ROMs then the RomM server; streaming last
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.ROMS).assertIsSelected()
-        // PC streaming is the last card
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.ROMM).assertIsSelected()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.PC).assertIsSelected()
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.PC).assertIsSelected()
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
-        card(GameSourcesKeys.ROMS).assertIsSelected()
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        card(GameSourcesKeys.ROMM).assertIsSelected()
+    }
+
+    /** Touch: a tap selects a card (QA 2026-12-07: taps did nothing), a tap on the selected one acts like A. */
+    @Test
+    fun aTapSelectsACardAndATapOnTheSelectedOneActs() {
+        start(installed = setOf(GameSource.GAMENATIVE, GameSource.DROIDDECK))
+        shell.folderPicker.result = lumen
+        card(GameSourcesKeys.GAMENATIVE).performClick()
+        compose.waitForIdle()
         card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
+        card(GameSourcesKeys.ACCESS).performClick()
+        compose.waitForIdle()
+        card(GameSourcesKeys.ACCESS).assertIsSelected()
+        assertEquals("selecting opens nothing", emptyList<Any?>(), shell.folderPicker.initialUris)
+        card(GameSourcesKeys.ACCESS).performClick()
+        compose.waitForIdle()
+        assertEquals(lumen, shell.library.library.value)
     }
 
     @Test
@@ -156,26 +184,24 @@ class GameSourcesScreenTest {
         // the picker opens on the folder Lumen made ready; Lumen gives each source its folder in it
         assertEquals(listOf(shell.library.suggestedLibrary), shell.folderPicker.initialUris)
         assertEquals(lumen, shell.library.library.value)
-        compose.onNodeWithText("✓ ALLOWED").assertExists()
+        compose.onNodeWithText("ALLOWED").assertExists()
 
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
-        shown("NOT EXPORTING YET")
-        // (the fake names the folder it makes "gamenative"; on the device it reads Lumen/gamenative)
-        compose.onNodeWithText("In GameNative, open Settings > Interface > Frontend Sync and choose gamenative.").assertExists()
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(listOf("test.gamenative"), shell.systemActions.openedApps)
+        // no sync files: still automatic, nothing to set up in GameNative
+        shown("AUTOMATIC")
+        compose.onNodeWithText(GAMENATIVE_SYNC_OPTIONAL).assertExists()
 
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithText("In DroidDeck, press Frontend files at the top of the Games page and choose droiddeck.").assertExists()
-        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_UP)
 
         // the player turns Frontend Sync on in GameNative and comes back: Lumen rescans and the card flips
         val refreshes = shell.library.refreshCount
         compose.runOnUiThread { shell.library.replaceAll(listOf(fakeGame(1)) + (2..22).map { fakeGame(it, GameSource.GAMENATIVE) }) }
         leaveAndComeBack()
         assertTrue("coming back rescans", shell.library.refreshCount > refreshes)
-        compose.onNodeWithText("✓ CONNECTED · 21 GAMES").assertExists()
+        compose.onNodeWithText("AUTOMATIC · 21 GAMES").assertExists()
     }
 
     @Test
@@ -196,7 +222,7 @@ class GameSourcesScreenTest {
         shell.library.lostAccess.clear()
         leaveAndComeBack()
         notShown("ACCESS LOST")
-        shown("NOT EXPORTING YET")
+        shown("AUTOMATIC")
     }
 
     @Test
@@ -205,7 +231,7 @@ class GameSourcesScreenTest {
         val roms = "content://com.android.externalstorage.documents/tree/primary%3AROMs"
         start(installed = emptySet(), prepare = { library.suggestedRoms = found })
         shell.folderPicker.result = roms
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.ROMS).assertIsSelected()
         shown("FOUND")
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -223,25 +249,22 @@ class GameSourcesScreenTest {
             )
         }
         compose.waitForIdle()
-        compose.onNodeWithText("✓ 2 SYSTEMS · 3 GAMES").assertExists()
+        compose.onNodeWithText("2 SYSTEMS · 3 GAMES").assertExists()
     }
 
+    /** Each source's folder by hand, from its panel: Right goes to the buttons, Left back to the list. */
     @Test
-    fun advancedHoldsEachFolderToChooseOrClearByHand() {
+    fun thePanelChoosesOrClearsTheSourcesFolderByHand() {
         start(prepare = { library.library.value = lumen })
-        compose.onNodeWithTag(GameSourcesKeys.folder(GameSourcesKeys.GAMENATIVE)).assertDoesNotExist()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithTag(GameSourcesKeys.ADVANCED).assertIsSelected()
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithText("Library folder").assertExists()
-        compose.onNodeWithText("ROMs folder").assertExists()
-        compose.onNodeWithTag(GameSourcesKeys.folder(GameSourcesKeys.DROIDDECK)).assertDoesNotExist()
+        card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
+        compose.onNodeWithText("Not set").assertExists()
+        compose.onNodeWithTag(GameSourcesKeys.button(GameSourcesKeys.CLEAR)).assertDoesNotExist()
 
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag(GameSourcesKeys.button(GameSourcesKeys.PRIMARY)).assertIsSelected()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithTag(GameSourcesKeys.folder(GameSourcesKeys.ACCESS)).assertIsSelected()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        val row = compose.onNodeWithTag(GameSourcesKeys.folder(GameSourcesKeys.GAMENATIVE))
-        row.assertIsSelected()
+        compose.onNodeWithTag(GameSourcesKeys.button(GameSourcesKeys.CHOOSE)).assertIsSelected()
 
         // cancelling the picker changes nothing
         shell.folderPicker.result = null
@@ -255,29 +278,27 @@ class GameSourcesScreenTest {
         assertEquals(picked, shell.library.folder.value)
         compose.onNodeWithText("GameNative/Frontend").assertExists()
 
-        // X clears it; focus stays on the row
-        press(KeyEvent.KEYCODE_BUTTON_X)
+        // Clear appears once a folder is set
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithTag(GameSourcesKeys.button(GameSourcesKeys.CLEAR)).assertIsSelected()
+        press(KeyEvent.KEYCODE_BUTTON_A)
         assertNull(shell.library.folder.value)
-        row.assertIsSelected()
 
-        // Up walks back to Advanced, then to the card focused before
-        repeat(2) { press(KeyEvent.KEYCODE_DPAD_UP) }
-        compose.onNodeWithTag(GameSourcesKeys.ADVANCED).assertIsSelected()
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // Left goes back to the list, on the same source
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
         card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
-        compose.onNodeWithTag(GameSourcesKeys.ADVANCED).assertIsNotSelected()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        card(GameSourcesKeys.ACCESS).assertIsSelected()
     }
 
     @Test
     fun noPickerSaysSo() {
         start(prepare = { library.library.value = lumen })
         shell.folderPicker.available = false
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        // folder access is allowed: its A changes the folder, through the picker
+        card(GameSourcesKeys.ACCESS).assertIsSelected()
         press(KeyEvent.KEYCODE_BUTTON_A)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithText("Couldn't open the folder picker").assertExists()
+        compose.onNodeWithText("No folder picker").assertExists()
     }
 
     @Test

@@ -8,7 +8,12 @@ import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import dev.odinportal.lumen.core.settings.ArtBookPanelArt
+import dev.odinportal.lumen.core.settings.ArtBookSpeed
 import dev.odinportal.lumen.core.settings.IdleScreenAfter
+import dev.odinportal.lumen.core.settings.LibraryBackground
+import dev.odinportal.lumen.core.settings.LibraryTileNames
+import dev.odinportal.lumen.core.settings.LibraryTileSize
 import dev.odinportal.lumen.core.settings.NoticeTime
 import dev.odinportal.lumen.core.settings.NotificationSettings
 import dev.odinportal.lumen.core.settings.SpotlightSettings
@@ -81,6 +86,8 @@ class SpotlightNotificationSettingsRowsTest {
     private val ui: UiSettings get() = shell.settings.state.value
 
     private fun openGroup(group: SettingsGroup) {
+        // the groups stop at their ends: up to the top, then down to it
+        repeat(SettingsGroup.entries.size) { if (focused() != group.key) press(KeyEvent.KEYCODE_DPAD_UP) }
         repeat(SettingsGroup.entries.size) { if (focused() != group.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         assertEquals(group.key, focused())
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -89,6 +96,12 @@ class SpotlightNotificationSettingsRowsTest {
     private fun down(expected: String) {
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertEquals(expected, focused())
+    }
+
+    /** Down until [key] has the focus (rows of the long Home Screen group). */
+    private fun downTo(key: String) {
+        repeat(60) { if (focused() != key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertEquals(key, focused())
     }
 
     /** A on a choice opens its list; [steps] down (or up) and A picks. */
@@ -102,8 +115,9 @@ class SpotlightNotificationSettingsRowsTest {
 
     @Test
     fun everySpotlightRowIsReachedAndSetWithTheController() {
-        openGroup(SettingsGroup.SPOTLIGHT)
-        assertEquals("spotlight_order", focused())
+        // a section of Home Screen (user, 2026-12-07)
+        openGroup(SettingsGroup.START_UP)
+        downTo("spotlight_order")
 
         // no "Start on the first game" row: Spotlight always opens on a game now (user, 2026-12-05)
         compose.onNodeWithTag("spotlight_start_first_game").assertDoesNotExist()
@@ -115,6 +129,19 @@ class SpotlightNotificationSettingsRowsTest {
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals("stops at its end", 100, ui.spotlight.backgroundShade)
         assertEquals(SpotlightSettingsKeys.BACKGROUND_SHADE, focused())
+
+        down(SpotlightSettingsKeys.ACHIEVEMENTS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.spotlight.achievements)
+        down(SpotlightSettingsKeys.STATS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.spotlight.stats)
+        down(SpotlightSettingsKeys.SCREENSHOTS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.spotlight.screenshots)
+        down(SpotlightSettingsKeys.TRAILER_DELAY)
+        pick(2)
+        assertEquals(TrailerDelay.NEVER, ui.spotlight.trailerDelay)
 
         // no Idle screen row (the screensaver is off, user 2026-12-05)
         compose.onNodeWithTag(SpotlightSettingsKeys.IDLE_SCREEN).assertDoesNotExist()
@@ -135,39 +162,83 @@ class SpotlightNotificationSettingsRowsTest {
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(ui.spotlight.cardPictures)
 
-        down(SpotlightSettingsKeys.TRAILER_DELAY)
-        pick(2)
-        assertEquals(TrailerDelay.NEVER, ui.spotlight.trailerDelay)
-
-        // the last row: Down stays
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals(SpotlightSettingsKeys.TRAILER_DELAY, focused())
+        // the next layout's section follows
+        down(GridSettingsKeys.TILE_SIZE)
     }
 
     @Test
-    fun everyLibraryRowIsReachedAndSetWithTheController() {
-        openGroup(SettingsGroup.LIBRARY)
-        assertEquals(SettingsKeys.COLLECTION_ORDER, focused())
+    fun everyLibraryShelfAndArtBookRowIsReachedAndSetWithTheController() {
+        openGroup(SettingsGroup.START_UP)
+        downTo(SettingsKeys.COLLECTION_ORDER)
         pick(1)
         assertEquals(dev.odinportal.lumen.home.shell.CollectionOrder.entries[1], shell.preferences.collectionOrder.value)
 
-        down(LibrarySettingsKeys.TRAILERS)
+        // Library
+        downTo(GridSettingsKeys.TILE_SIZE)
+        pick(-1)
+        assertEquals(LibraryTileSize.SMALL, ui.gameLibrary.tileSize)
+        down(GridSettingsKeys.NAMES)
+        pick(1)
+        assertEquals(LibraryTileNames.ALWAYS, ui.gameLibrary.names)
+        down(GridSettingsKeys.BACKGROUND)
+        pick(1)
+        assertEquals(LibraryBackground.GAME_ART, ui.gameLibrary.background)
+        down(GridSettingsKeys.DIM)
         press(KeyEvent.KEYCODE_BUTTON_A)
-        assertFalse(ui.library.trailers)
+        assertFalse(ui.gameLibrary.dimNotInstalled)
+
+        // Shelf
+        down(LibrarySettingsKeys.LOGOS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.library.logos)
+        down(LibrarySettingsKeys.STATS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.library.stats)
         down(LibrarySettingsKeys.GENRES)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(ui.library.genres)
         down(LibrarySettingsKeys.ACHIEVEMENTS)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(ui.library.achievements)
+        down(LibrarySettingsKeys.TRAILERS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.library.trailers)
 
-        // the last row: Down stays
+        // Art Book
+        down(ArtBookSettingsKeys.PANEL_ART)
+        pick(1)
+        assertEquals(ArtBookPanelArt.GAMES, ui.artBook.panelArt)
+        down(ArtBookSettingsKeys.LOGOS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.artBook.logos)
+        down(ArtBookSettingsKeys.SPEED)
+        pick(1)
+        assertEquals(ArtBookSpeed.FAST, ui.artBook.speed)
+        down(ArtBookSettingsKeys.SOURCES)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.artBook.sources)
+        down(ArtBookSettingsKeys.SYSTEMS)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFalse(ui.artBook.systems)
+
+        // the last row: Down goes round to the first (user, 2026-12-07)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals(LibrarySettingsKeys.ACHIEVEMENTS, focused())
+        assertEquals("use_as_home", focused())
         assertEquals(
-            setOf(LibrarySettingsKeys.TRAILERS, LibrarySettingsKeys.GENRES, LibrarySettingsKeys.ACHIEVEMENTS),
+            setOf(
+                GridSettingsKeys.TILE_SIZE, GridSettingsKeys.NAMES, GridSettingsKeys.BACKGROUND, GridSettingsKeys.DIM,
+                LibrarySettingsKeys.LOGOS, LibrarySettingsKeys.STATS, LibrarySettingsKeys.TRAILERS, LibrarySettingsKeys.GENRES,
+                LibrarySettingsKeys.ACHIEVEMENTS, ArtBookSettingsKeys.PANEL_ART, ArtBookSettingsKeys.LOGOS, ArtBookSettingsKeys.SPEED,
+                ArtBookSettingsKeys.SOURCES, ArtBookSettingsKeys.SYSTEMS,
+            ),
             changedSpotlightAndNotifications(ui),
         )
+
+        compose.runOnUiThread { resetLumenSettings(controller) }
+        compose.waitForIdle()
+        assertEquals(dev.odinportal.lumen.core.settings.GameLibrarySettings(), ui.gameLibrary)
+        assertEquals(dev.odinportal.lumen.core.settings.ArtBookSettings(), ui.artBook)
+        assertEquals(dev.odinportal.lumen.core.settings.LibrarySettings(), ui.library)
     }
 
     @Test
@@ -192,6 +263,8 @@ class SpotlightNotificationSettingsRowsTest {
         compose.onNodeWithText("All games").assertExists()
         pick(1)
         assertEquals(HomeFilter.FAVOURITES.name, prefs.homeStartFilter.value)
+
+        down(SettingsKeys.COLLECTION_ORDER)
 
         down(SettingsKeys.START_UP_ANIMATION)
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -295,7 +368,8 @@ class SpotlightNotificationSettingsRowsTest {
             ),
             changedSpotlightAndNotifications(ui),
         )
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // Settings opens on Home Screen; Changed is up past Users and Accounts and Accessibility
+        repeat(SettingsGroup.entries.size) { if (focused() != SettingsGroup.CHANGED.key) press(KeyEvent.KEYCODE_DPAD_UP) }
         assertEquals(SettingsGroup.CHANGED.key, focused())
         // Spotlight's come first under Changed, under its name
         compose.onNodeWithTag(SpotlightSettingsKeys.card(SpotlightCard.SURPRISE)).assertExists()
@@ -313,7 +387,9 @@ class SpotlightNotificationSettingsRowsTest {
 
     @Test
     fun whoIsPlayingShowsOnceTwoPeoplePlayAndTurnsTheQuestionOff() {
-        openGroup(SettingsGroup.START_UP)
+        // with the profiles in Users and Accounts (user, 2026-12-07)
+        assertEquals(SettingsGroup.ACCOUNTS, settingsGroupOf(SettingsKeys.WHO_AT_START))
+        openGroup(SettingsGroup.ACCOUNTS)
         compose.onNodeWithTag(SettingsKeys.WHO_AT_START).assertDoesNotExist()
 
         compose.runOnUiThread { kotlinx.coroutines.runBlocking { controller.profiles.add("Player 2", "selene") } }
@@ -347,7 +423,7 @@ class SpotlightNotificationSettingsRowsTest {
             SettingsItem.Toggle(NotificationSettingsKeys.SOUND, "Notification sound", checked = true, onToggle = {}),
         )
         assertEquals(listOf(SpotlightSettingsKeys.card(SpotlightCard.NEWS)), findSettings(items, "news").map { it.key })
-        assertEquals("Spotlight · Cards", findSettings(items, "news card").single().where)
+        assertEquals("Home Screen · Spotlight cards", findSettings(items, "news card").single().where)
         assertEquals("Notifications", findSettings(items, "notification sound").single().where)
     }
 }

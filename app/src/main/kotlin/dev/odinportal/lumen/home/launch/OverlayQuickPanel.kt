@@ -122,7 +122,8 @@ internal class OverlayQuickPanel(
                 if (!visual.leaving) {
                     alpha.animateTo(1f, androidx.compose.animation.core.tween(if (settings.reducedMotion) 0 else ENTER_MS, easing = LumenEasing.CubicOut))
                 } else {
-                    alpha.animateTo(0f, androidx.compose.animation.core.tween(if (settings.reducedMotion) 0 else EXIT_MS, easing = LumenEasing.CubicOut))
+                    // fades out in place, as every modal ([dev.odinportal.lumen.home.ui.ModalMotion])
+                    alpha.animateTo(0f, androidx.compose.animation.core.tween(if (settings.reducedMotion) 0 else EXIT_MS, easing = dev.odinportal.lumen.home.ui.ModalMotion.ExitEasing))
                     main.post { if (shown === current) removeNow() }
                 }
             }
@@ -136,7 +137,8 @@ internal class OverlayQuickPanel(
                     clock = clock,
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         this.alpha = alpha.value
-                        translationX = -(1f - alpha.value) * size.width * slide
+                        // only coming in from its edge: leaving, it doesn't move
+                        translationX = if (visual.leaving) 0f else -(1f - alpha.value) * size.width * slide
                     },
                 )
             }
@@ -294,8 +296,8 @@ internal class OverlayQuickPanel(
 
     private companion object {
         const val TAG = "LumenQuickPanel"
-        const val ENTER_MS = 200
-        const val EXIT_MS = 140
+        const val ENTER_MS = dev.odinportal.lumen.home.ui.ModalMotion.ENTER_MILLIS
+        const val EXIT_MS = dev.odinportal.lumen.home.ui.ModalMotion.EXIT_MILLIS
         const val REMOVE_GRACE_MS = 200L
         const val VOLUME_SETTLE_MS = 120L
 

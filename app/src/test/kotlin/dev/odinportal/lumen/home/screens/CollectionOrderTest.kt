@@ -58,9 +58,9 @@ class CollectionOrderTest {
 
     @Test
     fun theCollectionViewFollowsItsOrderAndSpotlightIgnoresIt() {
-        assertEquals("Name by default", listOf("alpha", "Beta", "Delta", "Gamma"), titles(homeOrder(games, HomeMode.LIBRARY)))
+        assertEquals("Name by default", listOf("alpha", "Beta", "Delta", "Gamma"), titles(homeOrder(games, HomeMode.SHELF)))
         for (order in CollectionOrder.entries) {
-            assertEquals(titles(collectionSorted(games, order)), titles(homeOrder(games, HomeMode.LIBRARY, collectionOrder = order)))
+            assertEquals(titles(collectionSorted(games, order)), titles(homeOrder(games, HomeMode.SHELF, collectionOrder = order)))
             assertEquals(
                 titles(homeOrder(games, HomeMode.SPOTLIGHT, SpotlightOrder.NAME)),
                 titles(homeOrder(games, HomeMode.SPOTLIGHT, SpotlightOrder.NAME, collectionOrder = order)),
@@ -117,9 +117,9 @@ class CollectionOrderTest {
 
     @Test
     fun theSettingsSitWhereExpected() {
-        // the Collection view's own group, first in it (owner, 2026-12-06)
-        assertEquals(SettingsGroup.LIBRARY, settingsGroupOf(SettingsKeys.COLLECTION_ORDER))
-        assertEquals(SettingsKeys.COLLECTION_ORDER, SETTINGS_LAYOUT.getValue(SettingsGroup.LIBRARY).first().keys.first())
+        // shared by Library, Shelf and Art Book: in Home Screen's own section (user, 2026-12-07)
+        assertEquals(SettingsGroup.START_UP, settingsGroupOf(SettingsKeys.COLLECTION_ORDER))
+        assertEquals("Home", settingsSectionOf(SettingsKeys.COLLECTION_ORDER))
         assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.COLLECTIONS))
         assertEquals("Collections", settingsSectionOf(SettingsKeys.COLLECTIONS))
     }

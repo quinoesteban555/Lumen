@@ -60,7 +60,7 @@ class LongTitleTest {
 
     @Test
     fun collection() {
-        start(HomeMode.LIBRARY)
+        start(HomeMode.SHELF)
         assertTitleOnScreen("Collection")
     }
 
@@ -72,13 +72,13 @@ class LongTitleTest {
 
     @Test
     fun details() {
-        start(HomeMode.LIBRARY, Destination.Details("g1"))
+        start(HomeMode.SHELF, Destination.Details("g1"))
         assertTitleOnScreen("Details")
     }
 
     @Test
     fun gameOptions() {
-        start(HomeMode.LIBRARY, Destination.GameOptions("g1"))
+        start(HomeMode.SHELF, Destination.GameOptions("g1"))
         assertTitleOnScreen("Game options")
     }
 

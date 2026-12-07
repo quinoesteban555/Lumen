@@ -21,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.layout.layout
 import dev.odinportal.lumen.home.shell.ProfileManager
 import androidx.compose.runtime.setValue
@@ -37,7 +36,7 @@ import dev.odinportal.lumen.home.shell.Profile
 import dev.odinportal.lumen.home.shell.ShellController
 import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.su
-import dev.odinportal.lumen.home.ui.LText
+import dev.odinportal.lumen.home.ui.LText
 
 private const val MAX_NAME = 16
 
@@ -172,7 +171,7 @@ internal fun ProfileStepDots(step: Int, modifier: Modifier = Modifier) {
                         val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
                         layout(w, placeable.height) { placeable.place(0, 0) }
                     }
-                    .background(colors.inkAt(if (on) 1f else 0.3f), RoundedCornerShape(4.su)),
+                    .background(colors.inkAt(if (on) 1f else 0.3f), Lumen.shapes.chip),
             )
         }
     }

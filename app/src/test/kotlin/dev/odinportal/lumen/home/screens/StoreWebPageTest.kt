@@ -2,6 +2,8 @@ package dev.odinportal.lumen.home.screens
 
 import android.app.Application
 import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -33,7 +35,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
-/** Selene's X Web page on a Store game's page: a second pill when the main one opens the store's app, not the browser. */
+/** Web page on a Store game's page: a second button when the main one opens the store's app, not the browser; A opens it once focused. */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w832dp-h468dp-land-xhdpi")
 class StoreWebPageTest {
@@ -99,13 +101,20 @@ class StoreWebPageTest {
         }
     }
 
+    /** User, 2026-12-07: no letter inside the buttons, so no X shortcut either; A on the focused button is the way. */
     @Test
-    fun xOpensTheGamesPageInTheBrowserWhenItsStoreAppTakesTheLink() {
+    fun xDoesNothingAndAOnTheFocusedWebPageOpensIt() {
         start(opensInSteam = true)
         awaitWebPill()
         press(KeyEvent.KEYCODE_BUTTON_X)
+        assertTrue("X is not a shortcut", shell.systemActions.openedInBrowser.isEmpty())
+        assertTrue(shell.systemActions.openedUrls.isEmpty())
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag(STORE_GAME_WEB_TAG).assertIsSelected()
+        compose.onNodeWithTag(STORE_GAME_MAIN_TAG).assertIsNotSelected()
+        press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(listOf(game.link), shell.systemActions.openedInBrowser)
-        assertTrue("the main pill's link isn't opened", shell.systemActions.openedUrls.isEmpty())
+        assertTrue("the main button's link isn't opened", shell.systemActions.openedUrls.isEmpty())
     }
 
     @Test

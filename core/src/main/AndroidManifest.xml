@@ -21,6 +21,8 @@
         </intent>
         <package android:name="app.gamenative" />
         <package android:name="com.limelight" />
+        <package android:name="com.limelight.noir" />
+        <package android:name="com.limelight.root.noir" />
         <package android:name="com.droiddeck.launcher" />
         <package android:name="com.kei.pulse" />
         <package android:name="com.aure.clustertune" />

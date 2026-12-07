@@ -4,7 +4,7 @@ import dev.odinportal.lumen.core.library.DiscoveredGame
 import dev.odinportal.lumen.core.library.GameIds
 import dev.odinportal.lumen.core.library.Integrations
 import dev.odinportal.lumen.core.library.MoonlightSource
-import dev.odinportal.lumen.core.steam.OwnedSteamGame
+import dev.odinportal.lumen.core.steam.SteamClientApp
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -29,6 +29,8 @@ data class HostApp(
     val detached: List<String>,
     val remoteSession: Boolean,
     val lumenSteamAppId: Int?,
+    /** The game file or executable of an app Lumen added from the PC's folders ([PcHostApi.FOLDER_MARKER]). */
+    val lumenFolderPath: String? = null,
 )
 
 data class HostApps(val hostUuid: String?, val hostName: String?, val apps: List<HostApp>)
@@ -39,6 +41,9 @@ object PcHostApi {
 
     /** A key Lumen adds to the apps it creates: Sunshine and Apollo keep unknown keys as they are. */
     const val MARKER = "lumen-steam-appid"
+
+    /** The key on apps Lumen added from the PC's folders: the game's path ([FolderToHost]). */
+    const val FOLDER_MARKER = "lumen-folder-game"
 
     /** How far `/serverinfo` and `/api/apps` answers are read. */
     const val MAX_SERVERINFO_BYTES = 64 * 1024
@@ -82,6 +87,7 @@ object PcHostApi {
             detached = detached,
             remoteSession = app.has("remote-session"),
             lumenSteamAppId = app.opt(MARKER)?.toString()?.trim()?.toIntOrNull()?.takeIf { it > 0 },
+            lumenFolderPath = app.optNonBlank(FOLDER_MARKER),
         )
     }
 
@@ -121,12 +127,26 @@ object PcHostApi {
  * Picture and Playnite. They come in hidden (Settings > Hidden games shows them again); apps Lumen added never are.
  */
 object HostAppRules {
-    private val UTILITY_NAMES = setOf(
+    private val UTILITY_NAMES by lazy { BASE_NAMES + ADDED_IN_1 }
+    private val BASE_NAMES = setOf(
         "desktop", "steam big picture", "big picture", "steam", "playnite", "playnite (fullscreen)", "playnite fullscreen",
         "sleep pc", "sleep", "shutdown pc", "shut down pc", "shutdown", "restart pc", "reboot pc", "restart", "hibernate",
         "hibernate pc", "lock pc", "log off", "sign out", "remote input", "remote monitor", "virtual desktop",
         "terminate", "input only", "launchbox", "launchbox big box", "big box", "gog galaxy", "epic games launcher",
     )
+
+    /** Tools and store launchers a Playnite library brings along (user, 2026-12-07): rules version 1. */
+    private val ADDED_IN_1 = setOf(
+        "lossless scaling", "wallpaper engine", "riot games", "riot client", "battle.net", "ea app", "ubisoft connect",
+        "xbox", "xbox app", "msi afterburner", "rivatuner statistics server", "discord",
+    )
+
+    /** Bumped with every name added, so apps already imported before a name was known are hidden once ([addedSince]). */
+    const val VERSION = 1
+
+    /** Whether [app] is a utility only by a name added after rules [version]: such apps hide once, even if seen before. */
+    fun addedSince(version: Int, app: HostApp): Boolean =
+        version < 1 && app.lumenSteamAppId == null && app.name.trim().lowercase() in ADDED_IN_1
     private val POWER_COMMAND = Regex("""(^|[\s\\/"])(shutdown(\.exe)?\s+/[srhl]|rundll32(\.exe)?\s+powrprof|psshutdown|systemctl\s+(suspend|poweroff|reboot)|pmset\s+sleepnow)""", RegexOption.IGNORE_CASE)
 
     fun isUtility(app: HostApp): Boolean {
@@ -140,19 +160,49 @@ object HostAppRules {
     }
 }
 
+/** Adding the games found in the PC's folders ([PcFolderScan]) to the host. */
+object FolderToHost {
+    /**
+     * A detached app (the game keeps running if the stream ends, so nothing unsaved is lost), started from its folder,
+     * with Lumen's marker; `index` -1 and no uuid: always a new app.
+     */
+    fun body(game: FolderGame): String = JSONObject()
+        .put("name", game.name.replace(Regex("[\\u0000-\\u001f]"), "").trim().take(120))
+        .put("detached", JSONArray().put(game.command))
+        .put("working-dir", game.workingDir)
+        .put("index", -1)
+        .put(PcHostApi.FOLDER_MARKER, game.path)
+        .toString()
+
+    /** The found games to add: not on the host yet, and never added by Lumen before (one deleted there stays deleted). */
+    fun plan(found: List<FolderGame>, apps: List<HostApp>, addedBefore: Set<String>): List<FolderGame> {
+        val onHost = apps.mapNotNull { it.lumenFolderPath?.lowercase() }.toSet()
+        val before = addedBefore.map { it.lowercase() }.toSet()
+        return found.filter { it.path.lowercase() !in onHost && it.path.lowercase() !in before }
+    }
+}
+
 /** One Steam game to add to the host. */
 data class SteamAppToAdd(val appId: Int, val name: String)
 
 /**
- * Adding the player's Steam games to the host: games with playtime (Lumen can't see what's on the PC) the host doesn't have
- * yet. A game counts as there when an app starts it (`steam://rungameid/<id>`), carries Lumen's marker for it, or has its
- * name. Games Lumen added before are never added again, even after the player deleted them on the host.
+ * Adding the Steam games installed on the PC to the host (user, 2026-12-06: not every owned game is installed): installed
+ * games ([SteamClientApp], from the PC's own Steam client) the host doesn't have yet. A game counts as there when an app
+ * starts it (`steam://rungameid/<id>`), carries Lumen's marker for it, or has its name. Games Lumen added before are never
+ * added again, even after the player deleted them on the host, unless Lumen itself removed them as uninstalled.
  */
 object SteamToHost {
     const val MAX_PER_RUN = 200
     private val RUN_GAME_ID = Regex("""steam://rungameid/(\d+)""", RegexOption.IGNORE_CASE)
 
-    fun plan(owned: List<OwnedSteamGame>, apps: List<HostApp>, addedBefore: Set<Int>): List<SteamAppToAdd> {
+    /** Steamworks Common Redistributables, Steam Linux Runtimes, Proton versions, SteamVR and the Steamworks SDK redist. */
+    private val NOT_GAMES = setOf(
+        228980, 1070560, 1391110, 1628350, 250820, 1007, 1826330, 1161040,
+        858280, 930400, 961940, 996510, 1054830, 1113280, 1245040, 1420170, 1493710, 1580130, 1887720, 2180100, 2348590, 2805730,
+    )
+    private val NOT_GAME_NAME = Regex("""^(proton\b|steam linux runtime|steamworks\b|steamvr\b)|redistributable""", RegexOption.IGNORE_CASE)
+
+    fun plan(installed: List<SteamClientApp>, apps: List<HostApp>, addedBefore: Set<Int>): List<SteamAppToAdd> {
         val onHost = buildSet {
             apps.forEach { app ->
                 app.lumenSteamAppId?.let(::add)
@@ -162,15 +212,42 @@ object SteamToHost {
             }
         }
         val names = apps.map { normalize(it.name) }.toSet()
-        return owned
+        return installed
             .asSequence()
-            .filter { it.playtimeForeverMinutes > 0 && it.name.isNotBlank() }
-            .filter { it.appId !in onHost && it.appId !in addedBefore && normalize(it.name) !in names }
-            .sortedWith(compareByDescending<OwnedSteamGame> { it.lastPlayedEpochSeconds }.thenByDescending { it.playtimeForeverMinutes })
+            .filter(::isGame)
+            .filter { it.appId !in onHost && it.appId !in addedBefore && normalize(it.name.orEmpty()) !in names }
             .distinctBy { it.appId }
+            .map { SteamAppToAdd(it.appId, cleanName(it.name.orEmpty())) }
+            .sortedBy { it.name.lowercase() }
             .take(MAX_PER_RUN)
-            .map { SteamAppToAdd(it.appId, cleanName(it.name)) }
             .toList()
+    }
+
+    /**
+     * A game, not a tool: Steam's type when it sends one ("game"), never a known runtime or redistributable, never a name
+     * the host rules treat as a utility (Steam, Playnite…), and it must have a name to show.
+     */
+    fun isGame(app: SteamClientApp): Boolean {
+        val name = app.name?.let(::cleanName).orEmpty()
+        if (name.isEmpty() || normalize(name).isEmpty()) return false
+        if (app.appType != null && app.appType != "game") return false
+        if (app.appId in NOT_GAMES || NOT_GAME_NAME.containsMatchIn(name)) return false
+        return !HostAppRules.isUtility(HostApp(name, null, null, null, emptyList(), remoteSession = false, lumenSteamAppId = null))
+    }
+
+    /**
+     * Lumen's apps on the host whose game is no longer installed on the PC: only apps with Lumen's marker, only with a
+     * uuid no other app shares (Apollo deletes by uuid), and nothing when the PC's list is empty (more likely a bad
+     * answer than a PC with no games).
+     */
+    fun stale(installed: List<SteamClientApp>, apps: List<HostApp>): List<HostApp> {
+        if (installed.isEmpty()) return emptyList()
+        val installedIds = installed.map { it.appId }.toSet()
+        val uuids = apps.mapNotNull { it.uuid }.groupingBy { it }.eachCount()
+        return apps.filter { app ->
+            val id = app.lumenSteamAppId
+            id != null && id !in installedIds && app.uuid != null && uuids[app.uuid] == 1
+        }
     }
 
     /**

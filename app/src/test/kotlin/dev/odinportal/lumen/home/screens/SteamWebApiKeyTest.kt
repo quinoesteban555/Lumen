@@ -86,8 +86,8 @@ class SteamWebApiKeyTest {
     @Test
     fun theRowSitsUnderTheSteamAccountAndTheDpadOpensIt() {
         start()
-        repeat(12) { if (focusedTag() != SettingsGroup.GAMES.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
-        assertEquals(SettingsGroup.GAMES.key, focusedTag())
+        repeat(12) { if (focusedTag() != SettingsGroup.ACCOUNTS.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertEquals(SettingsGroup.ACCOUNTS.key, focusedTag())
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals(SettingsKeys.STEAM_ACCOUNT, focusedTag())
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -108,7 +108,7 @@ class SteamWebApiKeyTest {
     @Test
     fun aSignInSteamNoLongerRenewsAsksToSignInAgainAndAOpensTheQrCode() {
         start(FakeSteamAccount(SteamAccountState.SignedIn("gaben", "76561198000000001", gameCount = 3, signInAgain = true)))
-        repeat(12) { if (focusedTag() != SettingsGroup.GAMES.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(12) { if (focusedTag() != SettingsGroup.ACCOUNTS.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         assertEquals(SettingsKeys.STEAM_ACCOUNT, focusedTag())
         compose.onNode(hasText("Sign in again") and hasAnyAncestor(hasTestTag(SettingsKeys.STEAM_ACCOUNT))).assertExists()
@@ -125,10 +125,12 @@ class SteamWebApiKeyTest {
         val at = java.time.LocalDate.of(2027, 6, 3).atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
         start(FakeSteamAccount(SteamAccountState.SignedIn("gaben", "76561198000000001", gameCount = 3, signInByMillis = at)))
         compose.showSettingsRow(SettingsKeys.STEAM_ACCOUNT)
+        // a row's caption shows while it is focused
+        compose.focusSettingsRow(SettingsKeys.STEAM_ACCOUNT)
 
         val text = "Sign in to Steam again by 3 June 2027 to keep achievements up to date."
         compose.onNode(hasText(text) and hasAnyAncestor(hasTestTag(SettingsKeys.STEAM_ACCOUNT))).assertExists()
-        assertEquals("said once as a notice too", text, controller.notice?.body)
+        assertEquals("said once as a notice too, briefly", "Sign in by 3 Jun", controller.notice?.body)
         compose.onNode(hasText("gaben") and hasAnyAncestor(hasTestTag(SettingsKeys.STEAM_ACCOUNT))).assertExists()
     }
 

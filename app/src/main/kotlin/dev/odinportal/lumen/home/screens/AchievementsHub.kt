@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.home.screens
 
 import dev.odinportal.lumen.core.diagnostics.LumenLog
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.shell.LocalInputDispatch
 import dev.odinportal.lumen.home.shell.swipeSteps
 import dev.odinportal.lumen.home.shell.tapToFocus
@@ -338,7 +339,7 @@ fun AchievementsHubScreen(controller: ShellController, entry: BackStackEntry) {
             val refused = state.playerError
             val signInBy = (account as? SteamAccountState.SignedIn)?.signInByMillis
             val line = when {
-                account !is SteamAccountState.SignedIn -> "Sign in to Steam (Settings > Games) to see them."
+                account !is SteamAccountState.SignedIn -> "Sign in to Steam (Settings > Users and Accounts) to see them."
                 state.running -> "Checking your games… ${state.checked} of ${state.total}"
                 refused != null -> dev.odinportal.lumen.core.steam.SteamPlayerErrors.line(refused)
                 sets.isEmpty() -> "None of your Steam games has achievements yet."
@@ -505,19 +506,19 @@ private fun HubGameRow(set: AchievementSet, game: GameView?, on: Boolean, k: Flo
     val colors = Lumen.colors
     val type = Lumen.typography
     val scale = Lumen.scale
-    val shape = RoundedCornerShape((18f * k).su)
+    val shape = Lumen.shapes.settingsRow
     Row(
         modifier
             .testTag("$HUB_ROW_TAG${set.gameId}")
             .fillMaxWidth()
             .height((HUB_ROW_HEIGHT * k).su)
             .background(colors.glassAt(if (on) 0.9f else 0.55f), shape)
-            .border(scale.strokeDp(2f), if (on) colors.focus else Color.Transparent, shape)
+            .focusGlow(on, fill = false)
             // Selene's padding, inside its 2-wide edge
             .padding(start = (16f * k).su, end = (28f * k).su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size((96f * k).su).clip(RoundedCornerShape((12f * k).su)).background(colors.inkAt(0.08f))) {
+        Box(Modifier.size((96f * k).su).clip(Lumen.shapes.iconTile).background(colors.inkAt(0.08f))) {
             (game?.tileArt)?.let { ArtImage(it, Modifier.fillMaxSize(), decodeWidth = scale.px(192f * k).toInt(), decodeHeight = scale.px(192f * k).toInt()) }
         }
         Column(Modifier.weight(1f).padding(start = (20f * k).su)) {
@@ -525,7 +526,7 @@ private fun HubGameRow(set: AchievementSet, game: GameView?, on: Boolean, k: Flo
             game?.entry?.source?.label()?.let { store ->
                 Box(
                     Modifier.padding(top = (6f * k).su)
-                        .border(scale.strokeDp(1f), colors.inkAt(0.35f), RoundedCornerShape((5f * k).su))
+                        .border(scale.strokeDp(1f), colors.inkAt(0.35f), Lumen.shapes.chip)
                         .padding(start = (7f * k).su, end = (7f * k).su, top = (1f * k).su, bottom = (2f * k).su),
                 ) {
                     LText(store, type.microCaps.copy(fontSize = scale.sp(14f * k), fontWeight = FontWeight.SemiBold), color = colors.ink70)

@@ -188,7 +188,7 @@ class RunningGameTest {
         idle()
 
         assertTrue(shell.launcher.resumed.isEmpty())
-        assertEquals("Couldn't resume", controller.notice?.title)
+        assertEquals("Couldn't resume", controller.notice?.body)
         assertEquals("g1", controller.runningGameId)
     }
 
@@ -203,7 +203,7 @@ class RunningGameTest {
         idle()
 
         assertNull(controller.runningGameId)
-        assertEquals("Game 1 closed before it started", controller.notice?.title)
+        assertEquals("Game 1", controller.notice?.title)
         assertNull(controller.sessionCard)
     }
 
@@ -263,7 +263,7 @@ class RunningGameTest {
         idle()
 
         assertEquals(listOf(game1), shell.launcher.launched)
-        assertEquals("Couldn't start Game 2", controller.notice?.title)
+        assertEquals("Game 2", controller.notice?.title)
     }
 
     @Test

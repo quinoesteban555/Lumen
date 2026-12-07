@@ -55,7 +55,7 @@ class LibraryTrailerTest {
             trailerPolicy = TrailerPolicy(delayMillis = 0L),
             trailerPlayers = FakeTrailerPlayers(autoFirstFrame = true),
         )
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         shell.settings.state.value = shell.settings.state.value.copy(reducedMotion = false)
         val controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { shell.preferences.swapConfirmBack.value })

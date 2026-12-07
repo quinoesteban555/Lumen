@@ -50,7 +50,9 @@ class MainActivity : ComponentActivity() {
     private lateinit var graph: AppGraph
     private lateinit var controller: ShellController
     private lateinit var router: InputRouter
+    private val controllerDisconnects = dev.odinportal.lumen.home.input.ControllerDisconnects { if (::router.isInitialized) router.reset() }
     private lateinit var folderLauncher: ActivityResultLauncher<Uri?>
+    private lateinit var pictureLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var mediaLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var backupCreateLauncher: ActivityResultLauncher<String>
     private lateinit var backupOpenLauncher: ActivityResultLauncher<Array<String>>
@@ -89,6 +91,8 @@ class MainActivity : ComponentActivity() {
         enterImmersive()
         folderLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { graph.folderPicker.onResult(it) }
         graph.folderPicker.attach(folderLauncher)
+        pictureLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { graph.picturePicker.onResult(it) }
+        graph.picturePicker.attach(pictureLauncher)
         mediaLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { graph.captureStore.onResult(it) }
         graph.captureStore.attach(mediaLauncher)
         backupCreateLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { graph.backupFiles.onCreated(it) }
@@ -104,13 +108,22 @@ class MainActivity : ComponentActivity() {
         router.onRightStick = controller::onRightStick
         controller.onWake = router::swallowHeld
         controller.onKeyboardToggled = router::swallowHeld
+        controllerDisconnects.register(this)
         startRefreshVoting()
         onBackPressedDispatcher.addCallback(this) { controller.onAction(InputAction.BACK, isRepeat = false) }
         systemReducedMotion.value = !ValueAnimator.areAnimatorsEnabled()
         if (savedInstanceState == null) {
             controller.playBoot()
             if (controller.profiles.askAtStart) controller.navigate(dev.odinportal.lumen.home.shell.Destination.Who(atStart = true))
-            deps.updates?.later(allowed = { deps.uiSettingsRepository.settings.first().notifications.updateChecks }) { release -> controller.showNotice("Lumen ${release.version}", "Update available: Menu > Update", dev.odinportal.lumen.home.shell.NoticeKind.INFO) }
+            deps.updates?.later(allowed = { deps.uiSettingsRepository.settings.first().notifications.updateChecks }) { release -> controller.showNotice("Lumen ${release.version}", "Update available", dev.odinportal.lumen.home.shell.NoticeKind.INFO, open = dev.odinportal.lumen.home.shell.Destination.Update) }
+            // square tile art needs the player's own SteamGridDB key (user, 2026-12-07): said at each start until there is one
+            lifecycleScope.launch {
+                kotlinx.coroutines.delay(SGDB_REMINDER_DELAY_MILLIS)
+                val key = deps.artworkKeys.steamGridDbKey.first { it != null }
+                if (key != dev.odinportal.lumen.core.metadata.CredentialState.PRESENT && controller.navigator.current.destination != dev.odinportal.lumen.home.shell.Destination.Onboarding) {
+                    controller.showNotice("SteamGridDB", "Square art needs a key", dev.odinportal.lumen.home.shell.NoticeKind.INFO, open = dev.odinportal.lumen.home.shell.Destination.SteamGridDbKey)
+                }
+            }
         }
 
         setContent {
@@ -125,6 +138,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 withFrameNanos { }
                 graph.privilegedGateway.start()
+                controller.onFirstFrame()
                 delay(HEALTHY_AFTER_FIRST_FRAME_MILLIS)
                 graph.crashGuard.markLaunchHealthy()
             }
@@ -178,7 +192,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.removeTouchExplorationStateChangeListener(screenReaderListener)
+        controllerDisconnects.unregister(this)
         if (::folderLauncher.isInitialized) graph.folderPicker.detach(folderLauncher)
+        if (::pictureLauncher.isInitialized) graph.picturePicker.detach(pictureLauncher)
         if (::mediaLauncher.isInitialized) graph.captureStore.detach(mediaLauncher)
         if (::backupCreateLauncher.isInitialized) graph.backupFiles.detach(backupCreateLauncher)
         if (::avatarLauncher.isInitialized) graph.avatarPictures.detach(avatarLauncher)
@@ -280,3 +296,6 @@ class MainActivity : ComponentActivity() {
         private const val HEALTHY_AFTER_FIRST_FRAME_MILLIS = 10_000L
     }
 }
+
+/** How long after start the SteamGridDB key reminder waits (after the update check's notice). */
+private const val SGDB_REMINDER_DELAY_MILLIS = 8_000L

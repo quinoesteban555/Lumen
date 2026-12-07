@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -30,35 +31,37 @@ import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.theme.Lumen
 import dev.odinportal.lumen.home.theme.su
 
-/** Controller glyph drawn by Lumen (DESIGN_SYSTEM §18): letters in discs, shoulder badges, View/Menu icons. */
+/**
+ * Controller glyph drawn by Lumen (DESIGN_SYSTEM §18), all in one glass look (user 2026-12-07: the shoulder badges didn't
+ * match the face buttons): a translucent disc, or a pill as tall for the wider ones (shoulders, Left / Right), with a faint
+ * edge and the letter or icon in ink.
+ */
 @Composable
 fun ButtonGlyph(action: InputAction, swapConfirmBack: Boolean, modifier: Modifier = Modifier) {
     val colors = Lumen.colors
     val type = Lumen.typography
+    val ink = colors.ink
     when (action) {
-        InputAction.PREV_TAB, InputAction.NEXT_TAB, InputAction.PREV_FILTER, InputAction.NEXT_FILTER -> Box(
-            modifier.size(36.su, 24.su).background(colors.ink90, Lumen.shapes.shoulderBadge),
-            contentAlignment = Alignment.Center,
-        ) {
+        InputAction.PREV_TAB, InputAction.NEXT_TAB, InputAction.PREV_FILTER, InputAction.NEXT_FILTER -> GlassGlyph(modifier, pill = true) {
             val label = when (action) {
                 InputAction.PREV_TAB -> "L1"
                 InputAction.NEXT_TAB -> "R1"
                 InputAction.PREV_FILTER -> "L2"
                 else -> "R2"
             }
-            InkCentredText(label, type.microCapsBold, Modifier.matchParentSize())
+            InkCentredText(label, type.microCapsBold.copy(color = ink), Modifier.matchParentSize())
         }
-        InputAction.LEFT, InputAction.RIGHT -> Box(
-            modifier.size(44.su, 24.su).background(colors.ink90, Lumen.shapes.shoulderBadge),
-            contentAlignment = Alignment.Center,
-        ) {
-            Canvas(Modifier.size(26.su, 10.su)) { drawLeftRight(size, colors.scrim) }
+        InputAction.LEFT, InputAction.RIGHT -> GlassGlyph(modifier, pill = true) {
+            Canvas(Modifier.size(24.su, 9.su)) { drawLeftRight(size, ink) }
         }
-        InputAction.STICK_PRESS -> Box(modifier.size(30.su).background(colors.ink90, Lumen.shapes.circle), contentAlignment = Alignment.Center) {
-            InkCentredText("RS", type.microCapsBold, Modifier.matchParentSize())
+        InputAction.UP, InputAction.DOWN -> GlassGlyph(modifier) {
+            Canvas(Modifier.size(18.su, 7.su).graphicsLayer { rotationZ = 90f }) { drawLeftRight(size, ink) }
         }
-        InputAction.OPTIONS -> GlyphDisc(modifier) { size -> drawViewIcon(size, colors.scrim) }
-        InputAction.MENU -> GlyphDisc(modifier) { size -> drawMenuIcon(size, colors.scrim) }
+        InputAction.STICK_PRESS, InputAction.LEFT_STICK_PRESS -> GlassGlyph(modifier) {
+            InkCentredText(if (action == InputAction.STICK_PRESS) "RS" else "LS", type.microCapsBold.copy(color = ink), Modifier.matchParentSize())
+        }
+        InputAction.OPTIONS -> GlassGlyph(modifier) { Canvas(Modifier.size(15.su)) { drawViewIcon(size, ink) } }
+        InputAction.MENU -> GlassGlyph(modifier) { Canvas(Modifier.size(15.su)) { drawMenuIcon(size, ink) } }
         else -> {
             val letter = when (action) {
                 InputAction.CONFIRM -> ControllerMap.confirmButton(swapConfirmBack).letter
@@ -67,12 +70,28 @@ fun ButtonGlyph(action: InputAction, swapConfirmBack: Boolean, modifier: Modifie
                 InputAction.ALT -> "Y"
                 else -> "+"
             }
-            Box(modifier.size(30.su).background(colors.ink90, Lumen.shapes.circle), contentAlignment = Alignment.Center) {
-                InkCentredText(letter, type.keyLetter, Modifier.matchParentSize())
-            }
+            GlassGlyph(modifier) { InkCentredText(letter, type.keyLetter.copy(color = ink), Modifier.matchParentSize()) }
         }
     }
 }
+
+/** The glass behind every glyph: [GLYPH_SU] tall, a disc or ([pill]) a pill. */
+@Composable
+private fun GlassGlyph(modifier: Modifier, pill: Boolean = false, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) {
+    val colors = Lumen.colors
+    val shape = Lumen.shapes.circle
+    Box(
+        modifier
+            .size(if (pill) GLYPH_PILL_SU.su else GLYPH_SU.su, GLYPH_SU.su)
+            .background(colors.inkAt(0.16f), shape)
+            .border(Lumen.strokes.hairline, colors.inkAt(0.22f), shape),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
+}
+
+private const val GLYPH_SU = 30f
+private const val GLYPH_PILL_SU = 44f
 
 /** [text] centred in its box by its ink (the letters' drawn outline), not by the font's line box. */
 @Composable
@@ -82,14 +101,6 @@ private fun InkCentredText(text: String, style: TextStyle, modifier: Modifier) {
     val ink = remember(layout) { layout.getPathForRange(0, text.length).getBounds() }
     Canvas(modifier) {
         drawText(layout, topLeft = Offset(size.width / 2f - ink.center.x, size.height / 2f - ink.center.y))
-    }
-}
-
-@Composable
-private fun GlyphDisc(modifier: Modifier, draw: androidx.compose.ui.graphics.drawscope.DrawScope.(Size) -> Unit) {
-    val colors = Lumen.colors
-    Box(modifier.size(30.su).background(colors.ink90, Lumen.shapes.circle), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(16.su)) { draw(size) }
     }
 }
 
@@ -341,7 +352,7 @@ internal fun batteryTextStyle(fontSize: androidx.compose.ui.unit.TextUnit) = and
 /**
  * iOS 27's battery (user, 2026-12-05): a solid pill with no outline, the empty part a translucent grey and the level a
  * solid fill from the left, the nub at the right. With [showPercent] the level's number sits inside: cut out of the pill
- * (the background shows through it) while on battery, white with a bolt while charging. A charge starting sweeps the fill
+ * (the background shows through it) while on battery, white with a bolt while charging. A charge starting grows the bolt in
  * up once and pops the bolt (no endless animation: the home stays still when nothing moves).
  */
 @Composable
@@ -375,7 +386,7 @@ fun PillBattery(
         BatteryTone.NORMAL -> colors.ink
     }
     val pct = level.coerceIn(0, 100)
-    // a charge starting: the fill sweeps up from empty to the level, the bolt grows in
+    // a charge starting: the bolt grows in
     val sweep = remember { androidx.compose.animation.core.Animatable(1f) }
     val reduced = Lumen.motion.reduced
     LaunchedEffect(charging) {
@@ -401,7 +412,8 @@ fun PillBattery(
         val empty = colors.inkAt(0.38f)
         // the empty pill, then the level clipped to it
         drawRoundRect(empty, Offset.Zero, Size(bodyW, size.height), r)
-        val fillW = bodyW * (pct / 100f) * sweep.value
+        // the fill stays at the level (no sweep up from empty when a charge starts: user 2026-12-07); only the bolt grows in
+        val fillW = bodyW * (pct / 100f)
         if (fillW > 0f) {
             clipRect(right = fillW) { drawRoundRect(fillColor, Offset.Zero, Size(bodyW, size.height), r) }
         }

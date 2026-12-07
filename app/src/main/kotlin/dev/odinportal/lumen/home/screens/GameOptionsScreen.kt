@@ -1,10 +1,19 @@
 package dev.odinportal.lumen.home.screens
 
+import dev.odinportal.lumen.home.ui.label
 import dev.odinportal.lumen.home.shell.LocalInputDispatch
 import dev.odinportal.lumen.home.shell.swipeSteps
 import dev.odinportal.lumen.home.shell.tapToFocus
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onSizeChanged
+import dev.odinportal.lumen.home.ui.rememberEdgeFades
+import dev.odinportal.lumen.home.ui.scrollShare
+import dev.odinportal.lumen.home.ui.thinScrollbar
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -18,6 +27,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -27,6 +40,10 @@ import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import dev.odinportal.lumen.home.ui.GlideLook
+import dev.odinportal.lumen.home.ui.glideHost
+import dev.odinportal.lumen.home.ui.glideTarget
+import dev.odinportal.lumen.home.ui.rememberGlideHighlight
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,7 +76,6 @@ import dev.odinportal.lumen.home.ui.Stat
 import dev.odinportal.lumen.home.ui.SeleneTile
 import dev.odinportal.lumen.home.ui.GameView
 import dev.odinportal.lumen.home.ui.ArtImage
-import dev.odinportal.lumen.home.ui.label
 import androidx.compose.ui.graphics.StrokeJoin
 import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.library.Integrations
@@ -95,7 +111,9 @@ internal enum class OptionLevel(val title: String) {
     MAIN("Game options"),
     METADATA("Metadata source"),
     EMULATOR("Play with"),
-    COLLECTIONS("Collections"),
+    COLLECTIONS("Collections and platform"),
+    PLATFORM("Platform"),
+    PLATFORM_ICON("Icon"),
 }
 
 /**
@@ -116,7 +134,7 @@ internal fun optionTitle(gameTitle: String, levels: List<OptionLevel>): String =
  * (a switch flips in place, a row with a chevron opens its level), B steps back a level, then leaves.
  */
 @Composable
-fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId: String) {
+fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId: String, playWith: Boolean = false) {
     val deps = controller.deps
     val games by deps.library.games.collectAsStateWithLifecycle()
     val hidden by deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
@@ -129,13 +147,14 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
     if (game == null) return
 
     val collections by controller.collections.all.collectAsStateWithLifecycle()
+    val platforms by controller.platforms.all.collectAsStateWithLifecycle()
     // kept while New collection's name is typed (back from it lands on the collections again)
     val levels = androidx.compose.runtime.saveable.rememberSaveable(
         saver = androidx.compose.runtime.saveable.listSaver(
             save = { list -> list.map { it.name } },
             restore = { names -> mutableStateListOf(*names.map(OptionLevel::valueOf).toTypedArray()) },
         ),
-    ) { mutableStateListOf(OptionLevel.MAIN) }
+    ) { if (playWith && game.source == GameSource.EMULATION) mutableStateListOf(OptionLevel.MAIN, OptionLevel.EMULATOR) else mutableStateListOf(OptionLevel.MAIN) }
     // each level keeps its own row, as Selene's Level.Index does (back from a level lands on the row that opened it)
     val indices = remember { mutableStateMapOf<OptionLevel, Int>() }
     val level = levels.last()
@@ -143,7 +162,9 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
         OptionLevel.MAIN -> gameOptions(controller, game, emulatorChoices.games[game.id]) { levels.add(it) }
         OptionLevel.METADATA -> metadataOptions(controller, game)
         OptionLevel.EMULATOR -> emulatorOptions(controller, game, emulatorChoices.games[game.id])
-        OptionLevel.COLLECTIONS -> collectionOptions(controller, game, collections)
+        OptionLevel.COLLECTIONS -> collectionOptions(controller, game, collections) + platformOptions(controller, game, platforms) { levels.add(it) }
+        OptionLevel.PLATFORM -> platformOptions(controller, game, platforms) { levels.add(it) }
+        OptionLevel.PLATFORM_ICON -> platformIconOptions(controller, game, platforms)
     }
     val index = (indices[level] ?: 0).coerceIn(0, options.lastIndex)
 
@@ -196,9 +217,11 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
             Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 90.su, bottom = 110.su)
-                .width(minOf(FRAME_SU, scale.viewWidthSu - 2 * scale.byWidth(FRAME_MARGIN_NARROW_SU, FRAME_MARGIN_SU)).su),
+                .width(minOf(FRAME_SU, scale.viewWidthSu - 2 * scale.byWidth(FRAME_MARGIN_NARROW_SU, FRAME_MARGIN_SU)).su)
+                .fillMaxHeight(),
         ) {
-            Rising(delayMillis = 0, fromSu = 14f, millis = 300) {
+            // the cover and its figures centred down the side, level with the list (user 2026-12-07)
+            Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) { Rising(delayMillis = 0, fromSu = 14f, millis = 300) {
                 Column(Modifier.width(cover.su)) {
                     SeleneTile(cover, cover * 1.5f, 18f, focused = false) {
                         dev.odinportal.lumen.home.ui.ArtOrGeneratedCover(view, view.coverArt ?: view.tileArt, Modifier.fillMaxSize(), 600, 900)
@@ -212,7 +235,7 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
                         stackWhenNarrow = true,
                     )
                 }
-            }
+            } }
             Column(Modifier.padding(start = scale.byWidth(COVER_GAP_NARROW_SU, COVER_GAP_SU).su).weight(1f)) {
                 // each level comes in as Selene's Show(true): the title rises, then the rows one after another
                 key(levels.size, level) {
@@ -224,7 +247,20 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
                                 Modifier.padding(start = 8.su, bottom = 4.su).testTag(GAME_OPTIONS_CRUMBS_TAG),
                                 color = colors.inkAt(0.5f),
                             )
-                            LText(optionTitle(game.title, levels), type.screenTitle, Modifier.padding(start = 6.su, bottom = 20.su), maxLines = 1)
+                            val logo = view.logoArt.takeIf { levels.size <= 1 }
+                            val title = @Composable {
+                                LText(optionTitle(game.title, levels), type.screenTitle, Modifier.padding(start = 6.su, bottom = 20.su), maxLines = 1)
+                            }
+                            if (logo != null) {
+                                // on the main list the game's own logo, its slot kept so the rows don't move when it loads
+                                dev.odinportal.lumen.home.ui.GameLogo(
+                                    logo,
+                                    Modifier.padding(start = 6.su, bottom = 18.su).height(LOGO_HEIGHT_SU.su).width(LOGO_WIDTH_SU.su),
+                                    fallback = title,
+                                )
+                            } else {
+                                title()
+                            }
                         }
                     }
                 }
@@ -247,14 +283,37 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
                     }
                     scroll.animateScrollTo(target.coerceAtMost(scroll.maxValue))
                 }
+                // the PS5's focus: one outline gliding from row to row (drawn outside the scroll's clip)
+                val focusGlide = rememberGlideHighlight()
+                // more options below or above: the list fades there, giving way for the focused row, and a thin scrollbar
+                // shows where it is (user, 2026-12-07)
+                val fadePx = Lumen.scale.px(OPTIONS_FADE_SU)
+                val fades = rememberEdgeFades(focusGlide, fadePx) { scroll.value }
                 Column(
                     Modifier.weight(1f, fill = false).testTag(GAME_OPTIONS_LIST_TAG)
                         .swipeSteps(horizontal = false, stepPx = Lumen.scale.px(OPTION_STEP_SU)) { dispatch(if (it > 0) InputAction.DOWN else InputAction.UP) }
+                        // the track ends at the last row's foot, not at the room left after it (user 2026-12-07)
+                        .thinScrollbar(contentEndPx = { spans[options.lastIndex]?.let { (it.last + 1 - scroll.value).toFloat() } }) { scrollShare(scroll) }
+                        .onSizeChanged { fades.heightPx = it.height.toFloat() }
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val bottomStart = size.height - fadePx + fades.bottom.value
+                            if (scroll.canScrollForward && bottomStart < size.height) {
+                                drawRect(Brush.verticalGradient(0f to Color.Black, 1f to Color.Transparent, startY = bottomStart, endY = size.height), blendMode = BlendMode.DstIn)
+                            }
+                            val topEnd = fadePx - fades.top.value
+                            if (scroll.canScrollBackward && topEnd > 0f) {
+                                drawRect(Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black, startY = 0f, endY = topEnd), blendMode = BlendMode.DstIn)
+                            }
+                        }
+                        .glideHost(focusGlide)
                         .verticalScroll(scroll, enabled = false),
                     verticalArrangement = Arrangement.spacedBy(8.su),
                 ) {
                     key(levels.size, level) {
                         options.forEachIndexed { i, option ->
+                            val glideKey = "${levels.size}:$level:$i"
                             Box(
                                 Modifier
                                     .onPlaced { spans[i] = it.positionInParent().y.roundToInt().let { top -> top until top + it.size.height } }
@@ -262,9 +321,15 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
                                     .tapToFocus(i == index, onFocus = { indices[level] = i }),
                             ) {
                                 if (i < OPTIONS_RISING_ROWS) {
-                                    Rising(delayMillis = 30 + i * 35, fromSu = 12f, millis = 260) { OptionRow(option, focused = i == index) }
+                                    // the outline reports from inside the rise, live, and fades in with the row: never there
+                                    // before the row is (user, 2026-12-07)
+                                    val rise = remember { Animatable(0f) }
+                                    val look = remember(rise) { GlideLook(live = true, alpha = { rise.value }) }
+                                    Rising(delayMillis = 30 + i * 35, fromSu = 12f, millis = 260, progress = rise) {
+                                        Box(Modifier.glideTarget(focusGlide, glideKey, i == index, look)) { OptionRow(option, focused = i == index) }
+                                    }
                                 } else {
-                                    OptionRow(option, focused = i == index)
+                                    Box(Modifier.glideTarget(focusGlide, glideKey, i == index)) { OptionRow(option, focused = i == index) }
                                 }
                             }
                         }
@@ -307,7 +372,7 @@ private const val OPTIONS_RISING_ROWS = 10
 private fun emulatorsFor(controller: ShellController, game: GameEntry): List<String> {
     if (game.source != GameSource.EMULATION) return emptyList()
     val system = game.launchExtras[Emulation.EXTRA_SYSTEM] ?: return emptyList()
-    return controller.deps.libraryActions.installedEmulators(system)
+    return controller.deps.libraryActions.installedEmulators(system, Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]))
 }
 
 private fun gameOptions(controller: ShellController, game: GameEntry, emulatorChoice: String?, open: (OptionLevel) -> Unit): List<GameOption> = buildList {
@@ -327,7 +392,7 @@ private fun gameOptions(controller: ShellController, game: GameEntry, emulatorCh
             controller.openPulse()
         })
     }
-    if (steamAppIdOf(game.id) != null) {
+    if (achievementAppIdOf(game.id, controller.deps.metadata.all.value[game.id]) != null) {
         add(GameOption("Achievements", null, LumenIcon.ACHIEVEMENTS, opens = true) {
             controller.navigate(Destination.Achievements(game.id))
         })
@@ -341,7 +406,10 @@ private fun gameOptions(controller: ShellController, game: GameEntry, emulatorCh
     add(GameOption("Favourite", null, LumenIcon.FAVOURITE, toggle = game.isFavourite) {
         controller.setFavourite(game, !game.isFavourite, sound = null)
     })
-    add(GameOption("Add to collection", null, LumenIcon.COLLECTION, opens = true) { open(OptionLevel.COLLECTIONS) })
+    // collections, and the player's own platforms ("PS4" for the recomps: a tab of its own on the home), on one level so the
+    // list keeps the rows it was laid out for (an eleventh was cut on 720p and 4:3 screens)
+    val platform = controller.platforms.all.value.firstOrNull { it.holds(game.id) }
+    add(GameOption("Add to collection", platform?.let { "Platform: ${it.name}" }, LumenIcon.COLLECTION, opens = true) { open(OptionLevel.COLLECTIONS) })
     // Selene's "Move": only in Spotlight's last-played order, where the player's own order applies
     if (!game.isHidden && controller.canMoveGamesOnHome()) {
         add(GameOption("Move", "Change its place on Spotlight.", LumenIcon.SORT) { controller.moveGameOnHome(game.id) })
@@ -366,7 +434,12 @@ private fun gameOptions(controller: ShellController, game: GameEntry, emulatorCh
 private fun metadataOptions(controller: ShellController, game: GameEntry): List<GameOption> = listOf(
     GameOption("Refresh screenshots", "Fetch this game's screenshots again.", LumenIcon.REFRESH) {
         controller.deps.metadata.requestIngest(listOf(game.id), force = true)
-        controller.showNotice("Getting screenshots for ${game.title} again.", "", dev.odinportal.lumen.home.shell.NoticeKind.INFO)
+        controller.showNotice(game.title, "Getting new screenshots", dev.odinportal.lumen.home.shell.NoticeKind.INFO, art = controller.tileArtOf(game))
+    },
+    // Selene's Next square art: the next of SteamGridDB's square pictures for the tile
+    GameOption("Next square art", "Show another of SteamGridDB's square pictures on its tile.", LumenIcon.REFRESH) {
+        controller.deps.metadata.nextSquareArt(game.id)
+        controller.showNotice(game.title, "Getting new square art", dev.odinportal.lumen.home.shell.NoticeKind.INFO, art = controller.tileArtOf(game))
     },
 )
 
@@ -396,7 +469,43 @@ private fun collectionOptions(controller: ShellController, game: GameEntry, coll
         controller.navigate(Destination.CollectionName(gameId = game.id))
     }
 
+/** The player's platforms, the game's switched on (one at most), then a new one named on the next screen. */
+private fun platformOptions(
+    controller: ShellController,
+    game: GameEntry,
+    platforms: List<dev.odinportal.lumen.home.shell.GameCollection>,
+    open: (OptionLevel) -> Unit,
+): List<GameOption> = buildList {
+    platforms.byName().forEach { platform ->
+        val holds = platform.holds(game.id)
+        add(GameOption(platform.name, "Platform: a tab of its own. A game is in one at most.", LumenIcon.COLLECTION, toggle = holds) {
+            controller.setPlatform(game.id, if (holds) null else platform.id)
+        })
+    }
+    // the icon of the game's platform, shown on its tab and its Platform stat
+    platforms.firstOrNull { it.holds(game.id) }?.let { platform ->
+        val shape = dev.odinportal.lumen.home.ui.platformShape(platform.name, platform.icon)
+        add(GameOption("Icon for ${platform.name}", shape.label, LumenIcon.EDIT, opens = true) { open(OptionLevel.PLATFORM_ICON) })
+    }
+    add(GameOption("New platform", "A tab of its own on the home.", LumenIcon.EDIT, opens = true) {
+        controller.navigate(Destination.CollectionName(gameId = game.id, platform = true))
+    })
+}
+
+/** The console icons for the game's platform, the one it shows switched on. */
+private fun platformIconOptions(controller: ShellController, game: GameEntry, platforms: List<dev.odinportal.lumen.home.shell.GameCollection>): List<GameOption> {
+    val platform = platforms.firstOrNull { it.holds(game.id) } ?: return emptyList()
+    val current = dev.odinportal.lumen.home.ui.platformShape(platform.name, platform.icon)
+    return dev.odinportal.lumen.home.ui.SystemShape.entries.map { shape ->
+        GameOption(shape.label, null, LumenIcon.COLLECTION, toggle = shape == current) {
+            controller.platforms.setIcon(platform.id, shape.name)
+        }
+    }
+}
+
 internal fun canUninstall(controller: ShellController, game: GameEntry): Boolean =
+    // (a shortcut's app is another thing: uninstalling it would take more than this game)
+    dev.odinportal.lumen.core.library.PinnedShortcuts.shortcutId(game.launchExtras) == null &&
     game.source == GameSource.ANDROID_NATIVE && game.installState == InstallState.INSTALLED &&
         game.packageName.isNotBlank() && controller.deps.systemActions.canUninstall(game.packageName)
 
@@ -441,7 +550,7 @@ private fun askUninstall(controller: ShellController, game: GameEntry) {
             widthSu = ShellDialog.WIDTH,
             onYes = {
                 if (!controller.deps.systemActions.uninstallApp(game.packageName)) {
-                    controller.showNotice("Couldn't uninstall ${game.title}", "Android's uninstaller didn't open.")
+                    controller.showNotice(game.title, "Couldn't uninstall", art = controller.tileArtOf(game))
                 }
             },
             onNo = { controller.sounds.play(UiSound.BACK) },
@@ -451,8 +560,13 @@ private fun askUninstall(controller: ShellController, game: GameEntry) {
 
 /** Selene's `Ui.Rise`: fades in while rising [fromSu] over [millis], after [delayMillis]. */
 @Composable
-internal fun Rising(delayMillis: Int, fromSu: Float, millis: Int, content: @Composable () -> Unit) {
-    val progress = remember { Animatable(0f) }
+internal fun Rising(
+    delayMillis: Int,
+    fromSu: Float,
+    millis: Int,
+    progress: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
+    content: @Composable () -> Unit,
+) {
     val scale = Lumen.scale
     val reduced = Lumen.motion.reduced
     LaunchedEffect(Unit) {
@@ -473,13 +587,13 @@ internal fun Rising(delayMillis: Int, fromSu: Float, millis: Int, content: @Comp
 private fun OptionRow(option: GameOption, focused: Boolean) {
     val colors = Lumen.colors
     val type = Lumen.typography
-    val shape = RoundedCornerShape(16.su)
+    val shape = Lumen.shapes.settingsRow
     val vertical = if (option.sub != null) 15f else 17f
     Row(
         Modifier
             .fillMaxWidth()
+            // the outline is the list's gliding one
             .background(colors.glassAt(if (focused) 0.95f else 0.72f), shape)
-            .border(Lumen.scale.strokeDp(2f), if (focused) colors.focus else Color.Transparent, shape)
             .padding(start = 22.su, end = 24.su, top = vertical.su, bottom = vertical.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -538,3 +652,10 @@ private const val COVER_SU = 300f
 private const val COVER_NARROW_SU = 220f
 private const val COVER_GAP_SU = 56f
 private const val COVER_GAP_NARROW_SU = 40f
+
+/** How deep the options list fades where more options are. */
+private const val OPTIONS_FADE_SU = 64f
+
+/** The game's logo in place of its name on the main list: at most this tall and wide. */
+private const val LOGO_HEIGHT_SU = 96f
+private const val LOGO_WIDTH_SU = 480f

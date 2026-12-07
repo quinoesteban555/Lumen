@@ -161,15 +161,15 @@ class LumenUpdatesTest {
     @Test
     fun eachResultHasAShortHonestNotice() {
         assertNull(updateNotice(UpdateStatus.Available(LumenRelease("0.2.0", "", null)), "0.1.0"))
-        assertEquals(UpdateNotice("Lumen is up to date", "You have 0.1.0.", error = false), updateNotice(UpdateStatus.UpToDate, "0.1.0"))
+        assertEquals(UpdateNotice("Lumen 0.1.0", "Up to date", error = false), updateNotice(UpdateStatus.UpToDate, "0.1.0"))
         val nothing = updateNotice(UpdateStatus.NothingPublished, "0.1.0")!!
-        assertEquals("No updates published yet", nothing.title)
+        assertEquals("No updates yet", nothing.body)
         assertFalse("nothing published is normal, not an error", nothing.error)
         assertFalse(updateNotice(UpdateStatus.SourceUnavailable, "0.1.0")!!.error)
-        assertEquals("No internet connection", updateNotice(UpdateStatus.Offline, "0.1.0")!!.title)
+        assertEquals("No internet connection", updateNotice(UpdateStatus.Offline, "0.1.0")!!.body)
         assertTrue(updateNotice(UpdateStatus.Offline, "0.1.0")!!.error)
         assertTrue(updateNotice(UpdateStatus.RateLimited, "0.1.0")!!.body.contains("hour"))
-        assertEquals("GitHub answered with error 418.", updateNotice(UpdateStatus.Failed("GitHub answered with error 418."), "0.1.0")!!.body)
+        assertEquals("Couldn't check", updateNotice(UpdateStatus.Failed("GitHub answered with error 418."), "0.1.0")!!.body)
         listOf(
             UpdateStatus.UpToDate, UpdateStatus.NothingPublished, UpdateStatus.SourceUnavailable, UpdateStatus.Offline,
             UpdateStatus.RateLimited,

@@ -32,6 +32,43 @@ class GameSongSearchTest {
         assertEquals(listOf("ddddddddddd", "ccccccccccc"), GameSongSearch.pick("Cyberpunk 2077™", candidates))
     }
 
+    /** What YouTube gave for Hades (2026-12-07): the official menu track wins over the album, a namesake and covers. */
+    @Test
+    fun theMakersOwnUploadWinsWithoutSayingItIsMusic() {
+        val candidates = listOf(
+            SongCandidate("aaaaaaaaaaa", "Hades: Original Soundtrack - Full Album", 8984, "Supergiant Games"),
+            SongCandidate("bbbbbbbbbbb", "Hades - No Escape", 146, "Supergiant Games"),
+            SongCandidate("ccccccccccc", "Hades", 633, "Ludwig Goransson"),
+            SongCandidate("ddddddddddd", "Hades: Original Soundtrack but it's only metal", 3141, "Shiv"),
+            SongCandidate("eeeeeeeeeee", "Hades - God of the Dead", 542, "Supergiant Games"),
+        )
+
+        assertEquals(listOf("bbbbbbbbbbb", "eeeeeeeeeee"), GameSongSearch.pick("Hades", candidates, listOf("Supergiant Games")))
+    }
+
+    @Test
+    fun loopsCoversAndLiveVersionsAreLeftOut() {
+        val candidates = listOf(
+            SongCandidate("aaaaaaaaaaa", "Breath of the Wild: Main Theme (Extended)", 1871, "Patrick Bennett"),
+            SongCandidate("bbbbbbbbbbb", "Main Theme | The Legend of Zelda: Breath of the Wild | Piano Cover", 126, "NintenMusic"),
+            SongCandidate("ccccccccccc", "The Legend of Zelda: Breath of the Wild Main Theme (Live Concert)", 751, "NikMan"),
+            SongCandidate("ddddddddddd", "The Legend of Zelda: Breath of the Wild OST - Main Theme", 120, "Zelda Switch"),
+            SongCandidate("eeeeeeeeeee", "Detroit Become Human Soundtrack - Intro Theme, 1 HOUR", 3691, "Mariana Vance"),
+        )
+
+        assertEquals(listOf("ddddddddddd"), GameSongSearch.pick("The Legend of Zelda: Breath of the Wild", candidates))
+    }
+
+    @Test
+    fun aTopicChannelCountsAsOfficial() {
+        val candidates = listOf(
+            SongCandidate("aaaaaaaaaaa", "Brotato Original Soundtrack - Phase Break", 181, "Some Fan"),
+            SongCandidate("bbbbbbbbbbb", "Brotato", 200, "Blobfish - Topic"),
+        )
+
+        assertEquals("bbbbbbbbbbb", GameSongSearch.pick("Brotato", candidates).first())
+    }
+
     @Test
     fun lengthsAndQuery() {
         assertEquals(245, GameSongSearch.parseLength("4:05"))

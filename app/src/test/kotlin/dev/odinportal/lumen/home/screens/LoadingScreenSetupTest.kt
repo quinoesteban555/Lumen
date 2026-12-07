@@ -59,7 +59,8 @@ class LoadingScreenSetupTest {
 
     private fun start(on: Boolean, firstRun: Boolean = false) {
         cover.on = on
-        val shell = FakeShell(games = listOf(fakeGame(1)), scope = scope, launchCover = cover)
+        // (a SteamGridDB key set: its card, needed, would take the first focus)
+        val shell = FakeShell(games = listOf(fakeGame(1)), scope = scope, launchCover = cover, artworkKeys = dev.odinportal.lumen.home.fakes.FakeArtworkKeys(dev.odinportal.lumen.core.metadata.CredentialState.PRESENT))
         controller = ShellController(shell.deps, startWithOnboarding = firstRun)
         router = InputRouter(scope, swapConfirmBack = { false }).also { it.sink = controller }
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
@@ -91,10 +92,22 @@ class LoadingScreenSetupTest {
         chip("OFF").assertExists()
         focusLoadingCard()
         compose.onNodeWithText(
-            "Turn on Lumen loading screen in Accessibility for the loading screen over games, B to cancel a launch, and Close game.",
+            "The loading screen over games, B to cancel a launch, and Close game. Turns on by itself with Shizuku.",
         ).assertExists()
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("A opens Android's accessibility settings", 1, cover.opened)
+    }
+
+    @Test
+    fun withShizukuAOnTheCardTurnsItOnAndTheCardSaysOn() {
+        cover.mayItself = true
+        start(on = false)
+        chip("OFF").assertExists()
+        focusLoadingCard()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitForIdle()
+        assertEquals("Android's settings aren't needed", 0, cover.opened)
+        chip("\u2713 ON").assertExists()
     }
 
     @Test
@@ -139,6 +152,12 @@ class LoadingScreenSetupTest {
     private class FakeCover : LaunchCoverPort {
         var on = false
         var opened = 0
+        var mayItself = false
+        override fun mayTurnOnItself(): Boolean = mayItself
+        override suspend fun turnOn(): dev.odinportal.lumen.home.shell.ServiceTurnOn {
+            on = true
+            return dev.odinportal.lumen.home.shell.ServiceTurnOn.ON
+        }
         override fun canCoverGames(): Boolean = on
         override fun isTurnedOn(): Boolean = on
         override fun show(game: GameView, launch: () -> Boolean, onShowing: () -> Unit) {

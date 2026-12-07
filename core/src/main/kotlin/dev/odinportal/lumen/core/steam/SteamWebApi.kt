@@ -128,6 +128,9 @@ object SteamWebApi {
     const val BEGIN_QR_URL = "$BASE/IAuthenticationService/BeginAuthSessionViaQR/v1/"
     const val POLL_URL = "$BASE/IAuthenticationService/PollAuthSessionStatus/v1/"
     private const val OWNED_GAMES_URL = "$BASE/IPlayerService/GetOwnedGames/v1/"
+    private const val FAMILY_GROUP_URL = "$BASE/IFamilyGroupsService/GetFamilyGroupForUser/v1/"
+    private const val SHARED_LIBRARY_URL = "$BASE/IFamilyGroupsService/GetSharedLibraryApps/v1/"
+    private val FAMILY_GROUP_ID = Regex("\\d{1,20}")
     private const val GAME_ACHIEVEMENTS_URL = "$BASE/IPlayerService/GetGameAchievements/v1/"
     private const val TOP_ACHIEVEMENTS_URL = "$BASE/IPlayerService/GetTopAchievementsForGames/v1/"
     private const val PLAYER_ACHIEVEMENTS_URL = "$BASE/ISteamUserStats/GetPlayerAchievements/v1/"
@@ -159,6 +162,41 @@ object SteamWebApi {
     fun ownedGamesUrl(accessToken: String, steamId: String): String =
         "$OWNED_GAMES_URL?access_token=${encode(accessToken)}&steamid=${encode(steamId)}" +
             "&include_appinfo=1&include_played_free_games=1"
+
+    /**
+     * The player's Steam Family (SteamDatabase/Protobufs `webui/service_familygroups.proto`, 2026-12-06): its id, or null
+     * when the player is in none.
+     */
+    fun familyGroupUrl(accessToken: String, steamId: String): String =
+        "$FAMILY_GROUP_URL?access_token=${encode(accessToken)}&steamid=${encode(steamId)}"
+
+    fun parseFamilyGroup(response: SteamHttpResponse): String? {
+        val body = requireOk(response, "Steam didn't send your family")
+        if (body.optBoolean("is_not_member_of_any_group", false)) return null
+        return body.optString("family_groupid").takeIf { FAMILY_GROUP_ID.matches(it) && it != "0" }
+    }
+
+    /** The games the family shares with the player (its own left out), shareable ones only. */
+    fun sharedLibraryUrl(accessToken: String, familyGroupId: String, steamId: String): String =
+        "$SHARED_LIBRARY_URL?access_token=${encode(accessToken)}&family_groupid=${encode(familyGroupId)}" +
+            "&include_own=false&include_excluded=false&include_non_games=false&language=english&steamid=${encode(steamId)}"
+
+    /** The family's shared games as [OwnedSteamGame]s (no playtime: it is the owner's library). */
+    fun parseSharedLibrary(response: SteamHttpResponse): List<OwnedSteamGame> {
+        val body = requireOk(response, "Steam didn't send your family's games")
+        val apps = body.optJSONArray("apps") ?: return emptyList()
+        val byAppId = LinkedHashMap<Int, OwnedSteamGame>()
+        for (i in 0 until minOf(apps.length(), MAX_GAMES)) {
+            val app = apps.optJSONObject(i) ?: continue
+            val appId = app.optLong("appid", 0L)
+            if (appId !in 1..Int.MAX_VALUE) continue
+            // 0: shareable; anything else Steam won't let the player play from the family
+            if (app.optInt("exclude_reason", 0) != 0) continue
+            val name = cleanText(app.optString("name"), MAX_NAME_LENGTH).ifEmpty { continue }
+            byAppId.putIfAbsent(appId.toInt(), OwnedSteamGame(appId.toInt(), name, 0, 0L))
+        }
+        return byAppId.values.toList()
+    }
 
     /** The owned games with the player's own Web API [key] instead of the sign-in's token. */
     fun ownedGamesKeyUrl(key: String, steamId: String): String =
@@ -418,6 +456,20 @@ class SteamClient(private val http: SteamHttp) {
 
     suspend fun ownedGames(accessToken: String, steamId: String): List<OwnedSteamGame> =
         SteamWebApi.parseOwnedGames(http.get(SteamWebApi.ownedGamesUrl(accessToken, steamId)))
+
+    /** The games the player's Steam Family shares with them; empty when they are in no family. */
+    suspend fun familyGames(accessToken: String, steamId: String): List<OwnedSteamGame> {
+        val group = SteamWebApi.parseFamilyGroup(http.get(SteamWebApi.familyGroupUrl(accessToken, steamId))) ?: return emptyList()
+        return SteamWebApi.parseSharedLibrary(http.get(SteamWebApi.sharedLibraryUrl(accessToken, group, steamId)))
+    }
+
+    /** The account's Steam clients signed in now ([SteamClientComm]). */
+    suspend fun clientSessions(accessToken: String): List<SteamClientSession> =
+        SteamClientComm.parseSessions(http.get(SteamClientComm.logonInfoUrl(accessToken)))
+
+    /** The apps installed on the Steam client [instanceId] ([SteamClientComm]). */
+    suspend fun clientApps(accessToken: String, instanceId: String): List<SteamClientApp> =
+        SteamClientComm.parseApps(http.get(SteamClientComm.appListUrl(accessToken, instanceId)))
 
     /** The owned games with the player's own Web API [key]. */
     suspend fun ownedGamesWithKey(key: String, steamId: String): List<OwnedSteamGame> =

@@ -57,7 +57,8 @@ class CoverMotionTest {
         compose.mainClock.advanceTimeBy(700L)
         assertNotEquals(zoom, motion.zoom)
         assertNotEquals(pan, motion.pan)
-        assertNotEquals("the logo breathes", pulse, motion.pulse)
+        assertEquals("the logo stays steady (user, 2026-12-07)", 1f, motion.pulse)
+        assertEquals(pulse, motion.pulse)
         compose.mainClock.advanceTimeBy(3L * CoverDrift.PERIOD_MS)
         val later = motion.zoom
         compose.mainClock.advanceTimeBy(700L)

@@ -37,6 +37,7 @@ import androidx.compose.ui.unit.em
 import dev.odinportal.lumen.home.images.rememberDrawnLogo
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import dev.odinportal.lumen.home.ui.GlyphIcon
+import dev.odinportal.lumen.home.ui.drawSystem
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -125,11 +126,11 @@ internal fun shortestStep(from: Int, to: Int, count: Int): Int {
  */
 @Composable
 internal fun SourceCarousel(
-    tabs: List<SourceTab>,
-    selected: SourceTab,
+    tabs: List<HomeTab>,
+    selected: HomeTab,
     focus: ScreenFocus,
-    logoPackage: (SourceTab) -> String?,
-    onPick: (SourceTab) -> Unit,
+    logoPackage: (HomeTab) -> String?,
+    onPick: (HomeTab) -> Unit,
     filterLabel: String? = null,
     /** A tap on the filter's name under the logo (touch): the next filter. */
     onFilterTap: () -> Unit = {},
@@ -187,7 +188,7 @@ internal fun SourceCarousel(
             contentAlignment = Alignment.Center,
         ) {
             tabs.forEachIndexed { index, tab ->
-                key(tab) {
+                key(tab.name) {
                     Box(
                         Modifier
                             .padding(bottom = LOGO_LIFT_SU.su)
@@ -206,7 +207,10 @@ internal fun SourceCarousel(
                             .lumenFocusable(focus, HomeKeys.tab(tab), onActivate = { onPick(tab) }),
                         contentAlignment = Alignment.Center,
                     ) {
-                        SourceLogoGlyph(tab, logoPackage(tab), colors.ink)
+                        when (tab) {
+                            is SourceTab -> SourceLogoGlyph(tab, logoPackage(tab), colors.ink)
+                            is PlatformTab -> PlatformGlyph(tab.platform, colors.ink)
+                        }
                     }
                 }
             }
@@ -231,7 +235,7 @@ internal const val FILTER_LABEL_TAG = "home:filterLabel"
 private const val CAPTION_TRACKING = 0.12f
 
 /** The caption under the selected logo, in capitals: the source's name, and the filter while one other than All is on. */
-internal fun sourceCaption(selected: SourceTab, filterLabel: String?): String =
+internal fun sourceCaption(selected: HomeTab, filterLabel: String?): String =
     (if (filterLabel != null) "${selected.label} · $filterLabel" else selected.label).uppercase()
 
 /**
@@ -242,18 +246,7 @@ internal fun sourceCaption(selected: SourceTab, filterLabel: String?): String =
 @Composable
 internal fun SourceLogoGlyph(tab: SourceTab, packageName: String?, color: Color, logoSu: Float = LOGO_SU) {
     val ratio = logoSu / LOGO_SU
-    val emulation = if (tab == SourceTab.EMULATION) painterResource(dev.odinportal.lumen.home.ui.LumenIcon.EMULATION.res) else null
-    // Lumen's own glyph for this tab, drawn in a given colour
-    val glyph: (Color) -> (DrawScope.() -> Unit) = { ink ->
-        when (tab) {
-            SourceTab.ALL -> { { drawGrid(ink) } }
-            SourceTab.ANDROID -> { { drawAndroidHead(ink) } }
-            SourceTab.EMULATION -> { { with(emulation!!) { draw(size, colorFilter = ColorFilter.tint(ink)) } } }
-            SourceTab.GAMENATIVE -> { { drawGamepad(ink) } }
-            SourceTab.DROIDDECK -> { { drawHandheld(ink) } }
-            SourceTab.MOONLIGHT -> { { drawCrescent(ink) } }
-        }
-    }
+    val glyph = sourceGlyph(tab)
     val app = if (packageName != null && tab.source != null && tab != SourceTab.EMULATION && tab != SourceTab.ANDROID) {
         rememberSourceLogo(packageName).value
     } else {
@@ -279,6 +272,44 @@ internal fun SourceLogoGlyph(tab: SourceTab, packageName: String?, color: Color,
 
 private const val UNMEASURED_GLYPH = 0.8f
 
+/** Lumen's own glyph for [tab], drawn in a given colour at whatever size it is given. */
+@Composable
+private fun sourceGlyph(tab: SourceTab): (Color) -> (DrawScope.() -> Unit) {
+    val emulation = if (tab == SourceTab.EMULATION) painterResource(dev.odinportal.lumen.home.ui.LumenIcon.EMULATION.res) else null
+    return { ink ->
+        when (tab) {
+            SourceTab.ALL -> { { drawGrid(ink) } }
+            SourceTab.ANDROID -> { { drawAndroidHead(ink) } }
+            SourceTab.EMULATION -> { { with(emulation!!) { draw(size, colorFilter = ColorFilter.tint(ink)) } } }
+            SourceTab.GAMENATIVE -> { { drawGamepad(ink) } }
+            SourceTab.DROIDDECK -> { { drawHandheld(ink) } }
+            SourceTab.MOONLIGHT -> { { drawCrescent(ink) } }
+        }
+    }
+}
+
+/**
+ * [tab]'s glyph drawn straight at [sizeSu] (vector paths, sharp at any size), for logos too large for [SourceLogoGlyph]'s
+ * bitmaps (made at launcher-icon size, they blur blown up: Art Book's panels, user 2026-12-07).
+ */
+@Composable
+internal fun SourceVectorGlyph(tab: SourceTab, color: Color, sizeSu: Float, modifier: Modifier = Modifier) {
+    GlyphIcon(sizeSu, modifier, draw = sourceGlyph(tab)(color))
+}
+
+/**
+ * A platform the player made, in place of a logo: its console icon ([platformShape]: the one picked, else one its name
+ * suggests), drawn like the sources' logos; the caption names it.
+ */
+@Composable
+internal fun PlatformGlyph(platform: dev.odinportal.lumen.home.shell.GameCollection, color: Color, logoSu: Float = LOGO_SU) {
+    val shape = dev.odinportal.lumen.home.ui.platformShape(platform.name, platform.icon)
+    GlyphIcon(logoSu * PLATFORM_GLYPH) { drawSystem(shape, color) }
+}
+
+/** A console silhouette fills its square more than a logo does: drawn a little smaller to look as big. */
+private const val PLATFORM_GLYPH = 0.82f
+
 /** The game's source as its logo, for the stat rows (Spotlight's Source, Details' and Collection's Platform). */
 @Composable
 internal fun SourceStatLogo(source: GameSource, packageName: String?) {
@@ -290,7 +321,12 @@ internal fun SourceStatLogo(source: GameSource, packageName: String?) {
  * A stat naming the game's source, shown as the source's logo. A ROM shows its [system] instead (an icon and its short
  * name, the full name spoken); a system Lumen doesn't know keeps the Emulators glyph.
  */
-internal fun sourceStat(caption: String, source: GameSource, packageName: String?, system: String? = null): Stat {
+internal fun sourceStat(caption: String, source: GameSource, packageName: String?, system: String? = null, gameId: String? = null): Stat {
+    // a game the player put in a platform of their own shows that platform
+    gameId?.let { CustomPlatformNames.byGame[it] }?.let { platform ->
+        val badge = dev.odinportal.lumen.home.ui.SystemBadge("platform", platform.name, platform.name, dev.odinportal.lumen.home.ui.platformShape(platform.name, platform.icon))
+        return Stat(caption, platform.name, logo = { SystemStatLogo(badge) })
+    }
     val badge = if (source == GameSource.EMULATION) systemBadge(system) else null
     return if (badge != null) {
         Stat(caption, badge.fullName, logo = { SystemStatLogo(badge) })

@@ -99,6 +99,10 @@ interface GameDao {
     @Query("SELECT * FROM games WHERE source = 'MOONLIGHT' AND manual = 0 AND installed = 1 AND substr(id, 1, length(:idPrefix)) = :idPrefix")
     suspend fun installedMoonlightRows(idPrefix: String): List<GameEntity>
 
+    /** Every discovered Moonlight row whose id starts with [idPrefix], installed or not (a host's games seen before). */
+    @Query("SELECT * FROM games WHERE source = 'MOONLIGHT' AND manual = 0 AND substr(id, 1, length(:idPrefix)) = :idPrefix")
+    suspend fun moonlightRows(idPrefix: String): List<GameEntity>
+
     /** Discovered Moonlight rows in the library. */
     @Query("SELECT * FROM games WHERE source = 'MOONLIGHT' AND manual = 0 AND installed = 1")
     suspend fun installedMoonlightRows(): List<GameEntity>
@@ -114,10 +118,11 @@ interface GameDao {
      * choice), [gone] ones leave the library and keep their history and overrides. Hand-added rows are never touched.
      */
     @Transaction
-    suspend fun replaceHostRows(rows: List<DiscoveredGameRow>, gone: List<String>, hideIfNew: Set<String>) {
+    suspend fun replaceHostRows(rows: List<DiscoveredGameRow>, gone: List<String>, hideIfNew: Set<String>, hideNow: Set<String> = emptySet()) {
         val known = rows.map { it.id }.chunked(MAX_IDS_PER_QUERY).flatMap { existingIds(it) }.toSet()
         upsertDiscovered(rows)
         hideIfNew.filter { it !in known && rows.any { row -> row.id == it } }.forEach { setHidden(it, true) }
+        hideNow.filter { id -> rows.any { row -> row.id == id } }.forEach { setHidden(it, true) }
         gone.chunked(MAX_IDS_PER_QUERY).forEach { markUninstalled(it) }
     }
 }

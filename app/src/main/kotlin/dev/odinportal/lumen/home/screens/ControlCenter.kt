@@ -1,7 +1,6 @@
 package dev.odinportal.lumen.home.screens
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -22,7 +21,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -31,6 +29,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.odinportal.lumen.home.ui.modalFade
+import dev.odinportal.lumen.home.ui.modalPanel
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -89,7 +89,6 @@ internal const val POWER_BODY = "Unsaved progress is lost."
 internal const val SOUND_REFRESH_MILLIS = 500L
 
 /** The cards rise 12 su over 200 ms and fade out over 150 ms (`MenuScreen.OpenPower`, `ClosePower`). */
-private const val CARD_FADE_OUT_MILLIS = 150
 
 /** One row of Selene's Power list: Sleep, Restart, Shut down; each asks first. */
 class PowerItem(val icon: LumenIcon, val label: String, val question: String, val body: String, val warning: Boolean, val run: () -> Boolean)
@@ -100,7 +99,13 @@ class PowerItem(val icon: LumenIcon, val label: String, val question: String, va
  * Menu opens it; B or Menu closes it.
  */
 @Stable
-class ControlCenter(private val controller: ShellController) {
+class ControlCenter(
+    private val controller: ShellController,
+    /** Opens the signed-in profile's menu (Profile, Trophies, Switch user, Log out); the profile item does with one. */
+    private val openProfileMenu: (() -> Unit)? = null,
+    /** Switches the home to a layout keeping its game in focus; without one, the layout is just set. */
+    private val switchLayout: ((dev.odinportal.lumen.home.shell.HomeMode) -> Unit)? = null,
+) {
     var open by mutableStateOf(false)
         private set
     var index by mutableIntStateOf(0)
@@ -121,11 +126,16 @@ class ControlCenter(private val controller: ShellController) {
     /** The order Sort set while the menu is up (its second line shows it at once); null reads the stored one. */
     private var sortedTo by mutableStateOf<dev.odinportal.lumen.home.shell.CollectionOrder?>(null)
 
+    /** The layout Layout set while the menu is up; null reads the stored one. */
+    private var layoutTo by mutableStateOf<dev.odinportal.lumen.home.shell.HomeMode?>(null)
+
     fun items(): List<MenuItem> = buildList {
         val profile = controller.profiles.active
-        add(MenuItem("profile", profile?.name ?: "Switch profile", if (profile != null) "Switch profile" else null, LumenIcon.PERSON, avatar = profile) {
+        // the profile's only place on the home (no avatar in the top bar, user 2026-12-07): its menu, else who's playing
+        val profileMenu = openProfileMenu?.takeIf { profile != null }
+        add(MenuItem("profile", profile?.name ?: "Switch profile", if (profile != null && profileMenu == null) "Switch profile" else null, LumenIcon.PERSON, avatar = profile) {
             close()
-            controller.navigate(Destination.Who())
+            if (profileMenu != null) profileMenu() else controller.navigate(Destination.Who())
         })
         // a kids' profile has no Edit profile, Apps or Theme: only its games, Search, Settings' way out and the sound
         val kids = profile?.kids != null
@@ -140,14 +150,22 @@ class ControlCenter(private val controller: ShellController) {
                 controller.navigate(Destination.Apps)
             })
         }
-        // profile, edit, Apps | Search in the middle | settings, Theme, sound (user, 2026-12-05)
-        add(MenuItem("search", "Search", null, LumenIcon.SEARCH) {
+        // no Search: View has it (user, 2026-12-07); Settings in the middle, where the menu opens (user, 2026-12-07)
+        add(MenuItem("captures", "Captures", null, LumenIcon.CAPTURES) {
             close()
-            controller.navigate(Destination.Search)
+            controller.navigate(Destination.Captures)
         })
-        add(MenuItem("settings", "Lumen settings", null, LumenIcon.SETTINGS) {
+        add(MenuItem("settings", "Settings", null, LumenIcon.SETTINGS) {
             close()
             controller.navigate(Destination.Settings)
+        })
+        add(MenuItem("achievements", "Achievements", null, LumenIcon.ACHIEVEMENTS) {
+            close()
+            controller.navigate(Destination.AchievementsHub)
+        })
+        add(MenuItem("activity", "Activity", null, LumenIcon.ACTIVITY) {
+            close()
+            controller.navigate(Destination.Activity)
         })
         if (!kids) {
             add(MenuItem("theme", "Theme", SelenePalettes.byId(controller.deps.uiSettings.value.themeId).name, LumenIcon.THEME) {
@@ -157,17 +175,10 @@ class ControlCenter(private val controller: ShellController) {
         }
         val controls = controller.deps.deviceControls
         add(MenuItem("sound", "Sound", if (controls.isMuted()) "Muted" else "${controls.volumePercent()}%", LumenIcon.SOUND) { openCard("sound") })
-        // Selene's "Sort this tab", for the Collection view: A steps to the next order and the menu stays
         val prefs = controller.deps.preferences
-        if (prefs.homeMode.value == dev.odinportal.lumen.home.shell.HomeMode.LIBRARY) {
-            val order = sortedTo ?: prefs.collectionOrder.value
-            add(MenuItem(SORT_ITEM, "Sort", order.label, LumenIcon.SORT) {
-                val next = order.next()
-                prefs.setCollectionOrder(next)
-                sortedTo = next
-                controller.sounds.play(UiSound.KEY)
-            })
-        }
+        // the home's layout is chosen in Settings > Home Screen > Layout only (user, 2026-12-07: not in the menu)
+        val layout = layoutTo ?: prefs.homeMode.value
+        // (sorting lives with the layouts themselves: the Library's sort button, Settings; not in this menu, user 2026-12-07)
         // no Power item (user, 2026-12-05): the Odin's own power button sleeps it
         // one Update only: Lumen's own shows when a newer version is out (Settings > Update checks by hand)
         val newer = controller.deps.updates?.available?.value
@@ -199,6 +210,7 @@ class ControlCenter(private val controller: ShellController) {
         card = null
         status = ""
         sortedTo = null
+        layoutTo = null
         open = true
         openedAt++
         controller.sounds.play(UiSound.OPEN_PANEL)
@@ -235,7 +247,7 @@ class ControlCenter(private val controller: ShellController) {
                 onYes = {
                     // the menu closes first, or waking finds it still open (Selene #156)
                     close()
-                    if (!item.run()) controller.showNotice("Couldn't ${item.label.lowercase()}", "Lumen's accessibility service is off.")
+                    if (!item.run()) controller.showNotice(item.label, "Needs accessibility service")
                 },
                 onNo = { controller.sounds.play(UiSound.BACK) },
             ),
@@ -362,23 +374,23 @@ private const val CELL = 96f
 
 internal fun menuItemTag(key: String) = "menu:$key"
 internal const val MENU_VOLUME_TAG = "menu:volume"
-private const val OPEN_ON = "search"
+private const val OPEN_ON = "settings"
 internal const val SORT_ITEM = "sort"
+internal const val LAYOUT_ITEM = "layout"
 private const val RING = 70f
 
 @Composable
 fun ControlCenterOverlay(menu: ControlCenter) {
-    val shownState = animateFloatAsState(if (menu.open) 1f else 0f, tween(if (menu.open) 220 else 180), label = "menuShade")
-    // (the fade is read in the layer only: the menu isn't recomposed on every frame of it)
-    val drawn by remember { derivedStateOf { shownState.value > 0f } }
-    if (!drawn) return
+    // [ModalMotion], as every modal: the shade fades in (the items rise in after it) and the whole menu fades out in place
+    val modal = dev.odinportal.lumen.home.ui.rememberModalState(menu.open)
+    if (!modal.visible) return
     val colors = Lumen.colors
     val type = Lumen.typography
     val scale = Lumen.scale
     val k = scale.viewHeightSu / 1080f
     val items = menu.items()
     Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = shownState.value }
+        Modifier.fillMaxSize().modalFade(modal)
             // a tap on the shade is B: the card closes, or the menu
             .then(if (menu.open) Modifier.tapOutside() else Modifier)
             .background(
@@ -408,16 +420,11 @@ fun ControlCenterOverlay(menu: ControlCenter) {
                 }
             }
         }
-        // the card stays while it fades out (150 ms), then goes
+        // the card comes and goes with [ModalMotion] too: it stays while it fades out, in place, then goes
         val openCard = menu.card
         val lastCard = remember { mutableStateOf<Pair<String, Int>?>(null) }
         if (openCard != null) lastCard.value = openCard to menu.index
-        val cardShown = animateFloatAsState(
-            if (openCard != null) 1f else 0f,
-            if (openCard != null) snap() else Lumen.motion.fade(CARD_FADE_OUT_MILLIS),
-            label = "menuCard",
-            finishedListener = { if (it == 0f) lastCard.value = null },
-        )
+        val cardModal = dev.odinportal.lumen.home.ui.rememberModalState(openCard != null)
         if (openCard == "sound") {
             LaunchedEffect(Unit) {
                 while (true) {
@@ -426,21 +433,19 @@ fun ControlCenterOverlay(menu: ControlCenter) {
                 }
             }
         }
-        lastCard.value?.let { (card, at) ->
+        lastCard.value?.takeIf { cardModal.visible }?.let { (card, at) ->
             val center = (at - (items.size - 1) / 2f) * CELL * k + shift
             Box(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .padding(bottom = ((70f + RING + 74f + 16f) * k).su)
                     .offset(x = center.su)
-                    .graphicsLayer { alpha = cardShown.value },
+                    .modalPanel(cardModal, fade = true),
             ) {
                 androidx.compose.runtime.key(menu.openedAt, card) {
-                    Rising(delayMillis = 0, fromSu = 12f * k, millis = 200) {
-                        when (card) {
-                            "power" -> PowerCard(menu.powerItems(), menu.powerIndex, k, menu::tapPower)
-                            else -> SoundCard(menu.volume, menu.muted, k, menu::setVolumeFraction)
-                        }
+                    when (card) {
+                        "power" -> PowerCard(menu.powerItems(), menu.powerIndex, k, menu::tapPower)
+                        else -> SoundCard(menu.volume, menu.muted, k, menu::setVolumeFraction)
                     }
                 }
             }

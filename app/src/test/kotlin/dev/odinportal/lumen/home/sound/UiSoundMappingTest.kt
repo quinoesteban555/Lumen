@@ -60,7 +60,33 @@ class UiSoundMappingTest {
         assertTrue("no GameReady without a launch", shell.takePlayed().isEmpty())
     }
 
-    /** fallback.md F-1: downloads wait while Lumen is away (another app, the screen off), and resume when it's back. */
+    /** Asleep (the screen off) downloads go on, with the Odin kept awake while they run; waking lets go (user, 2026-12-07). */
+    @Test
+    fun mediaDownloadsGoOnWhileTheOdinSleeps() = runTest {
+        val (shell, controller) = shell()
+        controller.onLumenResumed()
+        shell.metadata.pausedChanges.clear()
+        shell.metadata.ingest.value = dev.odinportal.lumen.core.metadata.IngestState.Running(3, 40, "Hades")
+        shell.systemActions.screenIsOn = false
+        controller.onLumenPaused()
+        assertEquals(listOf(false), shell.metadata.pausedChanges)
+        assertEquals(listOf(true), shell.systemActions.keptAwake)
+
+        shell.systemActions.screenIsOn = true
+        controller.onLumenResumed()
+        assertEquals(listOf(true, false), shell.systemActions.keptAwake)
+    }
+
+    @Test
+    fun asleepWithNothingToDownloadTheOdinIsNotKeptAwake() = runTest {
+        val (shell, controller) = shell()
+        controller.onLumenResumed()
+        shell.systemActions.screenIsOn = false
+        controller.onLumenPaused()
+        assertTrue(shell.systemActions.keptAwake.isEmpty())
+    }
+
+    /** fallback.md F-1: downloads wait while Lumen is away (another app, a game), and resume when it's back. */
     @Test
     fun mediaDownloadsWaitWhileLumenIsAwayAndResumeOnItsReturn() = runTest {
         val (shell, controller) = shell()

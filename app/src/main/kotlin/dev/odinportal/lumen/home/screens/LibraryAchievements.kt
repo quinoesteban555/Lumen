@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
@@ -106,7 +105,7 @@ private fun AchievementsBlock(count: LibraryAchievementCount, modifier: Modifier
                 }
                 LText(count.percentText, type.chip, Modifier.align(Alignment.BottomEnd).padding(bottom = 4.su), color = colors.ink90)
             }
-            val bar = RoundedCornerShape(3.su)
+            val bar = Lumen.shapes.chip
             Box(Modifier.padding(top = 8.su).fillMaxWidth().height(6.su).background(colors.ink25, bar)) {
                 if (count.share > 0f) {
                     Box(

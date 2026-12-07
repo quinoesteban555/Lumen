@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import dev.odinportal.lumen.core.metadata.SteamGridDb
 import dev.odinportal.lumen.core.metadata.SteamWebApiKeys
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Hint
@@ -74,7 +75,7 @@ object SteamWebApiKeyKeys {
     const val QR = "steamkey:qr"
 }
 
-const val STEAMGRIDDB_ABOUT = "Adds logos and art for games Steam doesn't cover."
+const val STEAMGRIDDB_ABOUT = "Square tile art, logos and missing covers."
 
 const val STEAM_WEB_API_KEY_ABOUT = "Keeps your achievements up to date. Your game details must be public on Steam."
 
@@ -226,7 +227,7 @@ private fun KeyEntryScreen(controller: ShellController, entry: BackStackEntry, s
         text = pasted.filterNot(Char::isWhitespace).take(MAX_TYPED_CHARS)
         error = null
         controller.sounds.play(UiSound.KEY)
-        if (spec.isValid(text)) focus.focus(spec.saveTag)
+        if (spec.isValid(text)) save()
     }
 
     fun openPage() {
@@ -297,8 +298,8 @@ private fun KeyEntryScreen(controller: ShellController, entry: BackStackEntry, s
         val scale = Lumen.scale
         val qr = scale.byWidth(QR_NARROW_SU, QR_SU)
         val gap = scale.byWidth(GAP_NARROW_SU, GAP_SU)
-        val words = minOf(WORDS_SU, scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU))
-        Row(Modifier.padding(top = (IME_TOP * lift).su), horizontalArrangement = Arrangement.spacedBy(gap.su), verticalAlignment = Alignment.Top) {
+        val words = minOf(WORDS_SU, scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU) - 2 * scale.byWidth(QR_PANEL_PAD_NARROW_SU, QR_PANEL_PAD_SU))
+        QrPanel(Modifier.padding(top = (IME_TOP * lift).su), lift = lift) { Row(horizontalArrangement = Arrangement.spacedBy(gap.su), verticalAlignment = Alignment.Top) {
             Column(Modifier.width(qr.su), horizontalAlignment = Alignment.CenterHorizontally) {
                 LinkQrCard(spec.url, qr, spec.qrDescription, spec.qr)
                 Spacer(Modifier.height(LumenSpacing.S18.su))
@@ -312,6 +313,8 @@ private fun KeyEntryScreen(controller: ShellController, entry: BackStackEntry, s
             }
             Column(Modifier.width(words.su)) {
                 LText(spec.title, type.screenTitle)
+                Spacer(Modifier.height((LumenSpacing.S22 * (1f - lift)).su))
+                PanelRule()
                 Spacer(Modifier.height(LumenSpacing.S10.su))
                 LText(spec.about, type.bodySmall, maxLines = 2, color = colors.ink82)
                 Spacer(Modifier.height(LumenSpacing.S26.su))
@@ -323,14 +326,19 @@ private fun KeyEntryScreen(controller: ShellController, entry: BackStackEntry, s
                     Modifier
                         .fillMaxWidth()
                         .background(colors.glass70, shapes.settingsRow)
-                        .border(Lumen.strokes.focusBorder, if (fieldFocused) colors.focus else colors.ink15, shapes.settingsRow)
+                        .border(Lumen.strokes.focusBorder, if (fieldFocused) Color.Transparent else colors.ink15, shapes.settingsRow)
+                        .focusGlow(fieldFocused, fill = false)
                         .padding(horizontal = LumenSpacing.S26.su, vertical = LumenSpacing.S22.su),
                 ) {
                     BasicTextField(
                         value = text,
                         onValueChange = { typed ->
+                            val wasValid = spec.isValid(text)
                             text = typed.filterNot(Char::isWhitespace).take(MAX_TYPED_CHARS)
                             error = null
+                            // a whole key pasted (or typed) on the keyboard saves at once: with the keyboard up, Save was
+                            // easy to miss and the key was never kept (user 2026-12-07)
+                            if (!wasValid && spec.isValid(text)) save()
                             // typing on the system keyboard reaches Lumen only here: it counts as input
                             controller.deps.idle.onInput()
                         },
@@ -376,7 +384,7 @@ private fun KeyEntryScreen(controller: ShellController, entry: BackStackEntry, s
                     ActionPill(if (saving) "Saving" else "Save", focus, spec.saveTag, ::save, minWidthSu = pillMin, paddingSu = pillPad)
                 }
             }
-        }
+        } }
     }
 }
 

@@ -68,6 +68,22 @@ class PcHostLibraryTest {
         assertEquals(listOf("Desktop"), repo.games.awaitSize(1).map { it.title })
     }
 
+    /** Lossless Scaling came in shown before it was a known utility: it hides once, and later the player's choice stands. */
+    @Test
+    fun anAppAlreadyShownHidesOnceWhenItsNameBecomesAUtility() = runBlocking {
+        val repo = repository()
+        val tool = game("Lossless Scaling", "1")
+        repo.applyHostApps(host, listOf(tool, game("Hades II", "2")), emptySet())
+        repo.games.awaitSize(2)
+
+        repo.applyHostApps(host, listOf(tool, game("Hades II", "2")), setOf(tool.id), hideNow = setOf(tool.id))
+        assertEquals(listOf("Lossless Scaling"), repo.hiddenGames.first { it.isNotEmpty() }.map { it.title })
+
+        repo.setHidden(tool.id, false)
+        repo.applyHostApps(host, listOf(tool, game("Hades II", "2")), setOf(tool.id))
+        assertEquals(2, repo.games.awaitSize(2).size)
+    }
+
     @Test
     fun anAppGoneFromTheHostLeavesButKeepsItsHistoryAndComesBackWithIt() = runBlocking {
         val repo = repository()

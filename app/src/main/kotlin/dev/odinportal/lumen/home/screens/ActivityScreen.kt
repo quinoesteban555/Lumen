@@ -365,13 +365,7 @@ private fun FocusedPanel(game: GameView, rowTitle: String, most: List<GameView>,
                     PanelTitle(shown.title, maxWidthSu = 480f * k, maxHeightSu = LOGO_BOX * k)
                 }
                 if (logo != null) {
-                    ArtImage(
-                        logo,
-                        Modifier.heightIn(max = (LOGO_BOX * k).su).widthIn(max = (440f * k).su),
-                        decodeWidth = scale.px(920f).toInt(),
-                        contentScale = ContentScale.Fit,
-                        fallback = title,
-                    )
+                    dev.odinportal.lumen.home.ui.GameLogo(logo, Modifier.height((LOGO_BOX * k).su).width((440f * k).su), alignment = Alignment.Center, fallback = title)
                 } else {
                     title()
                 }

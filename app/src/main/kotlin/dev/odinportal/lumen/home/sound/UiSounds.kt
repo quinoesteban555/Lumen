@@ -78,11 +78,20 @@ class UiSounds(
             if (last != null && now - last < MOVE_MIN_INTERVAL_MILLIS) return
             lastMoveAt = now
         }
+        // one press asking twice (a row's Confirm and the screen it opens) is heard once
+        val now = clock()
+        if (sound != UiSound.MOVE && sound == lastSound && now - lastAt < SAME_SOUND_GAP_MILLIS) return
+        lastSound = sound
+        lastAt = now
         player.play(sound, sound.volume * percent / 100f)
     }
 
+    private var lastSound: UiSound? = null
+    private var lastAt = 0L
+
     companion object {
         const val MOVE_MIN_INTERVAL_MILLIS = 55L
+        const val SAME_SOUND_GAP_MILLIS = 80L
     }
 }
 

@@ -112,6 +112,8 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             prefs[Keys.MEDIA_GAME_ART] = next.gameArt
             prefs[Keys.MEDIA_TRAILERS] = next.trailers
             prefs[Keys.TRAILER_CACHE] = next.trailerCache.name
+            prefs[Keys.MEDIA_PAUSED] = next.paused
+            prefs[Keys.MEDIA_INSTALLED_ONLY] = next.installedOnly
         }
     }
 
@@ -124,7 +126,12 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             oledBlack = this[Keys.OLED_BLACK] ?: defaults.oledBlack,
             highContrast = this[Keys.HIGH_CONTRAST] ?: defaults.highContrast,
             batteryPercent = this[Keys.BATTERY_PERCENT] ?: defaults.batteryPercent,
+            parallax = this[Keys.PARALLAX] ?: defaults.parallax,
+            parallaxStrength = enumOrDefault(this[Keys.PARALLAX_STRENGTH], defaults.parallaxStrength),
             clock24Hour = this[Keys.CLOCK_24_HOUR],
+            // the 2026-12-07 test build stored an on/off switch: off kept the guide shown
+            buttonGuide = this[Keys.BUTTON_GUIDE]?.let { runCatching { ButtonGuide.valueOf(it) }.getOrNull() }
+                ?: if (this[Keys.HINTS_AUTO_HIDE] == false) ButtonGuide.ALWAYS else ButtonGuide.AUTO_HIDE,
             themeId = this[Keys.THEME] ?: defaults.themeId,
             wallpaper = this[Keys.WALLPAPER]?.takeIf { it.isNotEmpty() },
             homeBackground = enumOrDefault(this[Keys.HOME_BACKGROUND], defaults.homeBackground),
@@ -132,7 +139,12 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             startUpSound = this[Keys.START_UP_SOUND] ?: defaults.startUpSound,
             spotlight = toSpotlightSettings(),
             library = toLibrarySettings(),
+            gameLibrary = toGameLibrarySettings(),
+            artBook = toArtBookSettings(),
             notifications = toNotificationSettings(),
+            steamAutoSync = this[Keys.STEAM_AUTO_SYNC] ?: defaults.steamAutoSync,
+            storeHideOwned = this[Keys.STORE_HIDE_OWNED] ?: defaults.storeHideOwned,
+            storeArtBackground = this[Keys.STORE_ART_BACKGROUND] ?: defaults.storeArtBackground,
         )
     }
 
@@ -148,6 +160,9 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             trailerDelay = enumOrDefault(this[Keys.TRAILER_DELAY], d.trailerDelay),
             idleScreen = enumOrDefault(this[Keys.IDLE_SCREEN], d.idleScreen),
             backgroundShade = (this[Keys.BACKGROUND_SHADE] ?: d.backgroundShade).coerceIn(0, 100),
+            achievements = this[Keys.SPOTLIGHT_ACHIEVEMENTS] ?: d.achievements,
+            stats = this[Keys.SPOTLIGHT_STATS] ?: d.stats,
+            screenshots = this[Keys.SPOTLIGHT_SCREENSHOTS] ?: d.screenshots,
         )
     }
 
@@ -157,6 +172,29 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             trailers = this[Keys.LIBRARY_TRAILERS] ?: d.trailers,
             genres = this[Keys.LIBRARY_GENRES] ?: d.genres,
             achievements = this[Keys.LIBRARY_ACHIEVEMENTS] ?: d.achievements,
+            stats = this[Keys.SHELF_STATS] ?: d.stats,
+            logos = this[Keys.SHELF_LOGOS] ?: d.logos,
+        )
+    }
+
+    private fun Preferences.toGameLibrarySettings(): GameLibrarySettings {
+        val d = GameLibrarySettings()
+        return GameLibrarySettings(
+            tileSize = enumOrDefault(this[Keys.GRID_TILE_SIZE], d.tileSize),
+            names = enumOrDefault(this[Keys.GRID_NAMES], d.names),
+            background = enumOrDefault(this[Keys.GRID_BACKGROUND], d.background),
+            dimNotInstalled = this[Keys.GRID_DIM] ?: d.dimNotInstalled,
+        )
+    }
+
+    private fun Preferences.toArtBookSettings(): ArtBookSettings {
+        val d = ArtBookSettings()
+        return ArtBookSettings(
+            panelArt = enumOrDefault(this[Keys.ARTBOOK_PANEL_ART], d.panelArt),
+            logos = this[Keys.ARTBOOK_LOGOS] ?: d.logos,
+            speed = enumOrDefault(this[Keys.ARTBOOK_SPEED], d.speed),
+            sources = this[Keys.ARTBOOK_SOURCES] ?: d.sources,
+            systems = this[Keys.ARTBOOK_SYSTEMS] ?: d.systems,
         )
     }
 
@@ -193,6 +231,8 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             gameArt = this[Keys.MEDIA_GAME_ART] ?: defaults.gameArt,
             trailers = this[Keys.MEDIA_TRAILERS] ?: defaults.trailers,
             trailerCache = enumOrDefault(this[Keys.TRAILER_CACHE], defaults.trailerCache),
+            paused = this[Keys.MEDIA_PAUSED] ?: defaults.paused,
+            installedOnly = this[Keys.MEDIA_INSTALLED_ONLY] ?: defaults.installedOnly,
         )
     }
 
@@ -203,7 +243,11 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         this[Keys.OLED_BLACK] = settings.oledBlack
         this[Keys.HIGH_CONTRAST] = settings.highContrast
         this[Keys.BATTERY_PERCENT] = settings.batteryPercent
+        this[Keys.PARALLAX] = settings.parallax
+        this[Keys.PARALLAX_STRENGTH] = settings.parallaxStrength.name
         settings.clock24Hour.let { if (it == null) remove(Keys.CLOCK_24_HOUR) else this[Keys.CLOCK_24_HOUR] = it }
+        this[Keys.BUTTON_GUIDE] = settings.buttonGuide.name
+        remove(Keys.HINTS_AUTO_HIDE)
         this[Keys.THEME] = settings.themeId
         this[Keys.WALLPAPER] = settings.wallpaper.orEmpty()
         this[Keys.HOME_BACKGROUND] = settings.homeBackground.name
@@ -222,6 +266,25 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         this[Keys.LIBRARY_TRAILERS] = settings.library.trailers
         this[Keys.LIBRARY_GENRES] = settings.library.genres
         this[Keys.LIBRARY_ACHIEVEMENTS] = settings.library.achievements
+        this[Keys.SPOTLIGHT_ACHIEVEMENTS] = spotlight.achievements
+        this[Keys.SPOTLIGHT_STATS] = spotlight.stats
+        this[Keys.SPOTLIGHT_SCREENSHOTS] = spotlight.screenshots
+        this[Keys.SHELF_STATS] = settings.library.stats
+        this[Keys.SHELF_LOGOS] = settings.library.logos
+        val grid = settings.gameLibrary
+        this[Keys.GRID_TILE_SIZE] = grid.tileSize.name
+        this[Keys.GRID_NAMES] = grid.names.name
+        this[Keys.GRID_BACKGROUND] = grid.background.name
+        this[Keys.GRID_DIM] = grid.dimNotInstalled
+        val artBook = settings.artBook
+        this[Keys.ARTBOOK_PANEL_ART] = artBook.panelArt.name
+        this[Keys.ARTBOOK_LOGOS] = artBook.logos
+        this[Keys.ARTBOOK_SPEED] = artBook.speed.name
+        this[Keys.ARTBOOK_SOURCES] = artBook.sources
+        this[Keys.ARTBOOK_SYSTEMS] = artBook.systems
+        this[Keys.STEAM_AUTO_SYNC] = settings.steamAutoSync
+        this[Keys.STORE_HIDE_OWNED] = settings.storeHideOwned
+        this[Keys.STORE_ART_BACKGROUND] = settings.storeArtBackground
         val notifications = settings.notifications
         this[Keys.SESSION_CARD] = notifications.sessionCard
         this[Keys.PROGRESS_CARDS] = notifications.progressCards
@@ -248,7 +311,11 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val OLED_BLACK = booleanPreferencesKey("oled_black")
         val HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
         val BATTERY_PERCENT = booleanPreferencesKey("battery_percent")
+        val PARALLAX = booleanPreferencesKey("parallax")
+        val PARALLAX_STRENGTH = stringPreferencesKey("parallax_strength")
         val CLOCK_24_HOUR = booleanPreferencesKey("clock_24_hour")
+        val HINTS_AUTO_HIDE = booleanPreferencesKey("hints_auto_hide")
+        val BUTTON_GUIDE = stringPreferencesKey("button_guide")
         val GAMENATIVE_TREE_URI = stringPreferencesKey("gamenative_tree_uri")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
         val DROIDDECK_TREE_URI = stringPreferencesKey("droiddeck_tree_uri")
@@ -258,6 +325,8 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val MEDIA_GAME_ART = booleanPreferencesKey("media_game_art")
         val MEDIA_TRAILERS = booleanPreferencesKey("media_trailers")
         val TRAILER_CACHE = stringPreferencesKey("trailer_cache")
+        val MEDIA_PAUSED = booleanPreferencesKey("media_paused")
+        val MEDIA_INSTALLED_ONLY = booleanPreferencesKey("media_installed_only")
         val START_UP_SOUND = booleanPreferencesKey("start_up_sound")
         val CARD_CAPTURES = booleanPreferencesKey("spotlight_card_captures")
         val CARD_ACTIVITY = booleanPreferencesKey("spotlight_card_activity")
@@ -271,6 +340,25 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val LIBRARY_TRAILERS = booleanPreferencesKey("library_trailers")
         val LIBRARY_GENRES = booleanPreferencesKey("library_genres")
         val LIBRARY_ACHIEVEMENTS = booleanPreferencesKey("library_achievements")
+        val SPOTLIGHT_ACHIEVEMENTS = booleanPreferencesKey("spotlight_achievements")
+        val SPOTLIGHT_STATS = booleanPreferencesKey("spotlight_stats")
+        val SPOTLIGHT_SCREENSHOTS = booleanPreferencesKey("spotlight_screenshots")
+        val SHELF_STATS = booleanPreferencesKey("shelf_stats")
+        val SHELF_LOGOS = booleanPreferencesKey("shelf_logos")
+        val GRID_TILE_SIZE = stringPreferencesKey("grid_tile_size")
+        val GRID_NAMES = stringPreferencesKey("grid_names")
+        // "_v2": Game art became the default (user 2026-12-07); the old key held Wallpaper for everyone, written with every save
+        val GRID_BACKGROUND = stringPreferencesKey("grid_background_v2")
+        val GRID_DIM = booleanPreferencesKey("grid_dim_not_installed")
+        val ARTBOOK_PANEL_ART = stringPreferencesKey("artbook_panel_art")
+        val ARTBOOK_LOGOS = booleanPreferencesKey("artbook_logos")
+        val ARTBOOK_SPEED = stringPreferencesKey("artbook_speed")
+        val ARTBOOK_SOURCES = booleanPreferencesKey("artbook_sources")
+        val ARTBOOK_SYSTEMS = booleanPreferencesKey("artbook_systems")
+        val STEAM_AUTO_SYNC = booleanPreferencesKey("steam_auto_sync")
+        val STORE_HIDE_OWNED = booleanPreferencesKey("store_hide_owned")
+        // "_v2": off became the default, the theme's wallpaper behind the Store (user 2026-12-07); the old key held on for everyone
+        val STORE_ART_BACKGROUND = booleanPreferencesKey("store_art_background_v2")
         val SESSION_CARD = booleanPreferencesKey("notify_session_card")
         val PROGRESS_CARDS = booleanPreferencesKey("notify_progress_cards")
         val NOTIFICATION_SOUND = booleanPreferencesKey("notify_sound")

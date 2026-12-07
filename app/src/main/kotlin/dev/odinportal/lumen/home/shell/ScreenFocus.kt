@@ -70,7 +70,8 @@ class ScreenFocus(private val entry: BackStackEntry, private val onMoved: () -> 
             if (lastFocusedKey != null && lastFocusedKey != key) onMoved()
             lastFocusedKey = key
             focusedKey = key
-            entry.focusKey = key
+            // a screen sliding out keeps the focus the player left it with
+            if (entry.onTop) entry.focusKey = key
             pendingKey = null
         } else if (focusedKey == key) {
             focusedKey = null

@@ -87,7 +87,7 @@ class LogoFallbackTest {
     fun aLongNameWithoutALogoFitsTwoLinesInCollection() {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val shell = FakeShell(games = listOf(fakeGame(1).copy(title = "Ori and the Blind Forest: Definitive Edition")), scope = scope)
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         val controller = ShellController(shell.deps, startWithOnboarding = false)
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
         compose.waitForIdle()

@@ -162,7 +162,7 @@ class EmulatorChoiceTest {
         val aps3e = Emulation.resolveEmulator(ps3, installed("aenu.aps3e", "com.armsx3")) as EmulatorLaunch.Saf
         assertEquals("aenu.intent.action.APS3E", aps3e.action)
         assertEquals("iso_uri", aps3e.extra)
-        val armsx3 = Emulation.resolveEmulator(ps3, installed("aenu.aps3e", "com.armsx3"), systemChoice = "com.armsx3") as EmulatorLaunch.FilePath
+        val armsx3 = Emulation.resolveEmulator(ps3, installed("aenu.aps3e", "com.armsx3"), systemChoice = "com.armsx3") as EmulatorLaunch.Path
         assertEquals("path", armsx3.extra)
         assertEquals("ARMSX3", Emulation.emulatorName("com.armsx3"))
     }
@@ -179,7 +179,7 @@ class EmulatorChoiceTest {
         assertEquals(vanilla, Emulation.resolveEmulator(windows, installed(vanilla, ludashi))?.packageName)
         assertEquals(ludashi, Emulation.resolveEmulator(windows, installed(vanilla, ludashi), gameChoice = ludashi)?.packageName)
         windows.emulators.forEach {
-            it as EmulatorLaunch.FilePath
+            it as EmulatorLaunch.Path
             assertEquals("com.winlator.cmod.XServerDisplayActivity", it.activity)
             assertEquals("shortcut_path", it.extra)
         }

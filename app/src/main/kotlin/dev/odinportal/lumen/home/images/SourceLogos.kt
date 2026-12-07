@@ -9,7 +9,8 @@ import android.graphics.drawable.Drawable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Canvas as ComposeCanvas
@@ -42,7 +43,8 @@ sealed interface SourceLogo {
  * Each package is rendered once per process.
  */
 object SourceLogos {
-    private const val LAYER_PX = 216
+    // large enough to stay sharp at Art Book's panel size, not only the tab bar's (user, 2026-12-07: blurry)
+    private const val LAYER_PX = 648
     private const val SAFE_ZONE_PX = LAYER_PX * 66 / 108
     private const val SOLID_ALPHA = 128
     private const val MIN_COVERAGE = 0.03f
@@ -210,7 +212,7 @@ object SourceLogos {
 
     private class Pixels(val argb: IntArray, val size: Int)
 
-    private const val DRAWN_PX = 192
+    private const val DRAWN_PX = 576
     private val drawnCache = ConcurrentHashMap<String, SourceLogo>()
 
     /** One of Lumen's own drawn glyphs as a logo like the apps' ones (a trimmed white mask with its ink share), cached by [key]. */
@@ -234,9 +236,13 @@ object SourceLogos {
 @Composable
 fun rememberSourceLogo(packageName: String): State<SourceLogo> {
     val context = LocalContext.current.applicationContext
-    return produceState(SourceLogos.cached(packageName), packageName) {
-        if (value is SourceLogo.Loading) value = withContext(Dispatchers.Default) { SourceLogos.load(context, packageName) }
+    // a state per package: produceState keeps one state across packages, which showed the last game's source logo
+    // (a GameNative game's Platform kept Moonlight's after Detroit, user 2026-12-07)
+    val state = remember(packageName) { mutableStateOf(SourceLogos.cached(packageName)) }
+    LaunchedEffect(packageName) {
+        if (state.value is SourceLogo.Loading) state.value = withContext(Dispatchers.Default) { SourceLogos.load(context, packageName) }
     }
+    return state
 }
 
 /** Lumen's own glyph drawn by [draw] as a carousel logo (see [SourceLogos.drawn]). */

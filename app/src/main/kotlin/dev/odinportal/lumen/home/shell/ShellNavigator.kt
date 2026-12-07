@@ -33,11 +33,15 @@ sealed interface Destination {
     /** Setting up a PC host: its web page's login, and the address when [address] is null (entered by hand). */
     data class PcStreamingLogin(val address: String?, val name: String?) : Destination
 
+    /** Game sources > RomM: the server's address and login. */
+    data object RomMLogin : Destination
+
     /** An owned Steam game GameNative hasn't installed: offers to open GameNative. */
     data class NotInstalled(val gameId: String) : Destination
 
     /** A game's options (Selene's Game options), Y on a game on the home. */
-    data class GameOptions(val gameId: String) : Destination
+    /** [playWith]: opens on Play with (a failed launch's way out); Back still lands on the options. */
+    data class GameOptions(val gameId: String, val playWith: Boolean = false) : Destination
     data object Capabilities : Destination
     data object HiddenGames : Destination
     data object About : Destination
@@ -116,7 +120,8 @@ sealed interface Destination {
      * A collection's name on the system keyboard: a new one ([collectionId] null, holding [gameId] if given, from a game's
      * options), or a new name for one.
      */
-    data class CollectionName(val collectionId: String? = null, val gameId: String? = null) : Destination
+    /** A collection's name, or with [platform] a platform's ([ShellController.platforms]). */
+    data class CollectionName(val collectionId: String? = null, val gameId: String? = null, val platform: Boolean = false) : Destination
 
     /** A game's own name on the system keyboard (Game options > Rename). */
     data class GameName(val gameId: String) : Destination
@@ -126,6 +131,13 @@ sealed interface Destination {
 class BackStackEntry internal constructor(val id: Long, val destination: Destination) {
     /** Key of the last focused element on this destination; restored when the entry is shown again. */
     var focusKey: String? = null
+
+    /**
+     * False while another destination is on top of this one. A screen sliding out still recomposes (a layout changed in
+     * Settings): focus Android moves around in it then is not the player's and must not replace [focusKey].
+     */
+    var onTop: Boolean = true
+        internal set
 }
 
 @Stable
@@ -144,6 +156,7 @@ class ShellNavigator(root: Destination = Destination.Home) {
             popTo(existing)
             return
         }
+        current.onTop = false
         stack.add(newEntry(destination))
     }
 
@@ -157,6 +170,7 @@ class ShellNavigator(root: Destination = Destination.Home) {
     fun back(): Boolean {
         if (stack.size <= 1) return false
         stack.removeAt(stack.lastIndex)
+        current.onTop = true
         return true
     }
 
@@ -170,6 +184,7 @@ class ShellNavigator(root: Destination = Destination.Home) {
 
     private fun popTo(index: Int) {
         while (stack.lastIndex > index) stack.removeAt(stack.lastIndex)
+        current.onTop = true
     }
 
     private fun newEntry(destination: Destination) = BackStackEntry(nextId++, destination)

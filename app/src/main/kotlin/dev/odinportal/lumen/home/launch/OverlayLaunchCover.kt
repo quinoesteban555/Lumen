@@ -40,10 +40,12 @@ import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import dev.odinportal.lumen.core.settings.UiSettings
 import dev.odinportal.lumen.home.shell.LaunchCoverPort
+import dev.odinportal.lumen.home.shell.ServiceTurnOn
 import dev.odinportal.lumen.home.theme.LumenTheme
 import dev.odinportal.lumen.home.ui.GameView
 import dev.odinportal.lumen.privileged.AccessibilityEnableResult
 import dev.odinportal.lumen.privileged.PrivilegedGateway
+import dev.odinportal.lumen.privileged.PrivilegedState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -76,6 +78,13 @@ class OverlayLaunchCover(
 
     override fun isTurnedOn(): Boolean = GameScreenService.isEnabled(context).also { on -> if (on) serviceMemory.seenOn() }
 
+    override suspend fun awaitCover(): Boolean {
+        if (canCoverGames()) return true
+        if (!gameOnMainDisplay() || !GameScreenService.isEnabled(context)) return false
+        withTimeoutOrNull(connectWaitMillis) { GameScreenService.connectedState.first { it } }
+        return canCoverGames()
+    }
+
     /**
      * The service's own page where Settings lets Lumen open it; otherwise Android's accessibility list with the service
      * highlighted (the details page needs a system-only permission on stock Android, so this is the usual result).
@@ -90,25 +99,34 @@ class OverlayLaunchCover(
         serviceMemory.askedThisRun = true
     }
 
+    override fun mayTurnOnItself(): Boolean = privileged != null
+
+    override fun askShizukuPermission() {
+        // the backend that writes the setting: Shizuku, even beside an active PServer
+        privileged?.requestAppFreezePermission()
+    }
+
     /**
-     * D-4 through the privileged service's one secure-settings op. At a cold start Lumen looks before the backend is
-     * started (after the first frame), so it is started here (a no-op when it runs). Once on, Android binds the service in
-     * a moment: a launch waiting on this gets its loading screen.
+     * D-4 through the privileged service's one secure-settings op, which adds only Lumen's own component to the enabled
+     * list and keeps every other entry. At a cold start Lumen looks after the first frame, when the backend has just been
+     * started (a no-op when it runs). Once on, Android binds the service in a moment: a launch waiting on this gets its
+     * loading screen.
      */
-    override suspend fun turnBackOn(): Boolean {
-        val gateway = privileged ?: return false
+    override suspend fun turnOn(): ServiceTurnOn {
+        val gateway = privileged ?: return ServiceTurnOn.NO_BACKEND
         gateway.start()
         // (the Shizuku backend waits for its own connection: the combined state is PServer's on the Odin)
         val result = gateway.enableOwnAccessibilityService()
         serviceMemory.recordRestore("${System.currentTimeMillis()} $result")
         if (result != AccessibilityEnableResult.Enabled && result != AccessibilityEnableResult.AlreadyOn) {
-            LumenLog.w(TAG, "loading-screen service not turned back on", "$result (backend ${gateway.state.value})")
-            return false
+            LumenLog.w(TAG, "loading-screen service not turned on", "$result (backend ${gateway.state.value})")
+            val needsPermission = result is AccessibilityEnableResult.Unavailable && result.state == PrivilegedState.PermissionRequired
+            return if (needsPermission) ServiceTurnOn.NEEDS_SHIZUKU_PERMISSION else ServiceTurnOn.NO_BACKEND
         }
-        LumenLog.w(TAG, "loading-screen service turned back on through Shizuku")
-        if (!isTurnedOn()) return false
+        LumenLog.w(TAG, "loading-screen service turned on through Shizuku")
+        if (!isTurnedOn()) return ServiceTurnOn.NO_BACKEND
         withTimeoutOrNull(connectWaitMillis) { GameScreenService.connectedState.first { it } }
-        return true
+        return ServiceTurnOn.ON
     }
 
     override fun show(game: GameView, launch: () -> Boolean, onShowing: () -> Unit) {

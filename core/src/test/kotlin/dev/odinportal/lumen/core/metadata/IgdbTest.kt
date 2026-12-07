@@ -60,7 +60,8 @@ class IgdbTest {
         assertEquals("${images}t_1080p/ar4lln.jpg", game.heroUrls.first())
         val heroIds = game.heroUrls.map { it.substringAfterLast('/').substringBefore('.') }
         assertFalse("see-through key art", "ar4lmj" in heroIds)
-        assertFalse("1241 px is too narrow", "ar71kh" in heroIds)
+        // narrower key art only after the full-size ones (2026-12-07: BotW's own is 1260 px)
+        assertTrue("1241 px only after the full-size art", heroIds.indexOf("ar71kh").let { it == -1 || it > heroIds.indexOf("ar4lln") })
         assertFalse("portrait", "ar4lmf" in heroIds)
         assertFalse("type 8 is no background", "ar4lmg" in heroIds)
         assertFalse("the logo", "ar4lxl" in heroIds)
@@ -81,12 +82,13 @@ class IgdbTest {
         assertEquals(setOf("com.HoYoverse.hkrpgoversea"), game.androidPackages)
         assertNull("not on Steam", game.steamAppId)
         assertEquals("${images}t_1080p/ar1e8k.jpg", game.heroUrls.first())
-        assertFalse("1200 px key art is too narrow", game.heroUrls.any { "ar4l26" in it })
+        assertTrue("1200 px key art only after the full-size art", game.heroUrls.indexOfFirst { "ar4l26" in it }.let { it == -1 || it > 0 })
         assertEquals("${images}t_cover_big_2x/cod0ux.jpg", game.coverUrl)
     }
 
     @Test
     fun heroesFollowTypeOrderThenWidthAndSkipSeeThroughOrNarrowArt() {
+        // (the full-size ones fill the four places; narrower key art comes only after them)
         val artworks = listOf(
             art("three", type = 3, width = 3840, height = 2160),
             art("one-small", type = 1, width = 1920, height = 1080),

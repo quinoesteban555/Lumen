@@ -13,6 +13,26 @@ object Integrations {
     const val MOONLIGHT_PACKAGE = "com.limelight"
     const val MOONLIGHT_TRAMPOLINE = "com.limelight.ShortcutTrampoline"
     const val MOONLIGHT_POSTER_AUTHORITY = "poster.com.limelight"
+
+    /**
+     * Moonlight and its Artemis fork (ClassicOldSong/moonlight-android: `com.limelight` + `.noir`, the root build
+     * `com.limelight.root.noir`), which keeps Moonlight's shortcuts, trampoline and poster provider (`poster.<package>`)
+     * (a player on Reddit, 2026-12-07). The first installed is the one Lumen streams with.
+     */
+    val MOONLIGHT_CLIENTS: List<String> = listOf("com.limelight", "com.limelight.noir", "com.limelight.root.noir")
+
+    /** The streaming client in use ([refreshMoonlightClient]); Moonlight's package until one is found. */
+    @Volatile
+    var moonlightClient: String = "com.limelight"
+        private set
+
+    /** Looks for the installed client again (a scan, an app installed or removed); Moonlight's package when none is. */
+    fun refreshMoonlightClient(packageManager: PackageManager): String {
+        moonlightClient = MOONLIGHT_CLIENTS.firstOrNull { isInstalled(packageManager, it) } ?: MOONLIGHT_PACKAGE
+        return moonlightClient
+    }
+
+    fun isMoonlightClient(packageName: String): Boolean = packageName in MOONLIGHT_CLIENTS
     const val MOONLIGHT_EXTRA_UUID = "UUID"
     const val MOONLIGHT_EXTRA_NAME = "Name"
     const val MOONLIGHT_EXTRA_APP_ID = "AppId"

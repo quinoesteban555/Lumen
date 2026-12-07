@@ -84,8 +84,8 @@ class SettingsChoiceListTest {
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
         compose.waitForIdle()
 
-        repeat(12) { if (focusedTag() != SettingsGroup.GAMES.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
-        assertEquals(SettingsGroup.GAMES.key, focusedTag())
+        repeat(12) { if (focusedTag() != SettingsGroup.STORE.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        assertEquals(SettingsGroup.STORE.key, focusedTag())
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         repeat(40) { if (focusedTag() != SettingsKeys.STORE_START_TAB) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         assertEquals(SettingsKeys.STORE_START_TAB, focusedTag())

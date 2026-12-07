@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.unit.IntOffset
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.ui.imeHeightPx
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.width
@@ -262,8 +264,8 @@ fun RetroAchievementsSignInScreen(controller: ShellController, entry: BackStackE
         val scale = Lumen.scale
         val qr = scale.byWidth(QR_NARROW_SU, QR_SU)
         val gap = scale.byWidth(GAP_NARROW_SU, GAP_SU)
-        val words = minOf(WORDS_SU, scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU))
-        Row(Modifier.padding(top = (IME_TOP * lift).su).offset { IntOffset(0, -rise.value.roundToInt()) }, horizontalArrangement = Arrangement.spacedBy(gap.su), verticalAlignment = Alignment.Top) {
+        val words = minOf(WORDS_SU, scale.viewWidthSu - qr - gap - 2 * scale.byWidth(MARGIN_NARROW_SU, MARGIN_SU) - 2 * scale.byWidth(QR_PANEL_PAD_NARROW_SU, QR_PANEL_PAD_SU))
+        QrPanel(Modifier.padding(top = (IME_TOP * lift).su).offset { IntOffset(0, -rise.value.roundToInt()) }) { Row(horizontalArrangement = Arrangement.spacedBy(gap.su), verticalAlignment = Alignment.Top) {
             Column(Modifier.width(qr.su), horizontalAlignment = Alignment.CenterHorizontally) {
                 LinkQrCard(RETROACHIEVEMENTS_KEY_URL, qr, "QR code for the RetroAchievements settings page", RetroAchievementsKeysUi.QR)
                 Spacer(Modifier.height(LumenSpacing.S18.su))
@@ -271,6 +273,8 @@ fun RetroAchievementsSignInScreen(controller: ShellController, entry: BackStackE
             }
             Column(Modifier.width(words.su)) {
                 LText("RetroAchievements", type.screenTitle)
+                Spacer(Modifier.height(LumenSpacing.S22.su))
+                PanelRule()
                 Spacer(Modifier.height(LumenSpacing.S26.su))
                 Column(verticalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
                     StepRow(1, "Choose Open page, or scan the code with your phone.")
@@ -319,7 +323,7 @@ fun RetroAchievementsSignInScreen(controller: ShellController, entry: BackStackE
                     ActionPill(if (saving) "Checking" else "Save", focus, RetroAchievementsKeysUi.SAVE, ::save)
                 }
             }
-        }
+        } }
     }
 }
 
@@ -358,7 +362,8 @@ internal fun EntryField(
                 }
             }
             .background(colors.glass70, shapes.settingsRow)
-            .border(Lumen.strokes.focusBorder, if (field.selected) colors.focus else colors.ink15, shapes.settingsRow)
+            .border(Lumen.strokes.focusBorder, if (field.selected) Color.Transparent else colors.ink15, shapes.settingsRow)
+            .focusGlow(field.selected, fill = false)
             .padding(horizontal = LumenSpacing.S26.su, vertical = LumenSpacing.S22.su),
     ) {
         BasicTextField(

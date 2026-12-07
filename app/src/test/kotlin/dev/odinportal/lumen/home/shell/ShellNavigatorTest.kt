@@ -90,4 +90,19 @@ class ShellNavigatorTest {
         assertEquals(Destination.Home, navigator.current.destination)
         assertEquals(1, navigator.depth)
     }
+
+    @Test
+    fun anEntryIsOnTopOnlyWhileNothingCoversIt() {
+        val navigator = ShellNavigator()
+        val home = navigator.current
+        navigator.navigate(Destination.Settings)
+        assertEquals(false, home.onTop)
+        assertEquals(true, navigator.current.onTop)
+        navigator.navigate(Destination.About)
+        navigator.popToRoot()
+        assertEquals(true, home.onTop)
+        navigator.navigate(Destination.Settings)
+        navigator.back()
+        assertEquals(true, home.onTop)
+    }
 }

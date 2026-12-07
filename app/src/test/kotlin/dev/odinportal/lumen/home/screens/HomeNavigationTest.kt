@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.home.screens
 
 import android.app.Application
+import android.os.Looper
 import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +16,7 @@ import dev.odinportal.lumen.home.shell.Destination
 import dev.odinportal.lumen.home.shell.HomeMode
 import dev.odinportal.lumen.home.shell.LumenShell
 import dev.odinportal.lumen.home.shell.ShellController
+import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +28,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -105,8 +108,8 @@ class HomeNavigationTest {
     fun failedLaunchShowsANotice() {
         shell.launcher.result = LaunchResult.Failed("activity not found")
         press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithText("Couldn't start Game 1").assertExists()
-        compose.onNodeWithText("activity not found").assertExists()
+        assertEquals("Game 1", controller.notice?.title)
+        compose.onNodeWithText("Couldn't start").assertExists()
     }
 
     @Test
@@ -117,20 +120,50 @@ class HomeNavigationTest {
     }
 
     @Test
-    fun viewButtonSwitchesToLibraryModeAndBackKeepingTheGame() {
+    fun viewOpensSearchAndLeavesTheLayoutAlone() {
+        press(KeyEvent.KEYCODE_BUTTON_SELECT)
+        assertEquals(Destination.Search, controller.navigator.current.destination)
+        assertEquals(HomeMode.SPOTLIGHT, shell.preferences.homeMode.value)
+    }
+
+    @Test
+    fun holdingViewOpensSurpriseMe() {
+        compose.runOnUiThread { router.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT) }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(700))
+        compose.runOnUiThread { router.onKeyUp(KeyEvent.KEYCODE_BUTTON_SELECT) }
+        compose.waitForIdle()
+        assertEquals(Destination.Surprise, controller.navigator.current.destination)
+        assertEquals(HomeMode.SPOTLIGHT, shell.preferences.homeMode.value)
+    }
+
+    @Test
+    fun theViewHintReadsSearchWithSurpriseMeHeld() {
+        compose.onNodeWithText("Search").assertExists()
+        compose.onNodeWithText("Hold: Surprise me", substring = true).assertExists()
+    }
+
+    /** Settings > Home Screen > Layout, then B back to the home. */
+    private fun layoutFromSettings(mode: HomeMode) {
+        compose.runOnUiThread { controller.navigate(Destination.Settings) }
+        compose.waitForIdle()
+        compose.runOnUiThread { controller.setHomeMode(mode) }
+        compose.waitForIdle()
+        press(KeyEvent.KEYCODE_BUTTON_B)
+    }
+
+    @Test
+    fun aLayoutChangeFromSettingsKeepsTheGame() {
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag("tile:g3").assertIsFocused()
 
-        press(KeyEvent.KEYCODE_BUTTON_SELECT)
-        assertEquals(HomeMode.LIBRARY, shell.preferences.homeMode.value)
+        layoutFromSettings(HomeMode.SHELF)
         assertEquals(Destination.Home, controller.navigator.current.destination)
         compose.onNodeWithTag("cover:g3").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag("cover:g4").assertIsFocused()
 
-        press(KeyEvent.KEYCODE_BUTTON_SELECT)
-        assertEquals(HomeMode.SPOTLIGHT, shell.preferences.homeMode.value)
+        layoutFromSettings(HomeMode.SPOTLIGHT)
         compose.onNodeWithTag("tile:g4").assertIsFocused()
     }
 
@@ -151,9 +184,9 @@ class HomeNavigationTest {
         assertEquals(Destination.Settings, controller.navigator.current.destination)
     }
 
-    /** The menu opens on Power (Selene); Lumen settings is four to its left, past Sound, Apps and Search. */
+    /** The menu opens on Achievements, in the middle; Lumen settings is two to its right, past Activity. */
     private fun openSettingsFromMenu() {
-        // the menu opens on Search, in the middle; Lumen settings is just right of it
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_A)
     }

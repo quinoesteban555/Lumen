@@ -50,6 +50,12 @@ fun interface RevealRule {
     /** Whether sound starting while the game's window is [Look.READY] reveals it at once. */
     val revealsOnSound: Boolean get() = true
 
+    /**
+     * Whether the picture must also move before it counts: a still picture is the runner waiting, not the game (a PC's
+     * desktop while Steam starts the game). A still one reveals after [RevealGate.STILL_PICTURES_CAP] looks anyway.
+     */
+    val needsMotion: Boolean get() = false
+
     companion object {
         const val LIT_SHARE = 0.08f
         const val READY_CAP_MS = 6_000L
@@ -83,8 +89,21 @@ object MoonlightReveal : RevealRule {
      */
     override val litShare: Float get() = 0.01f
 
-    /** A stream still black is still connecting: only its picture or its sound ends the cover. */
+    /** A stream still black is still connecting: only its picture ends the cover. */
     override val readyCapMs: Long? get() = null
+
+    /**
+     * The stream shows the PC's desktop for a few seconds while Steam starts the game (seen on the Odin with Apollo:
+     * about 4 s of the Windows desktop before Detroit's window, Apollo's "App launched" toast sliding in): only a moving
+     * picture without a taskbar is the game.
+     */
+    override val needsMotion: Boolean get() = true
+
+    /**
+     * Moonlight opens its audio as the stream connects, before any picture (seen on the Odin: the cover went while the
+     * stream still showed the PC's desktop): sound says nothing about the game here.
+     */
+    override val revealsOnSound: Boolean get() = false
 
     override fun look(scan: WindowScan, atMillis: Long): Look = when {
         !scan.fullScreen -> if (scan.clickables > 0 && !scan.progressBar) Look.NEEDS_PLAYER else Look.LOADING
@@ -159,6 +178,7 @@ class RevealGate(private val rule: RevealRule) {
 
     private var readySince: Long? = null
     private var picturesInARow = 0
+    private var stillPictures = 0
     private var quietSeen = false
     private var playing = false
 
@@ -190,8 +210,16 @@ class RevealGate(private val rule: RevealRule) {
         }
     }
 
-    /** [picture] is null when the frame couldn't be looked at; the window being ready then has to do. */
-    fun frame(picture: Boolean?): Next {
+    /**
+     * [picture] is null when the frame couldn't be looked at; the window being ready then has to do. [moved]: the frame
+     * differs from the one before (null: no frame before), for a rule that [RevealRule.needsMotion].
+     */
+    fun frame(picture: Boolean?, moved: Boolean? = null): Next {
+        if (picture == true && rule.needsMotion && moved != true) {
+            picturesInARow = 0
+            stillPictures++
+            return if (stillPictures >= STILL_PICTURES_CAP) Next.GAME else Next.WAIT
+        }
         picturesInARow = when (picture) {
             null -> PICTURES_NEEDED
             true -> picturesInARow + 1
@@ -200,7 +228,10 @@ class RevealGate(private val rule: RevealRule) {
         return if (picturesInARow >= PICTURES_NEEDED) Next.GAME else Next.WAIT
     }
 
-    private companion object {
-        const val PICTURES_NEEDED = 2
+    companion object {
+        private const val PICTURES_NEEDED = 2
+
+        /** About 12 s of a still picture (a look every 400 ms): a game's still title screen, shown after all. */
+        const val STILL_PICTURES_CAP = 30
     }
 }

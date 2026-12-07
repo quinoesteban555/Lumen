@@ -26,4 +26,5 @@ object GameIds {
     fun moonlight(hostUuid: String, appId: String) = "moonlight:$hostUuid:$appId"
     fun droidDeck(gameSource: String, appId: String) = "droiddeck:$gameSource:$appId"
     fun rom(system: String, documentId: String) = "rom:$system:$documentId"
+    fun shortcut(packageName: String, shortcutId: String) = "shortcut:$packageName:$shortcutId"
 }

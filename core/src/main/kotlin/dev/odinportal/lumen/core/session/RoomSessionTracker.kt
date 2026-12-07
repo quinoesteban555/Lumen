@@ -24,7 +24,7 @@ class RoomSessionTracker(
     private val usageAccess: UsageAccess? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val bootTimeMillis: () -> Long = { System.currentTimeMillis() - SystemClock.elapsedRealtime() },
-) : SessionTracker {
+) : SessionTracker, PlayHistoryStore {
     private val sessions = database.sessionDao()
     private val mutex = Mutex()
 
@@ -120,6 +120,31 @@ class RoomSessionTracker(
     /** How long [packageName]'s open session has been in front so far, to [nowMillis]; null when it has none. */
     suspend fun openPlayedMillis(packageName: String, nowMillis: Long): Long? = withContext(ioDispatcher) {
         sessions.openSessions().firstOrNull { it.packageName == packageName }?.let { playedSoFar(it, nowMillis) }
+    }
+
+    override suspend fun backUp(): List<BackedUpSession> = withContext(ioDispatcher) {
+        sessions.closedSessions().mapNotNull { s ->
+            s.endedAt?.let { BackedUpSession(s.gameId, s.packageName, s.source, s.startedAt, it, s.endReason) }
+        }
+    }
+
+    override suspend fun restore(sessions: List<BackedUpSession>): Int = mutex.withLock {
+        withContext(ioDispatcher) {
+            val added = PlayHistoryMerge.toAdd(this@RoomSessionTracker.sessions.allSessions(), sessions, System.currentTimeMillis())
+            this@RoomSessionTracker.sessions.insertAll(
+                added.map {
+                    SessionEntity(
+                        gameId = it.gameId,
+                        packageName = it.packageName,
+                        startedAt = it.startedAt,
+                        endedAt = it.endedAt,
+                        source = it.source,
+                        endReason = it.endReason,
+                    )
+                },
+            )
+            added.size
+        }
     }
 
     private fun playedSoFar(session: SessionEntity, nowMillis: Long): Long =

@@ -3,7 +3,9 @@ package dev.odinportal.lumen.core.metadata
 import org.json.JSONObject
 import java.net.URLEncoder
 
-data class SgdbImage(val url: String, val width: Int, val height: Int, val mime: String?, val score: Int)
+data class SgdbImage(val url: String, val width: Int, val height: Int, val mime: String?, val score: Int, val language: String? = null) {
+    val english: Boolean get() = EnglishMedia.isEnglishImage(language)
+}
 
 /**
  * SteamGridDB API v2 with the user's own key (ADR-0015) or through the artwork server ([SgdbAccess]); [base] is the API
@@ -14,6 +16,9 @@ object SteamGridDb {
     const val API = "https://$API_HOST/api/v2/"
     private const val FILTERS = "types=static&nsfw=false&humor=false&epilepsy=false"
     private val KEY_PATTERN = Regex("^[0-9a-fA-F]{32}$")
+
+    /** A picture SteamGridDB's community made (its CDN), not a store's or IGDB's official art. */
+    fun isCommunityArt(url: String): Boolean = url.contains("steamgriddb.com/", ignoreCase = true)
 
     fun isValidKey(key: String?): Boolean = key != null && KEY_PATTERN.matches(key.trim())
 
@@ -45,8 +50,16 @@ object SteamGridDb {
     fun parseGameId(json: String): Long? =
         JSONObject(json).optJSONObject("data")?.optLong("id", 0)?.takeIf { it > 0 }
 
-    /** Most votes first; on a tie a JPEG (key art) before a PNG (often the app icon), then the larger image. */
-    fun parseImages(json: String): List<SgdbImage> =
+    /**
+     * English images only when there is one ([EnglishMedia]; another language's only when none is), most votes first;
+     * on a tie a JPEG (key art) before a PNG (often the app icon), then the larger image.
+     */
+    fun parseImages(json: String): List<SgdbImage> = englishWhenThere(parseAllImages(json))
+
+    private fun englishWhenThere(images: List<SgdbImage>): List<SgdbImage> =
+        images.filter { it.english }.ifEmpty { images }
+
+    private fun parseAllImages(json: String): List<SgdbImage> =
         JSONObject(json).optJSONArray("data")?.objects()
             ?.mapNotNull { item ->
                 val url = item.optStringOrNull("url") ?: return@mapNotNull null
@@ -56,6 +69,7 @@ object SteamGridDb {
                     height = item.optInt("height"),
                     mime = item.optStringOrNull("mime"),
                     score = item.optInt("upvotes") - item.optInt("downvotes"),
+                    language = item.optStringOrNull("language"),
                 )
             }
             ?.sortedWith(

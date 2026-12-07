@@ -114,7 +114,7 @@ class KidsProfileShellTest {
         played = 31 * 60_000L
         launch(1)
         assertEquals(listOf("g1"), shell.launcher.launched.map { it.id })
-        assertEquals("Play time's up for today", controller.notice?.title)
+        assertEquals("Play time's up", controller.notice?.title)
     }
 
     @Test

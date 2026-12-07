@@ -6,12 +6,12 @@ import dev.odinportal.lumen.core.library.EsDeImportResult
 internal data class ImportNotice(val title: String, val body: String, val error: Boolean)
 
 internal fun esDeImportNotice(result: EsDeImportResult): ImportNotice = when {
-    result.gamelists == 0 -> ImportNotice("No ES-DE game lists found", "Pick the ES-DE folder.", error = true)
-    result.matched == 0 -> ImportNotice("No matching games", "Add the same ROMs folder in Game sources first.", error = true)
-    result.favourites == 0 && result.hidden == 0 -> ImportNotice("Nothing new to import", "", error = false)
+    result.gamelists == 0 -> ImportNotice("ES-DE", "No game lists found", error = true)
+    result.matched == 0 -> ImportNotice("ES-DE", "No matching games", error = true)
+    result.favourites == 0 && result.hidden == 0 -> ImportNotice("ES-DE", "Nothing new to import", error = false)
     else -> ImportNotice(
-        "Imported ${count(result.favourites, "favourite", "favourites")} and ${count(result.hidden, "hidden game", "hidden games")}",
-        "",
+        "ES-DE",
+        "Imported ${count(result.favourites, "favourite", "favourites")}, ${result.hidden} hidden",
         error = false,
     )
 }

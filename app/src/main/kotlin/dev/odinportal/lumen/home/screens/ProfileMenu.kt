@@ -1,9 +1,6 @@
 package dev.odinportal.lumen.home.screens
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,11 +13,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -29,10 +23,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.odinportal.lumen.home.ui.modalFade
+import dev.odinportal.lumen.home.ui.modalPanel
+import dev.odinportal.lumen.home.ui.rememberModalState
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -45,13 +41,10 @@ import dev.odinportal.lumen.home.shell.Hint
 import dev.odinportal.lumen.home.shell.HintSet
 import dev.odinportal.lumen.home.shell.KidsRules
 import dev.odinportal.lumen.home.shell.Profile
-import dev.odinportal.lumen.home.shell.ScreenFocus
 import dev.odinportal.lumen.home.shell.ShellController
-import dev.odinportal.lumen.home.shell.lumenFocusable
 import dev.odinportal.lumen.home.shell.tapOutside
 import dev.odinportal.lumen.home.sound.UiSound
 import dev.odinportal.lumen.home.theme.Lumen
-import dev.odinportal.lumen.home.theme.LumenEasing
 import dev.odinportal.lumen.home.theme.LumenSpacing
 import dev.odinportal.lumen.home.theme.su
 import dev.odinportal.lumen.home.ui.LText
@@ -175,49 +168,12 @@ class ProfileMenu(private val controller: ShellController) {
 internal fun profileMenuItemTag(key: String) = "profileMenu:$key"
 internal const val PROFILE_MENU_TAG = "profileMenu"
 
-/** The avatar's size in the top bar, and the ring around it when focused. */
-private const val AVATAR_SU = 44f
-private const val AVATAR_RING_SU = 54f
-
-/**
- * The signed-in profile's avatar in the top bar, left of the clock (the picture or initial Who's playing? shows). Up from
- * the home row focuses it, A or a tap opens [menu].
- */
-@Composable
-fun TopBarAvatar(profile: Profile, focus: ScreenFocus, menu: ProfileMenu) {
-    val colors = Lumen.colors
-    val scale = Lumen.scale
-    val focused = focus.focusedKey == HomeKeys.AVATAR
-    val on by animateFloatAsState(if (focused || menu.open) 1f else 0f, tween(180, easing = LumenEasing.CubicOut), label = "avatarRing")
-    Box(
-        Modifier
-            .padding(end = LumenSpacing.S22.su)
-            .size(AVATAR_RING_SU.su)
-            .onGloballyPositioned { coordinates ->
-                val at = coordinates.positionInRoot()
-                menu.anchor = Rect(at, Offset(at.x + coordinates.size.width, at.y + coordinates.size.height))
-            }
-            .lumenFocusable(focus, HomeKeys.AVATAR, onActivate = menu::show)
-            .graphicsLayer {
-                val grow = 1f + 0.08f * on
-                scaleX = grow
-                scaleY = grow
-            }
-            // the focus colour, as on the tiles (QA 2026-12-05: a grey ring here read as another kind of focus)
-            .border(scale.strokeDp(3f), colors.focus.copy(alpha = colors.focus.alpha * on), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        ProfileAvatar(profile, AVATAR_SU)
-    }
-}
-
-/** The profile menu, hanging under the avatar: the PS5's, on translucent glass, the profile's name on top. */
+/** The profile menu, opened from the menu's profile item (top right, under the top bar): the PS5's, on translucent glass, the profile's name on top. */
 @Composable
 fun ProfileMenuOverlay(menu: ProfileMenu) {
-    val shown = animateFloatAsState(if (menu.open) 1f else 0f, tween(if (menu.open) 200 else 150), label = "profileMenu")
-    // (the fade is read in the layer only: the menu isn't recomposed on every frame of it)
-    val drawn by remember { derivedStateOf { shown.value > 0f } }
-    if (!drawn) return
+    // [ModalMotion], as every modal: fades in as the panel rises, fades out in place
+    val modal = rememberModalState(menu.open)
+    if (!modal.visible) return
     val profile = menu.profile ?: return
     val items = menu.items()
     val colors = Lumen.colors
@@ -228,7 +184,7 @@ fun ProfileMenuOverlay(menu: ProfileMenu) {
         Modifier
             .fillMaxSize()
             .onGloballyPositioned { origin = it.positionInRoot() }
-            .graphicsLayer { alpha = shown.value }
+            .modalFade(modal)
             // a tap on the shade is B: the menu closes
             .then(if (menu.open) Modifier.tapOutside() else Modifier)
             .background(colors.scrimAt(0.35f)),
@@ -247,11 +203,11 @@ fun ProfileMenuOverlay(menu: ProfileMenu) {
                         val x = (right - placeable.width).coerceIn(0, (constraints.maxWidth - placeable.width).coerceAtLeast(0))
                         layout(constraints.maxWidth, constraints.maxHeight) { placeable.place(x, top) }
                     }
-                    .graphicsLayer { translationY = (1f - shown.value) * -scale.px(10f) }
+                    .modalPanel(modal)
                     .testTag(PROFILE_MENU_TAG)
                     // taps on the panel stay on it (the shade around closes it)
                     .pointerInput(Unit) { detectTapGestures { } }
-                    .lumenGlassPanel(RoundedCornerShape(18.su))
+                    .lumenGlassPanel(Lumen.shapes.dialog)
                     .padding(8.su)
                     .widthIn(min = MENU_MIN_WIDTH_SU.su)
                     .width(IntrinsicSize.Max),
@@ -294,7 +250,7 @@ private fun ProfileMenuRow(item: ProfileMenuItem, on: Boolean, modifier: Modifie
             .fillMaxWidth()
             .testTag(profileMenuItemTag(item.key))
             .then(modifier)
-            .background(if (on) colors.focus else Color.Transparent, RoundedCornerShape(12.su))
+            .background(if (on) colors.focus else Color.Transparent, Lumen.shapes.settingsRow)
             .padding(start = 16.su, end = 20.su, top = 13.su, bottom = 13.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {

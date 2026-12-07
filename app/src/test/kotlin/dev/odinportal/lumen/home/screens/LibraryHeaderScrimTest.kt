@@ -119,7 +119,7 @@ class LibraryHeaderScrimTest {
         steam.achievementsFor = { GameAchievements(listOf(achievement("a", true), achievement("b", false)), playerKnown = true, playerError = null) }
         val metadata = mapOf(game.id to GameMetadata(game.id, heroUri = whiteHero(), releaseDate = "2019-11-08", genres = listOf("Survival", "Simulation")))
         val shell = FakeShell(games = listOf(game, fakeGame(2)), scope = scope, steam = steam, metadata = FakeMetadataRepository(metadata))
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         val controller = ShellController(shell.deps, startWithOnboarding = false)
         compose.setContent {
             val density = LocalDensity.current

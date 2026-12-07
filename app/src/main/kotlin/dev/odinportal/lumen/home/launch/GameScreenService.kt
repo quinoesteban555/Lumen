@@ -56,11 +56,18 @@ class GameScreenService : AccessibilityService() {
     private var frameBusy = false
 
     private val gamePause: GamePause by lazy { LumenApp.graph(this).gamePause }
+
+    /** GameNative's screens read for which games it has installed (passively, and the one-time scan). */
+    private var eyes: GameNativeEyes? = null
+    internal val gameNativeEyes: GameNativeEyes get() = eyes ?: GameNativeEyes(this, main).also { eyes = it }
     private val guideFade by lazy { GuideFade(this) }
 
     private val keyHost: GameKeys.Host = object : GameKeys.Host {
         override fun hasGame(): Boolean = gamePause.game != null
         override fun isPaused(): Boolean = gamePause.paused.value
+
+        // (only Moonlight is never frozen: an online stream)
+        override fun isStream(): Boolean = gamePause.game?.freezable == false
 
         override fun front(): GameKeys.Front {
             val top = frontPackage ?: topAppPackage()
@@ -190,7 +197,8 @@ class GameScreenService : AccessibilityService() {
 
     /**
      * Android unbinds the service while Lumen runs only when the player turns it off (a force-stop kills Lumen with no
-     * callback): Lumen then neither turns it back on by itself nor asks (D-4), until the player turns it on again.
+     * callback): Lumen doesn't ask about it (D-3) until it has been on again. With Shizuku Lumen still turns it back on
+     * itself unless the loading screen is off in Lumen's Settings (D-4: the opt-out lives in Lumen).
      */
     override fun onUnbind(intent: Intent?): Boolean {
         android.util.Log.i("LumenLaunch", "loading-screen service turned off by the player")
@@ -200,6 +208,7 @@ class GameScreenService : AccessibilityService() {
 
     override fun onDestroy() {
         main.removeCallbacks(look)
+        eyes?.stop()
         main.removeCallbacks(keyTick)
         quickPanel.removeNow()
         toast.removeNow()
@@ -213,6 +222,7 @@ class GameScreenService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         event.packageName?.let { windowPackages[event.windowId] = it.toString() }
+        gameNativeEyes.onEvent(event.packageName?.toString())
         val type = event.eventType
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) activityShown(event)
@@ -247,7 +257,7 @@ class GameScreenService : AccessibilityService() {
     /** The game's window is up and ready by its looks; whether it shows a picture (not a black screen) decides. */
     private fun lookAtFrame(watch: GameScreenWatch, windowId: Int) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            watch.frame(null)
+            watch.frame(null as Boolean?)
             return
         }
         val now = SystemClock.uptimeMillis()
@@ -265,16 +275,20 @@ class GameScreenService : AccessibilityService() {
             object : TakeScreenshotCallback {
                 override fun onSuccess(result: ScreenshotResult) {
                     frameBusy = false
-                    val picture = result.hardwareBuffer.use { buffer ->
-                        Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.let { showsPicture(it, watch.litShare) }
+                    var desktop = false
+                    val grid = result.hardwareBuffer.use { buffer ->
+                        Bitmap.wrapHardwareBuffer(buffer, result.colorSpace)?.let { frame ->
+                            if (watch.needsMotion) desktop = showsTaskbar(frame)
+                            lumaGrid(frame)
+                        }
                     }
-                    if (GameScreenWatch.current === watch) watch.frame(picture)
+                    if (GameScreenWatch.current === watch) watch.frame(grid, desktop)
                 }
 
                 override fun onFailure(errorCode: Int) {
                     frameBusy = false
                     // A secure window can't be looked at: its being up and ready is all there is to go on.
-                    if (GameScreenWatch.current === watch) watch.frame(null)
+                    if (GameScreenWatch.current === watch) watch.frame(null as Boolean?)
                 }
             },
         )
@@ -487,26 +501,86 @@ class GameScreenService : AccessibilityService() {
          * clearly lit. A logo or spinner on black stays "black"; the game's own art, menus or world count as a picture,
          * dark-themed ones included. [litShare] is the runner's ([RevealRule.litShare]).
          */
-        internal fun showsPicture(frame: Bitmap, litShare: Float = RevealRule.LIT_SHARE): Boolean {
-            val soft = frame.copy(Bitmap.Config.ARGB_8888, false) ?: return true
+        internal fun showsPicture(frame: Bitmap, litShare: Float = RevealRule.LIT_SHARE): Boolean =
+            lumaGrid(frame)?.let { showsPicture(it, litShare) } ?: true
+
+        internal fun showsPicture(grid: IntArray, litShare: Float): Boolean = grid.count { it > LIT_LUMA } >= grid.size * litShare
+
+        /** The frame's brightness at a grid of samples ([GRID_COLUMNS] by [GRID_ROWS]); null when it can't be read. */
+        internal fun lumaGrid(frame: Bitmap): IntArray? {
+            val soft = frame.copy(Bitmap.Config.ARGB_8888, false) ?: return null
             try {
-                var lit = 0
-                var total = 0
+                val grid = IntArray(GRID_ROWS * GRID_COLUMNS)
                 for (gy in 0 until GRID_ROWS) {
                     val y = ((gy + 0.5f) * soft.height / GRID_ROWS).toInt()
                     for (gx in 0 until GRID_COLUMNS) {
                         val x = ((gx + 0.5f) * soft.width / GRID_COLUMNS).toInt()
                         val pixel = soft.getPixel(x, y)
-                        val luma = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
-                        if (luma > LIT_LUMA) lit++
-                        total++
+                        grid[gy * GRID_COLUMNS + gx] = (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
                     }
                 }
-                return lit >= total * litShare
+                return grid
             } finally {
                 soft.recycle()
             }
         }
+
+        /**
+         * Whether [now] differs from [before]: enough samples changed clearly. A mouse pointer or a clock's digits touch
+         * a sample or two; a game's loading animation, a fade or a moving scene many.
+         */
+        internal fun moved(before: IntArray, now: IntArray): Boolean {
+            if (before.size != now.size) return true
+            val changed = before.indices.count { kotlin.math.abs(before[it] - now[it]) > MOVED_LUMA }
+            return changed >= now.size * MOVED_SHARE
+        }
+
+        private const val MOVED_LUMA = 12
+        private const val MOVED_SHARE = 0.02f
+
+        /**
+         * Whether the frame's bottom edge is a desktop's taskbar (a PC stream showing Windows while Steam starts the
+         * game): a flat strip along the very bottom, mostly the same colour where its icons sit with a few icons in it,
+         * the clock at its right end, and something else above it. A game's own picture seldom ends in such a strip; the cover's still-picture cap
+         * bounds it when one does.
+         */
+        internal fun showsTaskbar(frame: Bitmap): Boolean {
+            val soft = frame.copy(Bitmap.Config.ARGB_8888, false) ?: return false
+            try {
+                val h = soft.height
+                val w = soft.width
+                fun row(y: Int) = IntArray(TASKBAR_SAMPLES) { i ->
+                    val pixel = soft.getPixel(((i + 0.5f) * w / TASKBAR_SAMPLES).toInt(), y.coerceIn(0, h - 1))
+                    (Color.red(pixel) * 299 + Color.green(pixel) * 587 + Color.blue(pixel) * 114) / 1000
+                }
+                return looksLikeTaskbar(row(h - 2), row((h * TASKBAR_ICON_ROW).toInt()), row((h * TASKBAR_ABOVE_ROW).toInt()))
+            } finally {
+                soft.recycle()
+            }
+        }
+
+        /** [edge]: the bottom row; [icons]: through the taskbar's icons; [above]: just above the taskbar. */
+        internal fun looksLikeTaskbar(edge: IntArray, icons: IntArray, above: IntArray): Boolean {
+            val bar = edge.average()
+            if (edge.any { kotlin.math.abs(it - bar) > TASKBAR_FLAT }) return false
+            val sameAsBar = icons.count { kotlin.math.abs(it - bar) <= TASKBAR_FLAT }
+            val iconSamples = icons.count { kotlin.math.abs(it - bar) > TASKBAR_ICON }
+            if (sameAsBar < icons.size / 2 || iconSamples < TASKBAR_MIN_ICONS) return false
+            // the clock and tray icons at its right end (a game's bottom line of text starts at the left)
+            val tray = icons.size * TASKBAR_TRAY_FROM
+            if (icons.indices.none { it >= tray && kotlin.math.abs(icons[it] - bar) > TASKBAR_ICON }) return false
+            val differentAbove = above.count { kotlin.math.abs(it - bar) > TASKBAR_FLAT }
+            return differentAbove >= above.size / 4
+        }
+
+        private const val TASKBAR_SAMPLES = 64
+        /** Through the middle of a 48 px taskbar at 1080 p (the Windows 10 and 11 default). */
+        private const val TASKBAR_ICON_ROW = 0.978f
+        private const val TASKBAR_ABOVE_ROW = 0.93f
+        private const val TASKBAR_FLAT = 8
+        private const val TASKBAR_ICON = 25
+        private const val TASKBAR_MIN_ICONS = 3
+        private const val TASKBAR_TRAY_FROM = 0.86f
 
         private const val LOOK_EVERY_MS = 150L
 
@@ -553,9 +627,29 @@ class GameScreenWatch private constructor(
     fun evaluate(window: AccessibilityWindowInfo, root: AccessibilityNodeInfo, screen: Rect, atMillis: Long): RevealGate.Next =
         act(gate.look(rule.look(scan(window, root, screen), atMillis), atMillis))
 
+    private var lastGrid: IntArray? = null
+
     /** [picture] is null when the frame couldn't be looked at; the window being ready then has to do. */
     fun frame(picture: Boolean?) {
         act(gate.frame(picture))
+    }
+
+    /** Whether this runner's picture must move (and show no desktop) before it counts ([RevealRule.needsMotion]). */
+    val needsMotion: Boolean get() = rule.needsMotion
+
+    /**
+     * A frame's brightness samples ([GameScreenService.lumaGrid]); null when it couldn't be looked at. [desktop]: it shows
+     * a desktop's taskbar, which counts as a still picture.
+     */
+    fun frame(grid: IntArray?, desktop: Boolean = false) {
+        if (grid == null) {
+            frame(null as Boolean?)
+            return
+        }
+        val before = lastGrid
+        lastGrid = grid
+        val moved = if (desktop) false else before?.let { GameScreenService.moved(it, grid) }
+        act(gate.frame(GameScreenService.showsPicture(grid, rule.litShare), moved))
     }
 
     private fun act(next: RevealGate.Next): RevealGate.Next {

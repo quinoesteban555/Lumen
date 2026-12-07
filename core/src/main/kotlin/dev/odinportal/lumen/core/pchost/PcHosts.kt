@@ -1,7 +1,7 @@
 package dev.odinportal.lumen.core.pchost
 
 import dev.odinportal.lumen.core.library.DiscoveredGame
-import dev.odinportal.lumen.core.steam.OwnedSteamGame
+import dev.odinportal.lumen.core.steam.PcSteamApps
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +56,13 @@ interface PcHosts {
 
     /** Lumen in front or not: the host is checked on resume and every minute while it is, never otherwise. */
     fun onVisible(visible: Boolean)
+
+    /**
+     * A game streamed from the host ended in Lumen: the host's app [appName] is closed, so the PC leaves the stream
+     * (user, 2026-12-07: the PC stayed connected). Only when that app is the one running; a detached game (Steam, an
+     * emulator's launcher) keeps running on the PC, so nothing unsaved is lost.
+     */
+    fun closeApp(appName: String) = Unit
 }
 
 object NoPcHosts : PcHosts {
@@ -81,7 +88,7 @@ interface HostLibrary {
      * The host's apps now: new ones are added ([hideIfNew] ones hidden), gone ones leave the library and keep their
      * history. Pins and hand-added apps are never touched.
      */
-    suspend fun applyHostApps(hostUuid: String, games: List<DiscoveredGame>, hideIfNew: Set<String>)
+    suspend fun applyHostApps(hostUuid: String, games: List<DiscoveredGame>, hideIfNew: Set<String>, hideNow: Set<String> = emptySet())
 
     /** The host was forgotten: its imported games leave the library (history kept). */
     suspend fun forgetHost(hostUuid: String)
@@ -107,7 +114,8 @@ class PcHostManager(
     private val store: PcHostConfigStore,
     private val http: HostHttp,
     private val library: HostLibrary,
-    private val ownedSteamGames: suspend () -> List<OwnedSteamGame>?,
+    /** What is installed on the PC's own Steam client, by the host's name ([dev.odinportal.lumen.core.steam.SteamAccountManager.installedGamesOn]). */
+    private val installedSteamGames: suspend (hostName: String) -> PcSteamApps,
     private val scope: CoroutineScope,
     private val discovery: HostDiscovery? = null,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -230,6 +238,19 @@ class PcHostManager(
         }
     }
 
+    override fun closeApp(appName: String) {
+        scope.launch {
+            val cfg = current() ?: return@launch
+            val client = HostClient(http, cfg.address, cfg.username, cfg.password, CertPin(cfg.certFingerprint))
+            try {
+                val running = client.runningApp() ?: return@launch
+                if (running.equals(appName, ignoreCase = true)) client.closeApp()
+            } catch (e: IOException) {
+                // the PC asleep or unreachable: nothing to close
+            }
+        }
+    }
+
     override fun onVisible(visible: Boolean) {
         this.visible = visible
         pollJob?.cancel()
@@ -296,7 +317,15 @@ class PcHostManager(
     private suspend fun apply(cfg: PcHostConfig, apps: List<HostApp>) {
         val games = apps.map { PcHostApi.game(cfg.hostUuid, cfg.hostName, it) }.distinctBy { it.id }
         val utility = apps.filter(HostAppRules::isUtility).map { PcHostApi.game(cfg.hostUuid, cfg.hostName, it).id }.toSet()
-        if (library.moonlightInstalled) library.applyHostApps(cfg.hostUuid, games, utility)
+        // apps imported before their name was a known utility hide once; later the player's choice stands
+        val hideNow = apps.filter { HostAppRules.addedSince(cfg.utilityRules, it) }.map { PcHostApi.game(cfg.hostUuid, cfg.hostName, it).id }.toSet()
+        if (library.moonlightInstalled) {
+            library.applyHostApps(cfg.hostUuid, games, utility, hideNow)
+            if (cfg.utilityRules < HostAppRules.VERSION) {
+                val latest = current()
+                if (latest != null && latest.hostUuid == cfg.hostUuid) saveConfig(latest.copy(utilityRules = HostAppRules.VERSION))
+            }
+        }
         mutable.update { it.copy(games = games.count { game -> game.id !in utility }) }
     }
 
@@ -313,42 +342,144 @@ class PcHostManager(
 
     private fun startSteamAdd() {
         if (steamJob?.isActive == true) return
-        steamJob = scope.launch { addSteamGames() }
+        steamJob = scope.launch {
+            addSteamGames()
+            // the PC's games no store knows: its Playnite library and its folders (user, 2026-12-07)
+            addFolderGames()
+        }
     }
 
-    /** Adds the player's missing Steam games to the host, one at a time with a pause between, then imports them. */
+    /** The run [connect] or [setAutoAddSteam] started, waited for (tests). */
+    internal suspend fun awaitSteamAdd() {
+        steamJob?.join()
+    }
+
+    /**
+     * Brings the host's Steam games in line with what is installed on the PC's own Steam client: Lumen's apps whose game
+     * was uninstalled are removed, missing installed games added, one write at a time with a pause between, then the host
+     * is imported again. Without the PC's Steam client (PC off, Steam closed, Steam refusing) nothing is touched.
+     */
     internal suspend fun addSteamGames() {
         val cfg = current() ?: return
-        val owned = ownedSteamGames()
-        if (owned == null) {
-            mutable.update { it.copy(steam = SteamAddState(0, 0, 0, running = false, error = "Sign in to Steam in Settings first.")) }
-            return
+        val installed = when (val found = installedSteamGames(cfg.hostName)) {
+            PcSteamApps.SignedOut -> return steamFailed("Sign in to Steam in Settings first.")
+            is PcSteamApps.Unavailable -> return steamFailed(found.reason ?: "Open Steam on ${cfg.hostName} to add its games.")
+            is PcSteamApps.Found -> found.apps
         }
         val client = HostClient(http, cfg.address, cfg.username, cfg.password, CertPin(cfg.certFingerprint))
         val added = mutableSetOf<Int>()
+        val removed = mutableSetOf<Int>()
         var error: String? = null
         var total = 0
+        var writes = 0
+        suspend fun pauseBeforeWrite() {
+            if (writes++ > 0) sleep(ADD_PAUSE_MS)
+        }
         try {
-            val plan = SteamToHost.plan(owned, client.apps().apps, cfg.addedSteamIds)
+            val apps = client.apps().apps
+            for (app in SteamToHost.stale(installed, apps)) {
+                if (config?.autoAddSteam != true) break
+                pauseBeforeWrite()
+                try {
+                    client.deleteApp(app.uuid ?: continue)
+                } catch (e: PcHostException) {
+                    // a host without Apollo's delete (upstream Sunshine): its apps stay, the adding goes on
+                    if (e.kind != PcHostException.Kind.BAD_ANSWER) throw e
+                    break
+                }
+                app.lumenSteamAppId?.let(removed::add)
+            }
+            val plan = SteamToHost.plan(installed, apps, cfg.addedSteamIds - removed)
             total = plan.size
             mutable.update { it.copy(steam = SteamAddState(0, total, 0, running = total > 0)) }
             for ((i, game) in plan.withIndex()) {
                 if (config?.autoAddSteam != true) break
+                pauseBeforeWrite()
                 client.addApp(SteamToHost.body(game))
                 added += game.appId
                 mutable.update { it.copy(steam = SteamAddState(i + 1, total, added.size, running = i + 1 < total)) }
-                if (i + 1 < total) sleep(ADD_PAUSE_MS)
             }
         } catch (e: PcHostException) {
             error = e.message
         } finally {
             val latest = current()
             if (latest != null && latest.hostUuid == cfg.hostUuid) {
-                saveConfig(latest.copy(addedSteamIds = latest.addedSteamIds + added, lastSteamAddAtMillis = if (error == null) clock() else latest.lastSteamAddAtMillis))
+                // a removed game added again later (installed again) is Lumen's to add
+                saveConfig(latest.copy(addedSteamIds = latest.addedSteamIds - removed + added, lastSteamAddAtMillis = if (error == null) clock() else latest.lastSteamAddAtMillis))
             }
             mutable.update { it.copy(steam = SteamAddState(it.steam?.done ?: 0, total, added.size, running = false, error = error)) }
         }
-        if (added.isNotEmpty()) library.locked { syncLocked(force = true) }
+        if (added.isNotEmpty() || removed.isNotEmpty()) library.locked { syncLocked(force = true) }
+    }
+
+    /**
+     * Brings in the PC's games no store knows, on a host that can (Vibepollo; plain Apollo and Sunshine have neither and
+     * are left alone): its Playnite library, linked once (Vibepollo's plugin in Playnite, every installed game synced), and
+     * the games in its folders ([PcFolderScan]), added as apps one at a time. Lumen's folder apps whose game is gone are
+     * removed; one the player deleted on the PC isn't added again.
+     */
+    internal suspend fun addFolderGames() {
+        val cfg = current() ?: return
+        val client = HostClient(http, cfg.address, cfg.username, cfg.password, CertPin(cfg.certFingerprint))
+        val added = mutableSetOf<String>()
+        val removed = mutableSetOf<String>()
+        var linked = cfg.playniteLinked
+        try {
+            if (!linked) linked = linkPlaynite(client)
+            if (client.browse("") == null) return
+            val apps = client.apps().apps
+            val found = PcFolderScan({ path -> client.browse(path) }).scan(apps.filter { it.lumenFolderPath == null }.map { it.name })
+            var writes = 0
+            for (app in apps.filter { it.lumenFolderPath != null }) {
+                val path = app.lumenFolderPath ?: continue
+                if (config?.autoAddSteam != true) break
+                if (found.any { it.path.equals(path, ignoreCase = true) } || fileThere(client, path)) continue
+                if (writes++ > 0) sleep(ADD_PAUSE_MS)
+                client.deleteApp(app.uuid ?: continue)
+                removed += path
+            }
+            for (game in FolderToHost.plan(found, apps, cfg.addedFolderPaths)) {
+                if (config?.autoAddSteam != true) break
+                if (writes++ > 0) sleep(ADD_PAUSE_MS)
+                client.addApp(FolderToHost.body(game))
+                added += game.path
+            }
+        } catch (e: PcHostException) {
+            // the PC asleep, or the host refusing: tried again with the next daily run
+        } finally {
+            val latest = current()
+            if (latest != null && latest.hostUuid == cfg.hostUuid) {
+                saveConfig(latest.copy(addedFolderPaths = latest.addedFolderPaths - removed + added, playniteLinked = linked))
+            }
+        }
+        if (added.isNotEmpty() || removed.isNotEmpty()) library.locked { syncLocked(force = true) }
+    }
+
+    /** Sets up Vibepollo's Playnite link once; true when it is (or there is no Playnite to link). */
+    private suspend fun linkPlaynite(client: HostClient): Boolean {
+        val link = client.playnite() ?: return true
+        if (!link.playniteFound) return true
+        if (!link.installed || link.updateAvailable) client.installPlaynitePlugin()
+        client.changeSettings(
+            org.json.JSONObject()
+                .put("playnite_auto_sync", true)
+                .put("playnite_sync_all_installed", true)
+                .put("playnite_autosync_remove_uninstalled", true),
+        )
+        return true
+    }
+
+    /** The file at [path] is still on the PC (its folder lists it). */
+    private suspend fun fileThere(client: HostClient, path: String): Boolean {
+        val folder = path.substringBeforeLast('\\', "")
+        if (folder.isEmpty()) return true
+        // the folder gone too: gone when its own folder still lists (the PC answered), kept when nothing could be read
+        val listed = client.browse(folder) ?: return client.browse(folder.substringBeforeLast('\\', "")) == null
+        return listed.any { it.path.equals(path, ignoreCase = true) }
+    }
+
+    private fun steamFailed(error: String) {
+        mutable.update { it.copy(steam = SteamAddState(0, 0, 0, running = false, error = error)) }
     }
 
     companion object {

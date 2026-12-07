@@ -107,11 +107,11 @@ class TouchTest {
         start()
         compose.onNodeWithTag(hintTag(InputAction.MENU)).performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag(menuItemTag("search")).assertExists()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertExists()
         // the menu's own hint: B closes it
         compose.onNodeWithTag(hintTag(InputAction.BACK)).performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag(menuItemTag("search")).assertDoesNotExist()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertDoesNotExist()
     }
 
     @Test
@@ -123,15 +123,16 @@ class TouchTest {
         press(KeyEvent.KEYCODE_BACK)
         compose.onNodeWithTag(hintTag(InputAction.OPTIONS)).performTouchInput { longClick() }
         compose.waitForIdle()
-        assertEquals(Destination.Search, current)
+        assertEquals(Destination.Surprise, current)
     }
 
     @Test
-    fun aTapOnTheModeHintSwitchesToCollection() {
+    fun aTapOnTheViewHintOpensSearchAndLeavesTheLayout() {
         start()
         compose.onNodeWithTag(hintTag(InputAction.OPTIONS)).performClick()
         compose.waitForIdle()
-        assertEquals(HomeMode.LIBRARY, shell.preferences.homeMode.value)
+        assertEquals(Destination.Search, current)
+        assertEquals(HomeMode.SPOTLIGHT, shell.preferences.homeMode.value)
     }
 
     // ---- home ----
@@ -170,7 +171,7 @@ class TouchTest {
 
     @Test
     fun aDragOnACollectionRowStepsTheCovers() {
-        start(HomeMode.LIBRARY)
+        start(HomeMode.SHELF)
         compose.onNodeWithTag("cover:g1").assertIsFocused()
         compose.onNodeWithTag(LIBRARY_ROW_TAG).performTouchInput {
             swipe(Offset(width * 0.9f, centerY), Offset(width * 0.1f, centerY), durationMillis = 4_000)
@@ -200,10 +201,10 @@ class TouchTest {
     fun aTapOnAMenuItemOpensItAndATapOutsideCloses() {
         start()
         press(KeyEvent.KEYCODE_BUTTON_START)
-        compose.onNodeWithTag(menuItemTag("search")).assertExists()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertExists()
         compose.onRoot().performTouchInput { click(Offset(width / 2f, height * 0.25f)) }
         compose.waitForIdle()
-        compose.onNodeWithTag(menuItemTag("search")).assertDoesNotExist()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertDoesNotExist()
         assertEquals(Destination.Home, current)
         press(KeyEvent.KEYCODE_BUTTON_START)
         compose.onNodeWithTag(menuItemTag("apps")).performClick()
@@ -212,6 +213,16 @@ class TouchTest {
     }
 
     // ---- settings ----
+
+    @Test
+    fun aTapOnASettingsGroupOpensItsRows() {
+        // the regrouped Settings: a tap only chose the group, its rows' page stayed hidden and took no taps
+        start()
+        navigate(Destination.Settings)
+        compose.onNodeWithTag(SettingsGroup.ACCESSIBILITY.key).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("text_size").assertIsFocused()
+    }
 
     @Test
     fun aTapFlipsASettingsSwitch() {
@@ -334,9 +345,9 @@ class TouchTest {
         press(KeyEvent.KEYCODE_BACK)
         assertEquals(Destination.Home, current)
         press(KeyEvent.KEYCODE_BUTTON_START)
-        compose.onNodeWithTag(menuItemTag("search")).assertExists()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertExists()
         press(KeyEvent.KEYCODE_BACK)
-        compose.onNodeWithTag(menuItemTag("search")).assertDoesNotExist()
+        compose.onNodeWithTag(menuItemTag("achievements")).assertDoesNotExist()
         assertEquals(Destination.Home, current)
     }
 

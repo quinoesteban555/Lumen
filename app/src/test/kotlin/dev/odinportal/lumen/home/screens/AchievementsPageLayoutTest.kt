@@ -90,7 +90,7 @@ class AchievementsPageScreenTest {
         steam.achievementsFor = achievements
         val shell = FakeShell(games = listOf(persona, detroit), scope = scope, steam = steam)
         if (large) shell.settings.state.value = shell.settings.state.value.copy(uiSize = UiSize.LARGE, textSize = TextSize.P150)
-        shell.preferences.setHomeMode(HomeMode.LIBRARY)
+        shell.preferences.setHomeMode(HomeMode.SHELF)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { false })
         router.sink = controller

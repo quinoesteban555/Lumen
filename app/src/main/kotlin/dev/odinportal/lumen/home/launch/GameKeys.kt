@@ -9,6 +9,9 @@ import android.view.KeyEvent
  *
  * - Game in front: Home twice or Guide once opens Lumen over the game and pauses it; Home held opens the quick panel
  *   over the running game; one short Home is the system's, sent once the double-press window has passed.
+ * - A PC stream (Moonlight) in front: Home twice or Guide opens the quick panel over the stream instead. Moonlight drops
+ *   the stream as soon as it leaves the front, so leaving it would end the game (user, 2026-12-07); the panel keeps the
+ *   stream up, and in it Guide only closes it.
  * - Lumen over the paused game: the next Home or Guide goes back to the game.
  * - Panel open: it takes every key but the system's own (volume, power, recents). B closes it, Home closes it, Guide
  *   goes to Lumen. A key that was already down when the panel opened keeps going to the game, its up included, so the
@@ -36,6 +39,9 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
 
         /** Shows the quick panel; false when it can't be shown now (a loading screen is up, say). */
         fun openPanel(): Boolean
+
+        /** The game is a stream that ends when it leaves the front (Moonlight): it stays in front, under the panel. */
+        fun isStream(): Boolean = false
 
         /** Calls [tick] after [delayMillis], replacing any earlier call still waiting. */
         fun schedule(delayMillis: Long)
@@ -138,7 +144,7 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
         takenKeys += keyCode
         when (keyCode) {
             KeyEvent.KEYCODE_HOME -> open.close()
-            KeyEvent.KEYCODE_BUTTON_MODE -> goToLumen()
+            KeyEvent.KEYCODE_BUTTON_MODE -> if (host.isStream()) open.close() else goToLumen()
             else -> open.onKey(keyCode, action, 0)
         }
         return true
@@ -172,7 +178,7 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
             }
             front != Front.GAME -> false
             keyCode == KeyEvent.KEYCODE_BUTTON_MODE -> {
-                enterLumen()
+                pauseOrPanel()
                 true
             }
             home.press() == DoubleHomeDetector.Press.FIRST -> {
@@ -180,12 +186,23 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
                 true
             }
             else -> {
-                enterLumen()
+                pauseOrPanel()
                 true
             }
         }
         if (taken) takenKeys += keyCode
         return taken
+    }
+
+    /** Home twice or Guide: Lumen over the paused game, or for a stream the panel over it (Lumen only if it can't show). */
+    private fun pauseOrPanel() {
+        if (host.isStream()) {
+            host.cancelSchedule()
+            home.reset()
+            enteredLumenAt = clock()
+            if (host.openPanel()) return
+        }
+        enterLumen()
     }
 
     private fun enterLumen() {

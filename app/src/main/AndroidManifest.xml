@@ -20,6 +20,12 @@
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- In-game quick panel: whether Wi-Fi is on and connected (no network name, no location) (ADR-0020). -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- game media downloads carry on while the Odin sleeps (AsleepDownloadService) -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- that service's progress notification, where the player allows notifications (never asked for) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Game options > Uninstall opens Android's own uninstall confirmation (ACTION_DELETE needs this from API 28) -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
@@ -58,7 +64,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:resizeableActivity="false"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="userLandscape"
             android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter>
@@ -66,6 +72,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".media.AsleepDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Watches the launched game's screen so the loading screen lifts when the game shows (Settings opt-in). -->
         <service
@@ -120,7 +131,7 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:exported="false"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
+            android:screenOrientation="userLandscape"
             android:taskAffinity="dev.odinportal.lumen.recovery" />
     </application>
 </manifest>

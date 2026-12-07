@@ -62,6 +62,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import dev.odinportal.lumen.core.steam.SteamAccountState
 import kotlinx.coroutines.flow.SharingStarted
@@ -79,9 +80,37 @@ class AppGraph(private val app: Application) {
     val crashGuard: CrashGuard by lazy { CrashGuard(app) }
     val database: LumenDatabase by lazy { LumenDatabase.create(app) }
     val libraryRepository: AndroidLibraryRepository by lazy {
-        AndroidLibraryRepository(app, database, backgroundScope, ownedSteamGames = { steamAccount.ownedGames() }).also { repo ->
+        AndroidLibraryRepository(
+            app, database, backgroundScope,
+            ownedSteamGames = { steamAccount.ownedGames() },
+            gameNativeInstalls = { gameNativeInstalls.evidence() },
+            familySteamGames = { steamAccount.familyGamesNow() },
+            serverGames = { local -> romm.discover(local) },
+        ).also { repo ->
             repo.pcHostSync = { pcHosts.syncLocked() }
+            // a game's verdict changed (a download finished, its page was seen): the GameNative tab shows it
+            backgroundScope.launch { gameNativeInstalls.changes.drop(1).collect { repo.refreshGameNative() } }
         }
+    }
+
+    /** The player's RomM server (Game sources), its games in the Emulators tab. */
+    val romm: dev.odinportal.lumen.core.romm.RomMLibrary by lazy {
+        dev.odinportal.lumen.core.romm.RomMLibrary(app, dev.odinportal.lumen.core.romm.RomMStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)))
+    }
+
+    /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
+    val gameNativeInstalls: dev.odinportal.lumen.core.library.GameNativeInstallStore by lazy {
+        dev.odinportal.lumen.core.library.GameNativeInstallStore(java.io.File(app.noBackupFilesDir, "gamenative_installs.txt"))
+    }
+
+    val gameNativeDetector: dev.odinportal.lumen.home.launch.GameNativeDetector by lazy {
+        dev.odinportal.lumen.home.launch.GameNativeDetector(
+            app,
+            gameNativeInstalls,
+            games = { libraryRepository.games.value + libraryRepository.hiddenGames.value },
+            scope = backgroundScope,
+            familyGames = { steamAccount.familyGamesNow().map { dev.odinportal.lumen.home.launch.GnCandidate(it.appId, it.name) } },
+        )
     }
 
     /** PC streaming: the Sunshine or Apollo host's games, its login encrypted with the other sign-ins. */
@@ -90,7 +119,7 @@ class AppGraph(private val app: Application) {
             store = dev.odinportal.lumen.core.pchost.PcHostStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)),
             http = dev.odinportal.lumen.core.pchost.LanHostHttp(),
             library = libraryRepository,
-            ownedSteamGames = { steamAccount.ownedGames() },
+            installedSteamGames = { steamAccount.installedGamesOn(it) },
             scope = backgroundScope,
             discovery = dev.odinportal.lumen.core.pchost.NsdHostDiscovery(app),
         ).also { hosts ->
@@ -155,6 +184,7 @@ class AppGraph(private val app: Application) {
     val homeAlias: HomeAliasController by lazy { HomeAliasController(app) }
     val idleController: IdleController by lazy { IdleController(mainScope, SystemClock::uptimeMillis) }
     val folderPicker: ActivityFolderPicker = ActivityFolderPicker()
+    val picturePicker: dev.odinportal.lumen.home.ActivityPicturePicker = dev.odinportal.lumen.home.ActivityPicturePicker()
     private val captureStoreLazy = lazy { AndroidCaptureStore(app) }
     val captureStore: AndroidCaptureStore by captureStoreLazy
     val backupFiles: ActivityBackupFiles by lazy { ActivityBackupFiles(app, mainScope) }
@@ -222,6 +252,7 @@ class AppGraph(private val app: Application) {
             steam = steamAccount,
             mediaStorage = mediaStorage,
             folderPicker = folderPicker,
+            picturePicker = picturePicker,
             launcher = gameLauncher,
             uiSettingsRepository = uiSettingsRepository,
             uiSettings = uiSettings,
@@ -249,6 +280,7 @@ class AppGraph(private val app: Application) {
             ambientPlayers = { dev.odinportal.lumen.home.media.MediaPlayerAmbientPlayer(app) },
             captureStore = captureStore,
             sessions = { now -> sessionTracker.sessions(now) },
+            playHistory = sessionTracker,
             store = storeCatalog,
             deviceControls = AndroidDeviceControls(app),
             news = newsCatalog,
@@ -257,6 +289,28 @@ class AppGraph(private val app: Application) {
             backupFiles = backupFiles,
             profileStore = SharedPrefsProfileStore(app),
             collectionStore = dev.odinportal.lumen.home.shell.SharedPrefsCollectionStore(app),
+            platformStore = dev.odinportal.lumen.home.shell.SharedPrefsCollectionStore(app, "lumen_platforms"),
+            romm = object : dev.odinportal.lumen.home.shell.RomMPort {
+                override val state = romm.state
+                override suspend fun connect(address: String, username: String, secret: String): String? =
+                    romm.connect(address, username, secret).also { if (it == null) libraryRepository.refresh() }
+                override suspend fun disconnect() {
+                    romm.disconnect()
+                    libraryRepository.refresh()
+                }
+                override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? {
+                    val extras = game.launchExtras
+                    val id = extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_ROM_ID]?.toIntOrNull() ?: return "This game isn't on your RomM server."
+                    return romm.download(
+                        id,
+                        extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_FILE].orEmpty(),
+                        extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_SIZE]?.toLongOrNull() ?: 0L,
+                        extras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM].orEmpty(),
+                        game.title,
+                        uiSettingsRepository.currentAppPreferences().romsTreeUri,
+                    )
+                }
+            },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),
             updates = run {
                 // developer switch (debug builds): files/lumen-dev-update-repo naming another repository shows its latest
@@ -273,6 +327,7 @@ class AppGraph(private val app: Application) {
             ownWallpapers = ownWallpapers,
             avatars = avatarPictures,
             gameDownloads = dev.odinportal.lumen.home.launch.ProviderDownloadListener.ports(app),
+            gameNativeDetection = gameNativeDetector,
             retro = retroAchievements,
             problemReport = dev.odinportal.lumen.home.report.AndroidProblemReportSource(app, crashGuard),
             pcHosts = pcHosts,

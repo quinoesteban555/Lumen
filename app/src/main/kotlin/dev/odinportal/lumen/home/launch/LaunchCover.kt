@@ -1,5 +1,7 @@
 package dev.odinportal.lumen.home.launch
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
@@ -27,7 +29,6 @@ import dev.odinportal.lumen.home.theme.su
 import dev.odinportal.lumen.home.ui.ArtImage
 import dev.odinportal.lumen.home.ui.GameView
 import dev.odinportal.lumen.home.ui.LText
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
@@ -38,7 +39,6 @@ import kotlin.math.roundToInt
 /** Selene's launch timings (`HomeNav.ShowCoverWindow`, `CloseCoverWindow`). */
 object LaunchCoverTiming {
     const val FADE_IN_MS = 360
-    const val DIM_MS = 900
     const val LOGO_DELAY_MS = 60
     const val LOGO_FADE_MS = 750
     const val LOGO_RISE_MS = 1000
@@ -46,10 +46,6 @@ object LaunchCoverTiming {
     const val ART_DRIFT = 0.08f
     const val ART_DRIFT_MS = 20_000
 
-    /** The logo breathes (alpha only) once the cover has been up this long: Selene's name pulse for a slow start. */
-    const val PULSE_AFTER_MS = 3_000L
-    const val PULSE_MS = 1_800
-    const val PULSE_LOW = 0.72f
     const val TO_BLACK_MS = 800
     const val DARKEN_MS = 1000
     const val BRIGHTEN_MS = 500
@@ -117,11 +113,7 @@ fun rememberCoverMotion(reducedMotion: Boolean): CoverMotion {
                 infiniteRepeatable(tween(CoverDrift.PERIOD_MS, easing = LinearEasing), RepeatMode.Restart),
             )
         }
-        delay(LaunchCoverTiming.PULSE_AFTER_MS)
-        motion.breath.animateTo(
-            LaunchCoverTiming.PULSE_LOW,
-            infiniteRepeatable(tween(LaunchCoverTiming.PULSE_MS, easing = SineInOut), RepeatMode.Reverse),
-        )
+        // (the logo stays steady: no breathing pulse, user 2026-12-07)
     }
     return motion
 }
@@ -144,14 +136,12 @@ fun LaunchCover(
 ) {
     val alpha = remember { Animatable(if (fadeIn) 0f else 1f) }
     val motion = rememberCoverMotion(reducedMotion)
-    val dim = remember { Animatable(0f) }
     val logoAlpha = remember { Animatable(0f) }
     val logoRise = remember { Animatable(LaunchCoverTiming.LOGO_RISE_SU) }
     val black = remember { Animatable(0f) }
 
     LaunchedEffect(Unit) {
         launch { alpha.animateTo(1f, tween(LaunchCoverTiming.FADE_IN_MS, easing = CubicOut)) }
-        launch { dim.animateTo(1f, tween(LaunchCoverTiming.DIM_MS, easing = SineInOut)) }
         launch { logoAlpha.animateTo(1f, tween(LaunchCoverTiming.LOGO_FADE_MS, LaunchCoverTiming.LOGO_DELAY_MS, SineOut)) }
         launch { logoRise.animateTo(0f, tween(LaunchCoverTiming.LOGO_RISE_MS, LaunchCoverTiming.LOGO_DELAY_MS, QuinticOut)) }
     }
@@ -185,7 +175,10 @@ fun LaunchCover(
                 },
             )
         }
-        Box(Modifier.fillMaxSize().graphicsLayer { this.alpha = dim.value }.background(dimBrush))
+        // the dim is part of the picture from its first frame, not faded in: the in-app cover and the overlay cover that
+        // takes over from it each faded theirs in from nothing, so it dipped and came back while the game loaded (user
+        // 2026-12-07)
+        Box(Modifier.fillMaxSize().background(dimBrush))
         val logoModifier = Modifier
             .align(Alignment.Center)
             .graphicsLayer {
@@ -204,14 +197,12 @@ fun LaunchCover(
             )
         }
         if (logo != null) {
-            ArtImage(
+            dev.odinportal.lumen.home.ui.GameLogo(
                 logo,
                 logoModifier
-                    .widthIn(max = minOf(980f, scale.viewWidthSu * 0.5f).su)
-                    .heightIn(max = minOf(420f, scale.viewHeightSu * 0.38f).su),
-                decodeWidth = scale.px(980f).roundToInt(),
-                decodeHeight = scale.px(420f).roundToInt(),
-                contentScale = ContentScale.Fit,
+                    .width(minOf(980f, scale.viewWidthSu * 0.5f).su)
+                    .height(minOf(420f, scale.viewHeightSu * 0.38f).su),
+                alignment = Alignment.Center,
                 fallback = name,
             )
         } else {

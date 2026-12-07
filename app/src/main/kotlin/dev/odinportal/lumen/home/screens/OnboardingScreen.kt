@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,12 +119,16 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
     var loadingScreenOn by remember { mutableStateOf(deps.launchCover.isTurnedOn()) }
     var usageAccess by remember { mutableStateOf(deps.systemActions.hasUsageAccess()) }
     val shizuku by deps.privileged.state.collectAsStateWithLifecycle()
+    val steamGridDbKey by deps.artworkKeys.steamGridDbKey.collectAsStateWithLifecycle()
     OnResume {
         installedSources = deps.sourceApps.installedSources()
         loadingScreenOn = deps.launchCover.isTurnedOn()
         usageAccess = deps.systemActions.hasUsageAccess()
         resumes++
     }
+    // Lumen turned the service on itself (Shizuku) while the screen is up
+    val serviceChecks by controller.loadingScreenChecks.collectAsStateWithLifecycle()
+    LaunchedEffect(serviceChecks) { loadingScreenOn = deps.launchCover.isTurnedOn() }
     val folders = StoredFolders(libraryFolder, gameNativeFolder, droidDeckFolder, romsFolder)
     // hidden games count too, as on the Game sources screen and its Settings row
     val sources = remember(installedSources, folders, games, hiddenGames, resumes) {
@@ -156,12 +159,28 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
                 icon = SetupIcon.FOLDER,
                 about = "Reads the games GameNative, DroidDeck and your ROMs folder hold.",
                 ready = sources.working,
-                // GameNative and DroidDeck say which games are installed only through their folders
-                optional = !gameNative && !droidDeck,
+                // DroidDeck says which games are installed only through its folder; Lumen finds GameNative's itself
+                optional = !droidDeck,
                 readyWord = "Set",
-                missingWord = if (gameNative || droidDeck) "Not set" else "Optional",
+                missingWord = if (droidDeck) "Not set" else "Optional",
                 action = "Set up",
                 run = { controller.navigate(Destination.GameSources) },
+            ),
+        )
+        // Selene's square tiles, and the art the stores don't have, come from SteamGridDB with the player's own free key
+        // (user, 2026-12-07: without it the tiles were covers cut to a square)
+        add(
+            SetupItem(
+                key = "steamgriddb",
+                title = "SteamGridDB",
+                icon = SetupIcon.FOLDER,
+                about = "Square tile art and missing covers come from SteamGridDB. Get a free key at steamgriddb.com > Preferences > API.",
+                ready = steamGridDbKey == dev.odinportal.lumen.core.metadata.CredentialState.PRESENT,
+                optional = false,
+                readyWord = "Set",
+                missingWord = "Needed",
+                action = "Add key",
+                run = { controller.navigate(Destination.SteamGridDbKey) },
             ),
         )
         add(
@@ -169,13 +188,13 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
                 key = "loading",
                 title = "Loading screen",
                 icon = SetupIcon.LOADING,
-                about = "Turn on Lumen loading screen in Accessibility for the loading screen over games, B to cancel a launch, and Close game.",
+                about = "The loading screen over games, B to cancel a launch, and Close game. Turns on by itself with Shizuku.",
                 ready = loadingScreenOn,
                 optional = true,
                 readyWord = "On",
                 missingWord = "Off",
                 action = "Turn on",
-                run = { controller.openSystemScreen(deps.launchCover::openWatchSettings) },
+                run = { controller.turnOnLoadingScreen() },
             ),
         )
         add(
@@ -295,7 +314,7 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
         Column(Modifier.padding(bottom = 20.su), horizontalAlignment = Alignment.CenterHorizontally) {
             LText("Let's get Lumen ready", type.title)
             LText(
-                "You can come back to this in Settings > Advanced > Setup check.",
+                "You can come back to this in Settings > System > Setup check.",
                 type.label.copy(fontSize = Lumen.scale.sp(21f)),
                 Modifier.padding(top = 10.su).widthIn(max = 1100.su),
                 maxLines = 2,
@@ -383,7 +402,7 @@ internal fun SetupCard(
         chipPop.snapTo(0.86f)
         chipPop.animateTo(1f, tween(220, easing = LumenEasing.CubicOut))
     }
-    val shape = RoundedCornerShape(SETUP_CARD_RADIUS_SU.su)
+    val shape = Lumen.shapes.dialog
     // a narrow canvas (a near-square panel) fits five cards with a smaller title and less padding
     val narrow = widthSu < SETUP_CARD_NARROW_SU
     Column(
@@ -421,7 +440,7 @@ internal const val SETUP_GLYPH_TAG = "setup:icon:glyph"
 @Composable
 internal fun SetupIconTile(item: SetupItem, sizeSu: Float, refresh: Any? = null) {
     val colors = Lumen.colors
-    val shape = RoundedCornerShape((sizeSu * SETUP_TILE_ROUNDING).su)
+    val shape = Lumen.shapes.iconTile
     val icon by rememberAppIcon(item.iconPackage, refresh)
     val app = icon
     if (app != null) {
@@ -455,7 +474,7 @@ internal fun SetupIconTile(item: SetupItem, sizeSu: Float, refresh: Any? = null)
 
 /** The state colour of an item: done is success, a step still needed is the accent, an optional one neutral. */
 @Composable
-private fun setupTone(item: SetupItem): Color {
+internal fun setupTone(item: SetupItem): Color {
     val colors = Lumen.colors
     return when {
         item.ready -> colors.success
@@ -465,7 +484,7 @@ private fun setupTone(item: SetupItem): Color {
 }
 
 @Composable
-private fun SetupChip(item: SetupItem, large: Boolean = false) {
+internal fun SetupChip(item: SetupItem, large: Boolean = false) {
     val colors = Lumen.colors
     val tone = setupTone(item)
     val fill = when {
@@ -476,7 +495,7 @@ private fun SetupChip(item: SetupItem, large: Boolean = false) {
     val style = Lumen.typography.microCapsBold.let { if (large) it.copy(fontSize = Lumen.scale.sp(13f)) else it }
     Box(
         Modifier
-            .background(fill, RoundedCornerShape(10.su))
+            .background(fill, Lumen.shapes.chip)
             .padding(start = 10.su, end = 10.su, top = 3.su, bottom = 4.su),
     ) {
         LText(
@@ -509,8 +528,8 @@ private fun SummaryPanel(title: String, status: String, about: String, ready: Bo
             Box(
                 Modifier
                     .size(SETUP_PANEL_ICON_SU.su)
-                    .background(tone.copy(alpha = 0.16f), RoundedCornerShape((SETUP_PANEL_ICON_SU * SETUP_TILE_ROUNDING).su))
-                    .border(Lumen.strokes.hairline, tone.copy(alpha = 0.4f), RoundedCornerShape((SETUP_PANEL_ICON_SU * SETUP_TILE_ROUNDING).su)),
+                    .background(tone.copy(alpha = 0.16f), Lumen.shapes.iconTile)
+                    .border(Lumen.strokes.hairline, tone.copy(alpha = 0.4f), Lumen.shapes.iconTile),
                 contentAlignment = Alignment.Center,
             ) {
                 Canvas(Modifier.size((SETUP_PANEL_ICON_SU * SETUP_TILE_GLYPH).su)) { drawCheck(tone) }
@@ -518,7 +537,7 @@ private fun SummaryPanel(title: String, status: String, about: String, ready: Bo
         },
         title = title,
         chip = {
-            Box(Modifier.background(tone.copy(alpha = 0.16f), RoundedCornerShape(10.su)).padding(start = 10.su, end = 10.su, top = 3.su, bottom = 4.su)) {
+            Box(Modifier.background(tone.copy(alpha = 0.16f), Lumen.shapes.chip).padding(start = 10.su, end = 10.su, top = 3.su, bottom = 4.su)) {
                 LText(status.uppercase(), Lumen.typography.microCapsBold.copy(fontSize = Lumen.scale.sp(13f)), maxLines = 1, color = tone)
             }
         },
@@ -590,7 +609,7 @@ private fun ContinuePill(label: String, focused: Boolean) {
             }
             .width(200.su)
             .height(56.su)
-            .background(if (focused) colors.ink else colors.glassAt(0.72f), RoundedCornerShape(28.su))
+            .background(if (focused) colors.ink else colors.glassAt(0.72f), Lumen.shapes.pill)
             .testTag(SetupKeys.CONTINUE),
         contentAlignment = Alignment.Center,
     ) {

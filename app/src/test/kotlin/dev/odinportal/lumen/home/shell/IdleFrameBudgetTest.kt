@@ -156,7 +156,7 @@ class IdleFrameBudgetTest {
 
     @Test
     fun aCalmCollectionDrawsNothing() {
-        startShell(HomeMode.LIBRARY)
+        startShell(HomeMode.SHELF)
         assertCalmCostsNothing("Collection")
     }
 

@@ -12,6 +12,7 @@ import dev.odinportal.lumen.core.library.AndroidLibraryRepository
 import dev.odinportal.lumen.core.library.DiscoveredGame
 import dev.odinportal.lumen.core.library.GameArtwork
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.library.LibrarySource
 import dev.odinportal.lumen.core.settings.MediaConsent
 import dev.odinportal.lumen.core.settings.MediaDownloads
@@ -342,7 +343,8 @@ class SteamMetadataRepositoryTest {
         val unhashed = http.requested.indexOfFirst { it.endsWith("steam/apps/2062430/logo.png") }
         val appInfo = http.requested.indexOf("https://api.steamcmd.net/v1/info/2062430")
         val hashed = http.requested.indexOfFirst { it.endsWith("$BXP_LOGO_DIR/logo_2x.png") }
-        assertTrue("the store's names, then the app info's: $unhashed $appInfo $hashed", unhashed in 0 until appInfo && appInfo < hashed)
+        // the app info's current logo before the unhashed first upload (Hades II's says Early Access), which isn't needed then
+        assertTrue("the app info's, before the unhashed: $unhashed $appInfo $hashed", appInfo in 0 until hashed && unhashed == -1)
         assertEquals("asked once", 1, http.requested.count { SteamAppInfo.HOST in it })
         assertFalse("no IGDB gap fill needed", http.requested.any { "/api/igdb/" in it })
     }
@@ -389,6 +391,43 @@ class SteamMetadataRepositoryTest {
         assertTrue("Steam's logo was fetched", http.requested.any { it.endsWith("/logo.png") })
         assertEquals(Size(600, 900), size(metadata.coverUri))
         assertNull(metadata.logoUri)
+    }
+
+    /**
+     * Regression (user, 2026-12-07): Forza Horizon 6 got SteamGridDB's most voted grid, a fan-made Nintendo DS case, and
+     * tiles came with Steam templates around them. The official cover comes first and the tile is cut from it; SteamGridDB's
+     * grids and squares aren't fetched while there is one.
+     */
+    @Test
+    fun theOfficialCoverWinsOverCommunityGridsAndTheTileIsSteamGridDbsSquare() = runBlocking {
+        http.routes += Route({ "storesearch" in it }) { """{"total":0,"items":[]}""".toByteArray() }
+        http.routes += Route({ it.endsWith("/api/igdb/search") }) { """{"data":[{"id":7,"name":"Track Racer"}]}""".toByteArray() }
+        http.routes += Route({ it.endsWith("/api/igdb/game/7") }) {
+            """{"data":{"id":7,"name":"Track Racer","cover_expanded":{"image_id":"racer"}}}""".toByteArray()
+        }
+        http.routes += Route({ "t_cover_big_2x/" in it }) { jpeg(600, 800) }
+        http.routes += Route({ "search/autocomplete" in it }) { """{"success":true,"data":[{"id":41,"name":"Track Racer"}]}""".toByteArray() }
+        http.routes += Route({ "grids/game/41" in it && "600x900" in it }) { sgdbImages("case.jpg", "image/jpeg") }
+        http.routes += Route({ "grids/game/41" in it }) { sgdbImages("template.jpg", "image/jpeg") }
+        http.routes += Route({ it.endsWith("/case.jpg") || it.endsWith("/template.jpg") }) { jpeg(600, 900) }
+        source.games = listOf(DiscoveredGame("android:track.racer", "Track Racer", "track.racer", null, GameSource.ANDROID_NATIVE))
+        val (_, repo) = start(sgdbKey = "0123456789abcdef0123456789abcdef")
+
+        val metadata = awaitMetadata(repo, "android:track.racer")
+
+        assertTrue("IGDB's cover", http.requested.any { "t_cover_big_2x/racer" in it })
+        assertFalse("not the fan-made case", http.requested.any { it.endsWith("/case.jpg") })
+        // the tile is SteamGridDB's square whole, as Selene's (user, 2026-12-07)
+        assertTrue("SteamGridDB's square for the tile", http.requested.any { it.endsWith("/template.jpg") })
+        assertEquals(Size(512, 512), size(metadata.squareUri))
+    }
+
+    /** Regression (user, 2026-12-07): Hades II's logo still said Early Access, Steam's unhashed first upload. */
+    @Test
+    fun steamsCurrentHashedLogoComesBeforeItsUnhashedFirstOne() {
+        assertTrue(SteamStore.isUnhashedAsset("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1145350/logo.png?t=1", 1145350))
+        assertFalse(SteamStore.isUnhashedAsset("https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/1145350/4c811a41/logo.png", 1145350))
+        assertTrue(SteamGridDb.isCommunityArt("https://cdn2.steamgriddb.com/grid/x.png"))
     }
 
     @Test
@@ -671,6 +710,33 @@ class SteamMetadataRepositoryTest {
     }
 
     @Test
+    fun withInstalledGamesOnlyAGameThatIsNotInstalledGetsNothingUntilTheSwitchIsOff() = runBlocking {
+        downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED, installedOnly = true)
+        serveSteamPersona()
+        source.games = listOf(gameNativeSteam().copy(installState = InstallState.NOT_INSTALLED))
+        val (_, repo) = start()
+        repo.requestIngest(listOf(P5R))
+
+        kotlinx.coroutines.delay(500)
+        assertTrue(http.requested.isEmpty())
+        assertNull(db.metadataDao().get(P5R))
+
+        downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED, installedOnly = false)
+        awaitMetadata(repo, P5R)
+        assertTrue(http.requested.isNotEmpty())
+    }
+
+    @Test
+    fun withInstalledGamesOnlyAnInstalledGameStillGetsItsMedia() = runBlocking {
+        downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED, installedOnly = true)
+        serveSteamPersona()
+        source.games = listOf(gameNativeSteam())
+        val (_, repo) = start()
+
+        assertEquals("ATLUS", awaitMetadata(repo, P5R).developer)
+    }
+
+    @Test
     fun withGameArtOffNoImageIsDownloadedUntilArtIsTurnedOn() = runBlocking {
         downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED, gameArt = false)
         serveSteamPersona()
@@ -759,6 +825,64 @@ class SteamMetadataRepositoryTest {
         kotlinx.coroutines.delay(500)
         watcher.cancel()
         assertTrue("games with current metadata are not counted", states.none { it is IngestState.Running })
+    }
+
+    /**
+     * Pause downloads (Settings > Downloads) holds the queue at once: the game in flight waits before its next request,
+     * nothing new starts, and the state says how far the pass got. Resume carries on with the same game and the rest;
+     * nothing half-fetched is recorded as done or as a failure.
+     */
+    @Test
+    fun pauseHoldsTheQueueAndResumeCarriesOn() = runBlocking {
+        http.routes += Route({ "storesearch" in it }) { """{"total":0,"items":[]}""".toByteArray() }
+        source.games = listOf(
+            DiscoveredGame("android:a", "Alpha", "a", null, GameSource.ANDROID_NATIVE),
+            DiscoveredGame("android:b", "Beta", "b", null, GameSource.ANDROID_NATIVE),
+        )
+        downloads.value = null
+        // the first request pauses downloads, as the player would mid-pass
+        http.gate = { downloads.value = downloads.value?.copy(paused = true) }
+        val (_, repo) = start(localArt = { icon() })
+        downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED)
+
+        val paused = withTimeout(10_000) { repo.ingestState.first { it is IngestState.Paused } } as IngestState.Paused
+        http.gate = {}
+        assertEquals(IngestPolicy.PAUSE_USER, paused.reason)
+        assertEquals(2, paused.total)
+        kotlinx.coroutines.delay(500)
+        val asked = http.requested.toList()
+        assertEquals("the game in flight waits at its next request", 1, asked.size)
+        assertTrue(repo.ingestState.value is IngestState.Paused)
+        assertNull("nothing half-fetched is written", db.metadataDao().get("android:a"))
+        assertNull(db.metadataDao().get("android:b"))
+        assertEquals(setOf("android:a", "android:b"), repo.artPending.value)
+
+        downloads.value = downloads.value?.copy(paused = false)
+        awaitMetadata(repo, "android:a")
+        awaitMetadata(repo, "android:b")
+        withTimeout(10_000) { repo.ingestState.first { it == IngestState.Idle } }
+        assertEquals(MetadataStatus.OK, db.metadataDao().get("android:a")!!.status)
+        assertNull(repo.lastFailure.value)
+        assertTrue(repo.artPending.value.isEmpty())
+    }
+
+    /** Started paused (the choice survives a restart): nothing is asked for until Resume. */
+    @Test
+    fun aStoredPauseFetchesNothingUntilResumed() = runBlocking {
+        serveSteamPersona()
+        downloads.value = MediaDownloads(consent = MediaConsent.ALLOWED, paused = true)
+        source.games = listOf(gameNativeSteam())
+        val (library, repo) = start()
+        library.refresh()
+        repo.requestIngest(listOf(P5R))
+
+        kotlinx.coroutines.delay(500)
+        assertTrue(http.requested.isEmpty())
+        assertEquals(IngestPolicy.PAUSE_USER, (repo.ingestState.value as IngestState.Paused).reason)
+
+        downloads.value = downloads.value?.copy(paused = false)
+        awaitMetadata(repo, P5R)
+        assertTrue(http.requested.isNotEmpty())
     }
 
     @Test

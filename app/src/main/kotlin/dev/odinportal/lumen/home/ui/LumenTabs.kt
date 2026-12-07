@@ -11,11 +11,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +50,8 @@ fun LumenTabs(
     flash: Int = 0,
     style: TextStyle = Lumen.typography.label,
     pills: Boolean = false,
+    /** A number after each label, dimmer (the Library's game counts); null: none. */
+    counts: List<Int>? = null,
     /** A tap on a tab (touch): its index. Null: the tabs only show. */
     onTap: ((Int) -> Unit)? = null,
 ) {
@@ -93,16 +95,20 @@ fun LumenTabs(
                         .tabTap(i, onTap)
                         .padding(start = 14.su, end = 14.su, top = 6.su, bottom = 14.su),
                 ) {
-                    LText(
-                        label,
-                        style.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
+                    Row(
                         Modifier.graphicsLayer {
                             val grow = if (on) pop.value else 1f
                             scaleX = grow
                             scaleY = grow
                         },
-                        color = ink,
-                    )
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LText(label, style.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal), color = ink)
+                        counts?.getOrNull(i)?.let { count ->
+                            Spacer(Modifier.width(COUNT_GAP_SU.su))
+                            LText(count.toString(), style.copy(fontWeight = FontWeight.Normal), color = ink.copy(alpha = ink.alpha * COUNT_DIM))
+                        }
+                    }
                 }
             }
         }
@@ -156,7 +162,7 @@ private fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier, fl
                         scaleX = grow
                         scaleY = grow
                     }
-                    .then(if (on) Modifier.background(colors.focus.copy(alpha = 0.95f), RoundedCornerShape(18.su)) else Modifier)
+                    .then(if (on) Modifier.background(colors.focus.copy(alpha = 0.95f), Lumen.shapes.pill) else Modifier)
                     .padding(start = 18.su, end = 20.su, top = 5.su, bottom = 7.su),
             ) {
                 LText(
@@ -180,3 +186,7 @@ fun tabTag(index: Int): String = "tabs:$index"
 private const val DIM = 0.55f
 private const val BAR_SHARE = 0.6f
 private const val BAR_MIN_SU = 26f
+
+/** Between a tab's label and its count, and how much dimmer the count is than the label. */
+private const val COUNT_GAP_SU = 8f
+private const val COUNT_DIM = 0.6f

@@ -1,7 +1,6 @@
 package dev.odinportal.lumen.home.screens
 
 import android.app.Application
-import android.view.KeyEvent
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import dev.odinportal.lumen.home.fakes.FakeShell
@@ -57,10 +56,8 @@ class ModeCrossfadeTest {
         assertTrue(shown(SPOTLIGHT_ROW_TAG))
 
         compose.mainClock.autoAdvance = false
-        compose.runOnUiThread {
-            router.onKeyDown(KeyEvent.KEYCODE_BUTTON_SELECT)
-            router.onKeyUp(KeyEvent.KEYCODE_BUTTON_SELECT)
-        }
+        // the layout is changed in Settings > Home Screen > Layout (View opens Search)
+        compose.runOnUiThread { controller.setHomeMode(HomeMode.SHELF) }
         compose.mainClock.advanceTimeBy(80)
         assertTrue("Collection comes in", shown(LIBRARY_ROW_TAG))
         assertTrue("Spotlight is still there, fading out", shown(SPOTLIGHT_ROW_TAG))

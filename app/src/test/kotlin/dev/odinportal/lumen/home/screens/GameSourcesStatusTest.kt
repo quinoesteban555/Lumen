@@ -25,11 +25,12 @@ class GameSourcesStatusTest {
     ) = gameSourcesStatus(installed, folders, { it !in lost }, games, romsFound)
 
     @Test
-    fun nothingSetNeedsFolderAccessForEachInstalledApp() {
+    fun nothingSetNeedsFolderAccessForDroidDeckOnly() {
         val s = status()
         assertFalse(s.accessAllowed)
         assertTrue(s.accessNeeded)
-        assertEquals(ExportState.NeedsAccess, s.gameNative)
+        // Lumen finds GameNative's installed games itself: its folder is optional
+        assertEquals(ExportState.Automatic(0), s.gameNative)
         assertEquals(ExportState.NeedsAccess, s.droidDeck)
         assertEquals(RomsState.NotSet, s.roms)
         assertEquals("Set up", s.summary)
@@ -46,10 +47,10 @@ class GameSourcesStatusTest {
     }
 
     @Test
-    fun aReadableEmptyFolderIsNotExportingAndInstalledGamesConnectIt() {
+    fun gameNativeIsAutomaticWithOrWithoutASyncFolder() {
         val folders = StoredFolders(lib, gn, null, null)
         val installed = setOf(GameSource.GAMENATIVE)
-        assertEquals(ExportState.NotExporting(gn), status(installed, folders).gameNative)
+        assertEquals(ExportState.Automatic(0), status(installed, folders).gameNative)
         assertTrue(status(installed, folders).accessAllowed)
 
         val games = (1..21).map { fakeGame(it, GameSource.GAMENATIVE) } +
@@ -57,7 +58,7 @@ class GameSourcesStatusTest {
             fakeGame(30, GameSource.GAMENATIVE).copy(installState = InstallState.NOT_INSTALLED) +
             fakeGame(31, GameSource.ANDROID_NATIVE)
         val s = status(installed, folders, games = games)
-        assertEquals(ExportState.Connected(gn, 21), s.gameNative)
+        assertEquals(ExportState.Automatic(21), s.gameNative)
         assertFalse(s.needsAttention)
         assertEquals("GameNative · 21 games", s.summary)
     }
@@ -117,11 +118,33 @@ class GameSourcesStatusTest {
     @Test
     fun notWorkingUntilASourceConnectsOrWhenAccessIsLost() {
         assertFalse("nothing set", status().working)
-        assertFalse("folder readable, nothing exported yet", status(folders = StoredFolders(lib, gn, dd, null)).working)
+        // GameNative works without its export (Lumen finds its installed games itself); DroidDeck doesn't
+        assertTrue("GameNative not exporting", status(folders = StoredFolders(lib, gn, dd, null)).working)
+        assertFalse("DroidDeck alone, nothing exported yet", status(setOf(GameSource.DROIDDECK), StoredFolders(lib, null, dd, null)).working)
         assertFalse(
             "a lost ROMs folder",
             status(folders = StoredFolders(lib, gn, dd, roms), lost = setOf(roms), games = listOf(fakeGame(1, GameSource.GAMENATIVE))).working,
         )
         assertTrue(status(folders = StoredFolders(lib, gn, dd, null), games = listOf(fakeGame(1, GameSource.DROIDDECK))).working)
+    }
+
+    @Test
+    fun gameNativeWithoutAFolderIsAutomaticAndNeedsNoFolderAccess() {
+        val installed = setOf(GameSource.GAMENATIVE)
+        val none = status(installed)
+        assertEquals(ExportState.Automatic(0), none.gameNative)
+        assertFalse(none.accessNeeded)
+        assertFalse(none.needsAttention)
+        assertEquals("GameNative", none.summary)
+        assertTrue(none.working)
+
+        val games = listOf(
+            fakeGame(1, GameSource.GAMENATIVE),
+            fakeGame(2, GameSource.GAMENATIVE),
+            fakeGame(3, GameSource.GAMENATIVE).copy(installState = InstallState.UNKNOWN),
+        )
+        val found = status(installed, games = games)
+        assertEquals(ExportState.Automatic(2), found.gameNative)
+        assertEquals("GameNative · 2 games", found.summary)
     }
 }

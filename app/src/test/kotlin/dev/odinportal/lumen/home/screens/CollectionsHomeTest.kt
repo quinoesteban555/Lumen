@@ -56,7 +56,7 @@ class CollectionsHomeTest {
         )
     }
 
-    private fun start(mode: HomeMode = HomeMode.LIBRARY, setUp: (ShellController) -> Unit = {}) {
+    private fun start(mode: HomeMode = HomeMode.SHELF, setUp: (ShellController) -> Unit = {}) {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         shell = FakeShell(games = games, scope = scope)
         shell.preferences.setHomeMode(mode)
@@ -91,25 +91,12 @@ class CollectionsHomeTest {
     // ---- Sort ----
 
     @Test
-    fun theMenusSortStepsTheCollectionsOrderAndTheRowFollows() {
+    fun aNewOrderKeepsTheFocusedGameAndTheRowFollows() {
         start()
         assertEquals("Name first", 1, focusedCover())
-        press(KeyEvent.KEYCODE_BUTTON_START)
-        val menu = ControlCenter(controller)
-        val items = menu.items().map { it.key }
-        assertTrue(SORT_ITEM in items)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, items.indexOf(SORT_ITEM) - menu.openIndex(menu.items()))
-        compose.onNodeWithText("Name").assertExists()
-
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(CollectionOrder.LAST_PLAYED, shell.preferences.collectionOrder.value)
-        compose.onNodeWithText("Last played").assertExists()
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(CollectionOrder.MOST_PLAYED, shell.preferences.collectionOrder.value)
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(CollectionOrder.RECENTLY_ADDED, shell.preferences.collectionOrder.value)
-
-        press(KeyEvent.KEYCODE_BUTTON_B)
+        // (the Library's sort button sets it; the quick menu has no Sort any more)
+        compose.runOnUiThread { shell.preferences.setCollectionOrder(CollectionOrder.RECENTLY_ADDED) }
+        compose.waitForIdle()
         // the focused game keeps the focus; the row is in the new order around it
         assertEquals(1, focusedCover())
         fun x(i: Int) = compose.onNodeWithTag(HomeKeys.cover("g$i"), useUnmergedTree = true).fetchSemanticsNode().positionInRoot.x
@@ -118,9 +105,12 @@ class CollectionsHomeTest {
     }
 
     @Test
-    fun spotlightsMenuHasNoSort() {
-        start(HomeMode.SPOTLIGHT)
-        assertTrue(ControlCenter(controller).items().none { it.key == SORT_ITEM })
+    fun theMenuHasNoSortInAnyLayout() {
+        start()
+        HomeMode.entries.forEach { mode ->
+            compose.runOnUiThread { shell.preferences.setHomeMode(mode) }
+            assertTrue("$mode", ControlCenter(controller).items().none { it.key == SORT_ITEM })
+        }
     }
 
     @Test

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,7 +48,7 @@ import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.LumenIconImage
 import dev.odinportal.lumen.home.ui.SeleneTile
 import java.net.URI
-import kotlin.math.roundToInt
+import kotlin.math.roundToInt
 
 /** Selene's feed cards (`NewsFeedsScreen`), in its 1080 units. */
 private const val FEED_TILE_W = 300f
@@ -267,7 +266,7 @@ private fun FeedCard(feed: NewsFeed, picture: String?, state: String, dim: Boole
     val type = Lumen.typography
     val scale = Lumen.scale
     SeleneTile(FEED_TILE_W * k, FEED_TILE_H * k, 14f * k, focused, modifier, gapSu = 5f * k, strokeSu = 3f * k, focusScale = 1.05f) {
-        val shape = RoundedCornerShape((13f * k).su)
+        val shape = Lumen.shapes.tileClip
         if (picture != null) {
             ArtImage(
                 picture,
@@ -299,7 +298,7 @@ private fun FeedCard(feed: NewsFeed, picture: String?, state: String, dim: Boole
                 type.caption.copy(fontSize = scale.sp(13f * k), fontWeight = FontWeight.Bold, color = if (on) colors.onFocus else Color.White),
                 Modifier
                     .padding(top = (8f * k).su)
-                    .background(if (on) colors.focus else Color(0x70FFFFFF), RoundedCornerShape((9f * k).su))
+                    .background(if (on) colors.focus else Color(0x70FFFFFF), Lumen.shapes.chip)
                     .padding(start = (10f * k).su, top = (2f * k).su, end = (11f * k).su, bottom = (3f * k).su),
             )
         }

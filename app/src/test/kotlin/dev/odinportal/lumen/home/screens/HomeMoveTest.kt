@@ -84,7 +84,7 @@ class HomeMoveTest {
             ids(homeOrder(games, HomeMode.SPOTLIGHT, SpotlightOrder.NAME)),
             ids(homeOrder(games, HomeMode.SPOTLIGHT, SpotlightOrder.NAME, pins = listOf("g1"))),
         )
-        assertEquals("Collection keeps its sort", ids(homeOrder(games, HomeMode.LIBRARY)), ids(homeOrder(games, HomeMode.LIBRARY, pins = listOf("g5"))))
+        assertEquals("Collection keeps its sort", ids(homeOrder(games, HomeMode.SHELF)), ids(homeOrder(games, HomeMode.SHELF, pins = listOf("g5"))))
     }
 
     @Test

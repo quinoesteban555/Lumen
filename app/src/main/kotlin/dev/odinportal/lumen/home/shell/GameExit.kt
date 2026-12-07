@@ -57,10 +57,10 @@ object GameExit {
 
     /** The notice for a launch that ended before the game started: who closed it and what to try, where Lumen knows. */
     fun closedEarlyHint(source: GameSource, packageName: String): String = when {
-        isHosted(source, packageName) -> "GameNative closed it. Try again, or open GameNative to see why."
-        source == GameSource.MOONLIGHT -> "Moonlight closed it. Check that your PC is on, then try again."
-        source == GameSource.EMULATION -> "The emulator closed it. Try again, or open the emulator to see why."
-        else -> "It may have crashed. Try again."
+        isHosted(source, packageName) -> "GameNative closed it"
+        source == GameSource.MOONLIGHT -> "Moonlight closed it"
+        source == GameSource.EMULATION -> "The emulator closed it"
+        else -> "Closed before it started"
     }
 
     /** A game gone this soon after its launch didn't start properly (a crash, a failed core). */

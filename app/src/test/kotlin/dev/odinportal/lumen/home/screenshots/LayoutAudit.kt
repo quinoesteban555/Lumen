@@ -80,6 +80,8 @@ object LayoutAudit {
             if (text.isBlank()) continue
             // (a child a layout chose not to place, such as a figure left out of a full row, isn't drawn)
             if (!node.layoutInfo.isPlaced) continue
+            // (a page kept composed but hidden, such as Settings' other page, isn't drawn)
+            if (node.isHidden()) continue
             val coords = node.layoutInfo.coordinates
             if (!coords.isAttached) continue
             val pos = coords.positionInRoot() - Offset(root.left, root.top)
@@ -179,6 +181,15 @@ object LayoutAudit {
         var node: SemanticsNode? = this
         while (node != null) {
             if (node.config.getOrNull(SemanticsProperties.TestTag)?.startsWith("hint:") == true) return true
+            node = node.parent
+        }
+        return false
+    }
+
+    private fun SemanticsNode.isHidden(): Boolean {
+        var node: SemanticsNode? = this
+        while (node != null) {
+            if (SemanticsProperties.HideFromAccessibility in node.config) return true
             node = node.parent
         }
         return false

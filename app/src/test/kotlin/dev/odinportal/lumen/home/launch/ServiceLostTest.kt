@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.provider.Settings
 import dev.odinportal.lumen.core.settings.UiSettings
+import dev.odinportal.lumen.home.shell.ServiceTurnOn
 import dev.odinportal.lumen.privileged.AccessibilityEnableResult
 import dev.odinportal.lumen.privileged.DeviceSnapshot
 import dev.odinportal.lumen.privileged.PrivilegedGateway
@@ -96,13 +97,14 @@ class ServiceLostTest {
     }
 
     @Test
-    fun turnBackOnGoesThroughThePrivilegedBackend() = runBlocking {
+    fun turnOnGoesThroughThePrivilegedBackend() = runBlocking {
         setEnabled(true)
         cover().isTurnedOn()
         setEnabled(false)
         val gateway = FakeGateway(AccessibilityEnableResult.Enabled)
         val cover = cover(gateway)
-        assertTrue(cover.turnBackOn())
+        assertTrue(cover.mayTurnOnItself())
+        assertEquals(ServiceTurnOn.ON, cover.turnOn())
         assertTrue(gateway.started)
         assertEquals(1, gateway.calls)
         assertTrue(cover.isTurnedOn())
@@ -112,19 +114,34 @@ class ServiceLostTest {
     }
 
     @Test
-    fun turnBackOnFailsWithoutABackendThatCan() = runBlocking {
+    fun afterAReinstallItIsTurnedOnToo() = runBlocking {
+        // a fresh install: never seen on, Android's list without it
         setEnabled(false)
-        assertFalse(cover().turnBackOn())
+        val cover = cover(FakeGateway(AccessibilityEnableResult.Enabled))
+        assertFalse(cover.serviceLost())
+        assertEquals(ServiceTurnOn.ON, cover.turnOn())
+        assertTrue(cover.isTurnedOn())
+    }
+
+    @Test
+    fun turnOnFailsWithoutABackendThatCan() = runBlocking {
+        setEnabled(false)
+        assertFalse(cover().mayTurnOnItself())
+        assertEquals(ServiceTurnOn.NO_BACKEND, cover().turnOn())
         for (reply in listOf(
             AccessibilityEnableResult.Unavailable(PrivilegedState.NotInstalled),
-            AccessibilityEnableResult.Unavailable(PrivilegedState.PermissionRequired),
             AccessibilityEnableResult.Refused,
             AccessibilityEnableResult.Failed("boom"),
         )) {
-            assertFalse(reply.toString(), cover(FakeGateway(reply)).turnBackOn())
+            assertEquals(reply.toString(), ServiceTurnOn.NO_BACKEND, cover(FakeGateway(reply)).turnOn())
         }
+        // Shizuku waiting for Lumen's permission: asking for it is what helps
+        assertEquals(
+            ServiceTurnOn.NEEDS_SHIZUKU_PERMISSION,
+            cover(FakeGateway(AccessibilityEnableResult.Unavailable(PrivilegedState.PermissionRequired))).turnOn(),
+        )
         // a reply of success that didn't put the service in the list isn't believed
-        assertFalse(cover(FakeGateway(AccessibilityEnableResult.AlreadyOn)).turnBackOn())
+        assertEquals(ServiceTurnOn.NO_BACKEND, cover(FakeGateway(AccessibilityEnableResult.AlreadyOn)).turnOn())
     }
 
     @Test

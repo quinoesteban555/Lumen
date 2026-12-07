@@ -122,7 +122,7 @@ class SourceTabsTest {
 
     @Test
     fun shouldersMoveTheCarouselSelection() {
-        start(installed = setOf(GameSource.DROIDDECK), mode = HomeMode.LIBRARY)
+        start(installed = setOf(GameSource.DROIDDECK), mode = HomeMode.SHELF)
         compose.onNodeWithContentDescription("All").assertIsSelected()
         // tabs: GameNative, DroidDeck, All, Android, Moonlight
         press(KeyEvent.KEYCODE_BUTTON_R1)
@@ -163,7 +163,7 @@ class SourceTabsTest {
 
     @Test
     fun upInLibraryModeStaysOnTheCovers() {
-        start(mode = HomeMode.LIBRARY)
+        start(mode = HomeMode.SHELF)
         compose.onNodeWithTag("cover:g1").assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_UP)
         compose.onNodeWithTag("cover:g1").assertIsFocused()
@@ -172,7 +172,7 @@ class SourceTabsTest {
     /** Focus is never stranded on the sources (user, 2026-12-05: Left / Right did nothing in Collection). */
     @Test
     fun leftOrRightOnTheSourcesGoesBackToTheRow() {
-        start(mode = HomeMode.LIBRARY)
+        start(mode = HomeMode.SHELF)
         compose.onNodeWithContentDescription("All").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
         compose.waitForIdle()
         compose.onNodeWithContentDescription("All").assertIsFocused()
@@ -201,7 +201,7 @@ class SourceTabsTest {
 
     @Test
     fun emptyTabInLibraryModeShowsTheSameHeroAndKeepsItsActionFocused() {
-        start(installed = setOf(GameSource.DROIDDECK), mode = HomeMode.LIBRARY)
+        start(installed = setOf(GameSource.DROIDDECK), mode = HomeMode.SHELF)
         shell.folderPicker.result = "content://tree/droiddeck"
         press(KeyEvent.KEYCODE_BUTTON_L1)
         compose.onNodeWithText("Add your Steam games").assertExists()
@@ -219,7 +219,7 @@ class SourceTabsTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val first = SharedPrefsShellPreferences(context)
         assertEquals("Spotlight is the first home mode", HomeMode.SPOTLIGHT, first.homeMode.value)
-        first.setHomeMode(HomeMode.LIBRARY)
-        assertEquals(HomeMode.LIBRARY, SharedPrefsShellPreferences(context).homeMode.value)
+        first.setHomeMode(HomeMode.SHELF)
+        assertEquals(HomeMode.SHELF, SharedPrefsShellPreferences(context).homeMode.value)
     }
 }

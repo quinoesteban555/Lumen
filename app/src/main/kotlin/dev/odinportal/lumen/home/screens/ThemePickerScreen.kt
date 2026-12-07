@@ -80,7 +80,8 @@ import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.LumenTabs
 import dev.odinportal.lumen.home.ui.SeleneTile
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.launch
+import dev.odinportal.lumen.home.theme.LumenShapes
 
 /**
  * Selene's look picker (`ProfileSteps` ThemeStep then BackgroundStep), from the menu's Theme and Settings > Theme.
@@ -319,8 +320,8 @@ private fun ThemeStep(palettes: List<LumenPalette>, focused: Int, preview: Lumen
                                 Rising(delayMillis = i * 25, fromSu = 8f * k, millis = 200) {
                                     Box(
                                         Modifier.size((46f * k).su, (26f * k).su)
-                                            .background(swatch, RoundedCornerShape((8f * k).su))
-                                            .border(scale.strokeDp(1f), colors.inkAt(0.25f), RoundedCornerShape((8f * k).su)),
+                                            .background(swatch, Lumen.shapes.chip)
+                                            .border(scale.strokeDp(1f), colors.inkAt(0.25f), Lumen.shapes.chip),
                                     )
                                 }
                             }
@@ -347,7 +348,7 @@ private fun ThemeSwatch(palette: LumenPalette, focused: Boolean, k: Float) {
     val text = swatches.getOrElse(2) { Color.White }
     Column(Modifier.padding(start = (9f * k).su, end = (9f * k).su, top = (6f * k).su, bottom = (8f * k).su), horizontalAlignment = Alignment.CenterHorizontally) {
         SeleneTile(170f * k, 98f * k, 16f * k, focused, gapSu = 5f * k, focusScale = 1.08f) {
-            Box(Modifier.fillMaxSize().background(background).border(scale.strokeDp(1f), Color.White.copy(alpha = 0x40 / 255f), RoundedCornerShape((16f * k).su))) {
+            Box(Modifier.fillMaxSize().background(background).border(scale.strokeDp(1f), Color.White.copy(alpha = 0x40 / 255f), Lumen.shapes.tileClip)) {
                 SeleneWallpapers.defaultFor(palette.id)?.let { ArtImage(SeleneWallpapers.model(it), Modifier.fillMaxSize(), decodeWidth = 400, decodeHeight = 232) }
                 Box(Modifier.fillMaxSize().background(Brush.horizontalGradient(0f to background.copy(alpha = 0xE6 / 255f), 0.55f to background.copy(alpha = 0x55 / 255f), 1f to background.copy(alpha = 0f))))
                 Row(Modifier.fillMaxSize().padding(horizontal = (16f * k).su, vertical = (12f * k).su), verticalAlignment = Alignment.CenterVertically) {
@@ -488,7 +489,7 @@ private val LocalSampleLook = androidx.compose.runtime.staticCompositionLocalOf 
 private fun LookPreview(palette: LumenPalette, wallpaper: String?, art: Boolean, widthSu: Float, modifier: Modifier = Modifier) {
     val outer = Lumen.colors
     val scale = Lumen.scale
-    val shape = RoundedCornerShape(16.su)
+    val shape = Lumen.shapes.dialog
     Box(
         modifier
             .size(widthSu.su, (widthSu * 9f / 16f).su)
@@ -551,15 +552,15 @@ private fun SampleHome(palette: LumenPalette, wallpaper: String?, art: Boolean) 
             Box(
                 Modifier.padding(end = v(18f)).size(v(220f))
                     .dropShadowGlow(colors.focus, v(30f))
-                    .clip(RoundedCornerShape(v(14f)))
-                    .border(v(4f), colors.focus, RoundedCornerShape(v(14f))),
+                    .clip(RoundedCornerShape(v(LumenShapes.SHARP_SU)))
+                    .border(v(4f), colors.focus, RoundedCornerShape(v(LumenShapes.SHARP_SU))),
             ) {
                 ArtImage(sample("expedition33-cover.jpg"), Modifier.fillMaxSize(), decodeWidth = 300, decodeHeight = 450, alignment = Alignment.TopCenter)
             }
             SAMPLE_COVERS.forEach { cover ->
                 Box(
-                    Modifier.padding(end = v(18f)).size(v(160f)).clip(RoundedCornerShape(v(14f)))
-                        .border(v(1f), colors.inkAt(0.12f), RoundedCornerShape(v(14f))),
+                    Modifier.padding(end = v(18f)).size(v(160f)).clip(RoundedCornerShape(v(LumenShapes.SHARP_SU)))
+                        .border(v(1f), colors.inkAt(0.12f), RoundedCornerShape(v(LumenShapes.SHARP_SU))),
                 ) {
                     ArtImage(sample(cover), Modifier.fillMaxSize(), decodeWidth = 220, decodeHeight = 330, alignment = Alignment.TopCenter)
                 }
@@ -570,12 +571,12 @@ private fun SampleHome(palette: LumenPalette, wallpaper: String?, art: Boolean) 
         Column(Modifier.padding(start = v(80f), top = v(430f))) {
             ArtImage(sample("expedition33-logo.png"), Modifier.size(v(620f), v(230f)), decodeWidth = 620, decodeHeight = 230, contentScale = ContentScale.Fit, alignment = Alignment.CenterStart)
             Row(Modifier.padding(top = v(34f))) {
-                Box(Modifier.background(colors.focus, RoundedCornerShape(v(30f))).padding(start = v(54f), end = v(54f), top = v(12f), bottom = v(14f))) {
+                Box(Modifier.background(colors.focus, RoundedCornerShape(v(LumenShapes.SHARP_SU))).padding(start = v(54f), end = v(54f), top = v(12f), bottom = v(14f))) {
                     androidx.compose.foundation.text.BasicText("Play", style = text(24f, color = colors.onFocus, weight = FontWeight.SemiBold))
                 }
                 Box(
-                    Modifier.padding(start = v(16f)).background(colors.glassAt(0.72f), RoundedCornerShape(v(30f)))
-                        .border(v(1f), colors.inkAt(0.22f), RoundedCornerShape(v(30f)))
+                    Modifier.padding(start = v(16f)).background(colors.glassAt(0.72f), RoundedCornerShape(v(LumenShapes.SHARP_SU)))
+                        .border(v(1f), colors.inkAt(0.22f), RoundedCornerShape(v(LumenShapes.SHARP_SU)))
                         .padding(start = v(44f), end = v(44f), top = v(12f), bottom = v(14f)),
                 ) {
                     androidx.compose.foundation.text.BasicText("Details", style = text(24f))

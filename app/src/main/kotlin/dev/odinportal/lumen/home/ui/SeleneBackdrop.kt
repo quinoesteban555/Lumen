@@ -59,7 +59,8 @@ fun SeleneBackdrop(wallpaper: String?, visible: Boolean, ambient: Boolean, modif
     }
     Box(modifier.fillMaxSize().drawWithContent { if (drawn) drawContent() }) {
         Crossfade(wallpaper, animationSpec = tween(520, easing = LumenEasing.CubicOut), label = "backdrop") { shown ->
-            Box(Modifier.fillMaxSize()) {
+            // Settings > Parallax: the wallpaper moves with the tilt too, under every layout
+            Box(Modifier.fillMaxSize().backdropParallax()) {
                 if (shown == null) {
                     ArtImage(BACKDROP_STILL_MODEL, Modifier.fillMaxSize(), decodeWidth = 1920, decodeHeight = 1080)
                     if (ambient) BackdropVideo(playing = visible && moving, modifier = Modifier.fillMaxSize())

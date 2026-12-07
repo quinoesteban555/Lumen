@@ -67,6 +67,8 @@ import dev.odinportal.lumen.home.ui.shadeStrength
 import dev.odinportal.lumen.home.ui.easedScrim
 import dev.odinportal.lumen.home.ui.EasedScrim
 import dev.odinportal.lumen.home.ui.CoverCard
+import dev.odinportal.lumen.home.ui.glideHost
+import dev.odinportal.lumen.home.ui.rememberGlideHighlight
 import dev.odinportal.lumen.home.ui.GameView
 import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.NowPlayingChip
@@ -149,8 +151,11 @@ internal fun LibraryContent(
     // Settings > Library
     val library = controller.deps.uiSettings.collectAsStateWithLifecycle().value.library
     val owner = remember { Any() }
+    // (drawn out of sight for Settings > Layout's preview: no trailer)
+    val offstage = dev.odinportal.lumen.home.ui.LocalSnapshotRender.current
     // a new row (L2 / R2's filter) closes the playing trailer; with Trailers off none plays
     LaunchedEffect(controller, coverGame, rowKey, library.trailers) {
+        if (offstage) return@LaunchedEffect
         controller.trailers.request(owner, null)
         if (!library.trailers) return@LaunchedEffect
         snapshotFlow { coverGame.value }.collect { game ->
@@ -175,7 +180,7 @@ internal fun LibraryContent(
     Box(Modifier.fillMaxSize()) {
         val backgroundOnly = controller.deps.uiSettings.collectAsStateWithLifecycle().value.homeBackground == dev.odinportal.lumen.core.settings.HomeBackground.BACKGROUND_ONLY
         val artGame = remember(backgroundOnly) { derivedStateOf { if (backgroundOnly) null else settledGame.value } }
-        LaunchedEffect(artGame) { androidx.compose.runtime.snapshotFlow { artGame.value != null }.collect { controller.homeArtShown = it } }
+        LaunchedEffect(artGame) { if (!offstage) androidx.compose.runtime.snapshotFlow { artGame.value != null }.collect { controller.homeArtShown = it } }
         LibraryBackdrop(artGame, controller, boxState, videoAlpha)
 
         Box(
@@ -192,6 +197,8 @@ internal fun LibraryContent(
                 controller.deps.gameNativeCompat,
                 Modifier.align(Alignment.BottomStart),
                 showGenres = library.genres,
+                showStats = library.stats,
+                showLogo = library.logos,
             )
         }
         Box(
@@ -223,11 +230,14 @@ internal fun LibraryContent(
                 val glide = remember(motion) { motion.glideSpec() }
                 val marginPx = scale.px(LIBRARY_EDGE_MARGIN)
                 val bringIntoViewSpec = remember(marginPx, glide) { MarginBringIntoViewSpec(marginPx, glide) }
+                // the PS5's focus: one outline gliding from cover to cover, growing with the focused one (drawn over the
+                // row, outside the list and its edge fade, so its outline isn't cut)
+                val focusGlide = rememberGlideHighlight()
                 CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoViewSpec) {
                     LazyRow(
                         state = listState,
                         userScrollEnabled = false,
-                        modifier = Modifier.fillMaxSize().libraryEdgeFade(listState),
+                        modifier = Modifier.fillMaxSize().glideHost(focusGlide, fill = false).libraryEdgeFade(listState),
                         contentPadding = PaddingValues(
                             start = LumenSpacing.LIBRARY_FIRST_COVER_X.su,
                             end = LumenSpacing.LIBRARY_FIRST_COVER_X.su,
@@ -242,6 +252,7 @@ internal fun LibraryContent(
                                 focusKey = HomeKeys.cover(game.id),
                                 onActivate = { controller.launch(game.entry) },
                                 onFocusChanged = { focused -> if (focused) selection.value = game.id },
+                                glide = focusGlide,
                             )
                         }
                     }
@@ -347,6 +358,9 @@ private fun LibraryInfo(
     compat: dev.odinportal.lumen.core.library.GameNativeCompatibility,
     modifier: Modifier,
     showGenres: Boolean = true,
+    showStats: Boolean = true,
+    /** Off (Settings > Home Screen > Shelf > Game logos): the name in the logo's place. */
+    showLogo: Boolean = true,
 ) {
     val motion = Lumen.motion
     val scale = Lumen.scale
@@ -369,7 +383,7 @@ private fun LibraryInfo(
     ) {
         if (shown == null) return@Box
         Column(Modifier.fillMaxWidth().padding(bottom = LumenSpacing.S12.su), horizontalAlignment = Alignment.Start) {
-            val logo = shown.logoArt
+            val logo = shown.logoArt?.takeIf { showLogo }
             // the logo up to 600 wide; the name in its place across the block (Selene's 840), two lines even in the compact
             // slot: a second line rises above it rather than the name being cut to one. The slot gives way first when the
             // block is short of room (larger text: Android's font size or Text size), so the figures below stay whole
@@ -378,12 +392,10 @@ private fun LibraryInfo(
                     LText(shown.title, type.heroName.forLogoFallback(shown.entry.source), Modifier.testTag(LIBRARY_NAME_TAG).wrapContentHeight(Alignment.Bottom, unbounded = true), maxLines = 2)
                 }
                 if (logo != null) {
-                    ArtImage(
+                    dev.odinportal.lumen.home.ui.GameLogo(
                         logo,
-                        Modifier.height(minOf(logoSlot, LIBRARY_LOGO_MAX_HEIGHT).su).widthIn(max = LIBRARY_LOGO_MAX_WIDTH.su),
-                        decodeWidth = scale.px(LIBRARY_LOGO_MAX_WIDTH).roundToInt(),
-                        decodeHeight = scale.px(LIBRARY_LOGO_MAX_HEIGHT).roundToInt(),
-                        contentScale = ContentScale.Fit,
+                        Modifier.height(minOf(logoSlot, LIBRARY_LOGO_MAX_HEIGHT).su).width(LIBRARY_LOGO_MAX_WIDTH.su),
+                        alignment = Alignment.BottomStart,
                         fallback = title,
                     )
                 } else {
@@ -396,11 +408,11 @@ private fun LibraryInfo(
             }
             Spacer(Modifier.height(28.su))
             Column {
-                StatRow(libraryStats(shown, sourcePackage(shown.entry.source), rememberGameNativeVerdict(compat, shown.id)), Modifier.testTag(LIBRARY_STATS_TAG))
+                if (showStats) StatRow(libraryStats(shown, sourcePackage(shown.entry.source), rememberGameNativeVerdict(compat, shown.id)), Modifier.testTag(LIBRARY_STATS_TAG))
                 val genres = if (showGenres) shown.meta?.genres.orEmpty() else emptyList()
                 if (genres.isNotEmpty()) {
                     // Selene's genres: quieter, each on its own, wrapping, lined up with the stats
-                    FlowRow(Modifier.padding(top = 16.su), horizontalArrangement = Arrangement.spacedBy(20.su)) {
+                    FlowRow(Modifier.padding(top = if (showStats) 16.su else 0.su), horizontalArrangement = Arrangement.spacedBy(20.su)) {
                         genres.forEach { LText(it, type.meta) }
                     }
                 }
@@ -416,7 +428,7 @@ private fun LibraryInfo(
 internal fun libraryStats(game: GameView, sourcePackage: String?, compat: dev.odinportal.lumen.core.library.GameNativeVerdict? = null): List<Stat> = listOfNotNull(
     Stat("Playtime", formatPlaytime(game.entry.totalPlayMillis)),
     Stat("Last played", formatLastPlayed(game.entry.lastPlayedAtMillis)),
-    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM]),
+    sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM], game.entry.id),
     Stat("Released", game.meta?.releaseDate?.takeIf { it.isNotBlank() }?.let(::releaseYear) ?: "-"),
     compatibilityStat(compat),
 )

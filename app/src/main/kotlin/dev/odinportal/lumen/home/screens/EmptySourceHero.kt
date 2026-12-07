@@ -64,6 +64,9 @@ fun EmptySourceHero(
     }
 }
 
+/** Whether an empty tab offers a fix (a pill to press); only then does its hero carry the source's logo. */
+internal fun hasFix(action: EmptyAction): Boolean = action.label != null && action.run != null
+
 @Composable
 private fun CentredHero(tab: SourceTab, shown: EmptyAction, focus: ScreenFocus, logoPackage: String?) {
     val colors = Lumen.colors
@@ -71,8 +74,12 @@ private fun CentredHero(tab: SourceTab, shown: EmptyAction, focus: ScreenFocus, 
     var step = 0
     fun delay() = HERO_RISE_FIRST + HERO_RISE_STEP * step++
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { SourceBadge(tab, logoPackage, HERO_BADGE_SU) }
-        Spacer(Modifier.height(LumenSpacing.S34.su))
+        // just the words when there's nothing to do about it ("Nothing played yet"): the source's logo only comes with a fix
+        // (user, 2026-12-07)
+        if (hasFix(shown)) {
+            Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { SourceBadge(tab, logoPackage, HERO_BADGE_SU) }
+            Spacer(Modifier.height(LumenSpacing.S34.su))
+        }
         Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { LText(shown.title, type.screenTitle, textAlign = TextAlign.Center) }
         if (shown.body.isNotEmpty()) {
             Spacer(Modifier.height(LumenSpacing.S10.su))
@@ -107,7 +114,8 @@ internal fun HeroWithCard(
     badge: (@Composable () -> Unit)?,
     title: String,
     lines: @Composable () -> Unit,
-    status: Pair<String, Color>?,
+    /** The state line, its colour, and whether its dot pulses (still waiting on something). */
+    status: Triple<String, Color, Boolean>?,
     actions: @Composable () -> Unit,
     /** False with one action only: the bottom bar's A shows it, so no pills (and no gap for them). */
     hasActions: Boolean = true,
@@ -116,22 +124,31 @@ internal fun HeroWithCard(
     val fit = signInFit(Lumen.scale, inline = true)
     var step = 0
     fun delay() = HERO_RISE_FIRST + HERO_RISE_STEP * step++
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(fit.gap.su), verticalAlignment = Alignment.CenterVertically) {
-        Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { card(fit.qr) }
-        Column(Modifier.widthIn(max = fit.words.su)) {
-            if (badge != null) {
-                Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { badge() }
-                Spacer(Modifier.height(LumenSpacing.S22.su))
+    // the card and its words in one sharp glass panel (user, 2026-12-07: the bare code floated in empty space)
+    QrPanel(modifier) {
+        Row(horizontalArrangement = Arrangement.spacedBy(fit.gap.su), verticalAlignment = Alignment.CenterVertically) {
+            Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { card(fit.qr) }
+            Column(Modifier.widthIn(max = fit.words.su)) {
+                if (badge != null) {
+                    Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { badge() }
+                    Spacer(Modifier.height(LumenSpacing.S22.su))
+                }
+                Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) {
+                    Column {
+                        LText(title, type.screenTitle, maxLines = 2)
+                        Spacer(Modifier.height(LumenSpacing.S22.su))
+                        PanelRule()
+                    }
+                }
+                Spacer(Modifier.height(LumenSpacing.S26.su))
+                Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { Column { lines() } }
+                if (status != null) {
+                    Spacer(Modifier.height(LumenSpacing.S26.su))
+                    LiveStatus(status.first, status.second, pulsing = status.third)
+                }
+                if (hasActions) Spacer(Modifier.height(LumenSpacing.S34.su))
+                Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { actions() }
             }
-            Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { LText(title, type.screenTitle, maxLines = 2) }
-            Spacer(Modifier.height(LumenSpacing.S22.su))
-            Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { Column { lines() } }
-            if (status != null) {
-                Spacer(Modifier.height(LumenSpacing.S22.su))
-                LText(status.first, type.bodyStrong, maxLines = 2, color = status.second)
-            }
-            if (hasActions) Spacer(Modifier.height(LumenSpacing.S34.su))
-            Rising(delay(), HERO_RISE_FROM, HERO_RISE_MILLIS) { actions() }
         }
     }
 }
@@ -203,7 +220,7 @@ internal const val PC_HERO_CARD_TAG = "empty:pc"
 internal fun PcHeroCard(sizeSu: Float, name: String?, detail: String, tone: Color, lit: Boolean) {
     val colors = Lumen.colors
     val shapes = Lumen.shapes
-    val tileShape = androidx.compose.foundation.shape.RoundedCornerShape((PC_TILE_SU * 0.24f).su)
+    val tileShape = Lumen.shapes.iconTile
     Box(
         Modifier
             .size(sizeSu.su)

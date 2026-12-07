@@ -19,7 +19,7 @@ class MoonlightNotShortcutHostException :
  */
 class MoonlightSource(private val context: Context) : LibrarySource {
     override val source = GameSource.MOONLIGHT
-    override val providerPackage: String = Integrations.MOONLIGHT_PACKAGE
+    override val providerPackage: String get() = Integrations.moonlightClient
 
     data class PinnedApp(
         val hostUuid: String,
@@ -38,6 +38,7 @@ class MoonlightSource(private val context: Context) : LibrarySource {
     )
 
     override suspend fun discover(): List<DiscoveredGame> {
+        Integrations.refreshMoonlightClient(context.packageManager)
         if (!Integrations.isInstalled(context.packageManager, providerPackage)) return emptyList()
         val launcherApps = context.getSystemService(LauncherApps::class.java)
         if (!launcherApps.hasShortcutHostPermission()) throw MoonlightNotShortcutHostException()
@@ -61,7 +62,7 @@ class MoonlightSource(private val context: Context) : LibrarySource {
             return ShortcutFields(
                 packageName = shortcut.`package`,
                 id = shortcut.id,
-                label = shortcut.shortLabel?.toString().orEmpty(),
+                label = if (Integrations.isMoonlightClient(shortcut.`package`)) shortcut.shortLabel?.toString().orEmpty() else PinnedShortcuts.label(shortcut),
                 intentExtras = extras,
             )
         }
@@ -85,7 +86,7 @@ class MoonlightSource(private val context: Context) : LibrarySource {
         }
 
         fun posterUri(hostUuid: String, appId: String): String =
-            "content://${Integrations.MOONLIGHT_POSTER_AUTHORITY}/boxart/$hostUuid/$appId"
+            "content://poster.${Integrations.moonlightClient}/boxart/$hostUuid/$appId"
 
         fun entry(app: PinnedApp): DiscoveredGame = entry(app.hostUuid, app.hostName, app.appId, app.appName, app.hdr)
 
@@ -100,7 +101,7 @@ class MoonlightSource(private val context: Context) : LibrarySource {
             return DiscoveredGame(
                 id = GameIds.moonlight(hostUuid, appId),
                 title = appName,
-                packageName = Integrations.MOONLIGHT_PACKAGE,
+                packageName = Integrations.moonlightClient,
                 componentClass = Integrations.MOONLIGHT_TRAMPOLINE,
                 source = GameSource.MOONLIGHT,
                 artwork = GameArtwork(coverUri = posterUri(hostUuid, appId)),

@@ -46,12 +46,22 @@ class AndroidGameLauncher(
     }
 
     private fun start(game: GameEntry, resume: Boolean): LaunchResult {
+        // another app's shortcut pinned to Lumen ([PinnedShortcuts]): Android starts it for the home app
+        dev.odinportal.lumen.core.library.PinnedShortcuts.shortcutId(game.launchExtras)?.let { shortcutId ->
+            val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
+            if (!dev.odinportal.lumen.core.library.PinnedShortcuts.start(context, game.packageName, shortcutId, options)) {
+                return LaunchResult.Failed("${game.title}'s shortcut is gone. Add it again from its app.")
+            }
+            val launchedAt = clock()
+            scope.launch { if (resume) sessionTracker.onGameResumed(game, launchedAt) else sessionTracker.onGameLaunched(game, launchedAt) }
+            return LaunchResult.Started
+        }
         val intent = try {
             if (resume) LaunchIntents.resume(game, context.packageManager) else LaunchIntents.build(game, context.packageManager)
         } catch (e: IllegalArgumentException) {
             return LaunchResult.Failed(e.message ?: "${game.title} cannot be launched")
         }
-        if (game.source == GameSource.EMULATION && !resume) romProblem(game)?.let { return LaunchResult.Failed(it) }
+        if (game.source == GameSource.EMULATION && !resume) romProblem(game)?.let { return LaunchResult.Failed(it, romUnreadable = true) }
         try {
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
             context.startActivity(intent, options)

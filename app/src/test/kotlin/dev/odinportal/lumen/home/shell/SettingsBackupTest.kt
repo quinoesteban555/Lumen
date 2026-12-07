@@ -1,5 +1,6 @@
 package dev.odinportal.lumen.home.shell
 
+import dev.odinportal.lumen.core.session.BackedUpSession
 import dev.odinportal.lumen.core.settings.MediaConsent
 import dev.odinportal.lumen.core.settings.IdleScreenAfter
 import dev.odinportal.lumen.core.settings.MediaDownloads
@@ -22,7 +23,7 @@ import org.robolectric.RobolectricTestRunner
 class SettingsBackupTest {
     private val current = SettingsBackup(
         swapConfirmBack = false,
-        homeMode = HomeMode.LIBRARY,
+        homeMode = HomeMode.SHELF,
         interfaceSounds = true,
         soundVolume = 80,
         trailerSound = false,
@@ -49,11 +50,21 @@ class SettingsBackupTest {
             batterySaver = BatterySaver.ON,
             refreshPolicy = RefreshPolicy.ALWAYS_LOW,
             ui = UiSettings(uiSize = UiSize.LARGE, textSize = TextSize.P130, reducedMotion = true, oledBlack = true, themeId = "gruvbox"),
-            downloads = MediaDownloads(consent = MediaConsent.ALLOWED, trailers = false),
+            downloads = MediaDownloads(consent = MediaConsent.ALLOWED, trailers = false, paused = true),
             favourites = setOf("android:com.miHoYo.GenshinImpact", "gamenative:STEAM:1687950"),
             hidden = setOf("android:dev.nxnative.android.peanuts"),
         )
         assertEquals(saved, SettingsBackup.fromJson(saved.toJson(), current))
+    }
+
+    /** Pause downloads is backed up; a backup from before it keeps what is set now. */
+    @Test
+    fun pausedDownloadsAreBackedUp() {
+        val paused = current.copy(downloads = MediaDownloads(paused = true))
+        assertEquals(true, SettingsBackup.fromJson(paused.toJson(), current).downloads?.paused)
+        assertEquals(false, SettingsBackup.fromJson(current.toJson(), paused).downloads?.paused)
+        val old = """{"lumenBackup":1,"downloads":{"consent":"ALLOWED","gameArt":true,"trailers":true,"trailerCache":"MB_300"}}"""
+        assertEquals(true, SettingsBackup.fromJson(old, paused).downloads?.paused)
     }
 
     @Test
@@ -131,6 +142,43 @@ class SettingsBackupTest {
         assertEquals(saved.ui.notifications, SettingsBackup.fromJson(older, saved).ui.notifications)
     }
 
+    @Test
+    fun layoutAndAccountSettingsAreBackedUpAndAnOlderBackupKeepsThem() {
+        val saved = current.copy(
+            ui = UiSettings(
+                spotlight = SpotlightSettings(achievements = false, stats = false, screenshots = false),
+                library = dev.odinportal.lumen.core.settings.LibrarySettings(stats = false, logos = false),
+                gameLibrary = dev.odinportal.lumen.core.settings.GameLibrarySettings(
+                    dev.odinportal.lumen.core.settings.LibraryTileSize.SMALL,
+                    dev.odinportal.lumen.core.settings.LibraryTileNames.ALWAYS,
+                    dev.odinportal.lumen.core.settings.LibraryBackground.GAME_ART,
+                    dimNotInstalled = false,
+                ),
+                artBook = dev.odinportal.lumen.core.settings.ArtBookSettings(
+                    dev.odinportal.lumen.core.settings.ArtBookPanelArt.GAMES,
+                    logos = false,
+                    speed = dev.odinportal.lumen.core.settings.ArtBookSpeed.FAST,
+                    sources = false,
+                    systems = false,
+                ),
+                steamAutoSync = false,
+                storeHideOwned = true,
+                storeArtBackground = false,
+            ),
+        )
+        assertEquals(saved, SettingsBackup.fromJson(saved.toJson(), current))
+        // a backup from before them keeps what is set now
+        val older = """{"lumenBackup":1,"ui":{"themeId":"kanagawa","spotlight":{"storeCard":true},"library":{"genres":true}}}"""
+        val read = SettingsBackup.fromJson(older, saved).ui
+        assertEquals(saved.ui.gameLibrary, read.gameLibrary)
+        assertEquals(saved.ui.artBook, read.artBook)
+        assertEquals(saved.ui.spotlight, read.spotlight)
+        assertEquals(saved.ui.library, read.library)
+        assertFalse(read.steamAutoSync)
+        assertTrue(read.storeHideOwned)
+        assertFalse(read.storeArtBackground)
+    }
+
     /** The Collection card and "Start on the first game" are gone (user, 2026-12-05): a backup that has them still restores. */
     @Test
     fun aBackupWithTheRemovedCollectionCardSwitchesStillRestores() {
@@ -159,7 +207,7 @@ class SettingsBackupTest {
         val partial = """{"lumenBackup":1,"shell":{"soundVolume":140,"homeMode":"NOT_A_MODE"},"ui":{"themeId":"kanagawa"}}"""
         val read = SettingsBackup.fromJson(partial, current)
         assertEquals("volumes are kept in range", 100, read.soundVolume)
-        assertEquals(HomeMode.LIBRARY, read.homeMode)
+        assertEquals(HomeMode.SHELF, read.homeMode)
         assertEquals("kanagawa", read.ui.themeId)
         assertEquals(current.ui.uiSize, read.ui.uiSize)
         assertEquals(current.favourites, read.favourites)
@@ -212,5 +260,44 @@ class SettingsBackupTest {
         assertEquals(ShellPreferenceDefaults.HOME_START_TAB, current.homeStartTab)
         assertEquals(ShellPreferenceDefaults.HOME_START_FILTER, current.homeStartFilter)
         assertTrue(current.startUpAnimation)
+    }
+
+    /** Loading screen over games off (Lumen never turns its service on) is backed up; an older backup keeps it as set. */
+    @Test
+    fun theLoadingScreenOptOutIsBackedUp() {
+        assertTrue(current.loadingScreen)
+        val off = current.copy(loadingScreen = false)
+        assertEquals(off, SettingsBackup.fromJson(off.toJson(), current))
+        assertEquals(off, SettingsBackup.fromJson("""{"lumenBackup":1,"shell":{},"ui":{}}""", off))
+        val d = ShellPreferenceDefaults
+        val changed = dev.odinportal.lumen.home.screens.changedSettings(
+            UiSettings(), null, d.SWAP_CONFIRM_BACK, d.INTERFACE_SOUNDS, d.SOUND_VOLUME, d.TRAILER_SOUND, null, d.GAME_SONGS,
+            d.SONGS_WITHOUT_TRAILERS, d.MUSIC_VOLUME, d.SPOTLIGHT_ORDER, d.BATTERY_SAVER, d.REFRESH_POLICY, d.HOME_MODE,
+            loadingScreen = false,
+        )
+        assertEquals(setOf("launch_cover"), changed)
+    }
+
+    /** Play history rides along in the file; an older file without it restores no sessions and still reads. */
+    @Test
+    fun playHistoryIsBackedUpAndAnOlderBackupHasNone() {
+        val sessions = listOf(
+            BackedUpSession("android:com.a", "com.a", "ANDROID_NATIVE", 1_000, 61_000, "USAGE_STATS"),
+            BackedUpSession("rom:snes:zelda", "com.retroarch", "EMULATION", 100_000, 160_000, null),
+        )
+        val saved = current.copy(playHistory = sessions)
+        assertEquals(sessions, SettingsBackup.fromJson(saved.toJson(), current).playHistory)
+        assertFalse(current.toJson().contains("playHistory"))
+        val older = """{"lumenBackup":1,"shell":{"soundVolume":20}}"""
+        val read = SettingsBackup.fromJson(older, current.copy(playHistory = sessions))
+        assertEquals(emptyList<BackedUpSession>(), read.playHistory)
+        assertEquals(20, read.soundVolume)
+    }
+
+    @Test
+    fun brokenPlaySessionsInAFileAreSkipped() {
+        val text = """{"lumenBackup":1,"playHistory":[{"game":"","start":5,"end":9},{"game":"g","start":9,"end":5},{"game":"g"},"x",
+            {"game":"g","package":"p","source":"S","start":10,"end":20}]}"""
+        assertEquals(listOf(BackedUpSession("g", "p", "S", 10, 20, null)), SettingsBackup.fromJson(text, current).playHistory)
     }
 }

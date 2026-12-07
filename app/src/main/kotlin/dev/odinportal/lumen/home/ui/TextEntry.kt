@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -141,13 +140,13 @@ fun rememberTextEntry(onKeyboardToggled: () -> Unit = {}): TextEntry {
 fun FieldFrame(k: Float, active: Boolean, modifier: Modifier = Modifier, searchIcon: Boolean = true, content: @Composable BoxScope.() -> Unit) {
     val colors = Lumen.colors
     val scale = Lumen.scale
-    val shape = RoundedCornerShape((34f * k).su)
+    val shape = Lumen.shapes.settingsRow
     Box(
         modifier
             .width(760.su)
             .height((68f * k).su)
             .background(colors.inkAt(0.1f), shape)
-            .border(scale.strokeDp(2f), if (active) colors.focus else Color.Transparent, shape)
+            .focusGlow(active, fill = false)
             .padding(horizontal = 26.su),
         contentAlignment = Alignment.CenterStart,
     ) {

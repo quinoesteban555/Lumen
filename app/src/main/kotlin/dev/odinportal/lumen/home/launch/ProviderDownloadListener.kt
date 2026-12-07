@@ -17,13 +17,15 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * GameNative has no download API, so Lumen reads the progress it shows in its own notification ("Downloading <game> ·
  * 45%", GameNative's `NotificationHelper.trackDownload`), with the user's notification access. Only GameNative's
- * notifications are looked at; nothing is kept.
+ * notifications are looked at; nothing is kept but the appid of a game whose download finished ([GameNativeDownloadTracker],
+ * then [GameNativeDetector.downloadFinished]).
  */
 class ProviderDownloadListener : NotificationListenerService() {
     override fun onListenerConnected() = refresh()
 
     override fun onListenerDisconnected() {
         downloads.value = emptyList()
+        tracker.reset()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {
@@ -41,19 +43,25 @@ class ProviderDownloadListener : NotificationListenerService() {
             LumenLog.w("LumenDownloads", "Notification access went away", e.message)
             emptyArray()
         }
-        downloads.value = active.filter { it.packageName == Integrations.GAMENATIVE_PACKAGE }
-            .mapNotNull { parse(it.notification) }
-            .distinctBy { it.title }
+        val gameNative = active.filter { it.packageName == Integrations.GAMENATIVE_PACKAGE }
+        downloads.value = gameNative.mapNotNull { parse(it.notification) }.distinctBy { it.title }
+        val finished = tracker.update(
+            gameNative.map { GameNativeDownloadTracker.Shown(it.key, it.notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()) },
+        )
+        if (finished.isNotEmpty()) {
+            val detector = dev.odinportal.lumen.home.LumenApp.graph(this).gameNativeDetector
+            finished.forEach(detector::downloadFinished)
+        }
     }
 
     companion object {
         private val downloads = MutableStateFlow<List<ProviderDownload>>(emptyList())
-        private val DOWNLOADING = Regex("^Downloading (.+) · (\\d{1,3})%$")
+        private val tracker = GameNativeDownloadTracker()
 
         internal fun parse(notification: Notification): ProviderDownload? {
             val text = notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: return null
-            val match = DOWNLOADING.find(text.trim()) ?: return null
-            return ProviderDownload(match.groupValues[1], match.groupValues[2].toInt().coerceIn(0, 100))
+            val (title, percent) = GameNativeDownloadTracker.progress(text) ?: return null
+            return ProviderDownload(title, percent)
         }
 
         fun ports(context: Context): GameDownloads = object : GameDownloads {

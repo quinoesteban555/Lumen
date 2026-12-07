@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -36,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.odinportal.lumen.core.metadata.ArtServer
+import dev.odinportal.lumen.home.ui.focusGlow
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Hint
@@ -189,7 +191,8 @@ fun ArtworkServerScreen(controller: ShellController, entry: BackStackEntry) {
                 Modifier
                     .fillMaxWidth()
                     .background(colors.glass70, shapes.settingsRow)
-                    .border(Lumen.strokes.focusBorder, if (fieldFocused) colors.focus else colors.ink15, shapes.settingsRow)
+                    .border(Lumen.strokes.focusBorder, if (fieldFocused) Color.Transparent else colors.ink15, shapes.settingsRow)
+                    .focusGlow(fieldFocused, fill = false)
                     .padding(horizontal = LumenSpacing.S26.su, vertical = LumenSpacing.S22.su),
             ) {
                 BasicTextField(

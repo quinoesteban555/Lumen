@@ -166,7 +166,9 @@ class TranslucentMenuLookTest {
         shell.preferences.setHomeMode(HomeMode.SPOTLIGHT)
         val controller = ShellController(shell.deps, startWithOnboarding = false)
         start(shell, controller)
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // the menu's profile item opens it (no avatar in the top bar): Start, Left from Achievements to it, A
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_LEFT) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         settle()
         val screen = compose.onNodeWithTag(ROOT).captureToImage().asAndroidBitmap()
@@ -249,7 +251,7 @@ class TranslucentMenuLookTest {
         .firstNotNullOfOrNull { it.config.getOrNull(SemanticsProperties.TestTag) }
 
     /**
-     * A Settings dropdown (Games > Store start tab) sits over its own rows: the controls under it (the focused row's outline,
+     * A Settings dropdown (Store > Store start tab) sits over its own rows: the controls under it (the focused row's outline,
      * the Store trailers switch) don't show through its glass.
      */
     @Test
@@ -272,14 +274,14 @@ class TranslucentMenuLookTest {
         }
     }
 
-    /** Opens Games > Store opens on and returns the screen and a column near the list's right edge, past the words. */
+    /** Opens Store > Store opens on and returns the screen and a column near the list's right edge, past the words. */
     private fun settingsChoice(name: String): Pair<Bitmap, List<Int>> {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val shell = FakeShell(games = listOf(fakeGame(1)), scope = scope, store = offlineStore(scope))
         val controller = ShellController(shell.deps, startWithOnboarding = false)
         controller.navigate(Destination.Settings)
         start(shell, controller)
-        repeat(12) { if (focusedTag() != SettingsGroup.GAMES.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(12) { if (focusedTag() != SettingsGroup.STORE.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         repeat(40) { if (focusedTag() != SettingsKeys.STORE_START_TAB) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -289,9 +291,10 @@ class TranslucentMenuLookTest {
         val root = compose.onNodeWithTag(ROOT).fetchSemanticsNode().positionInRoot
         val list = compose.onNodeWithTag(ChoiceListKeys.LIST).fetchSemanticsNode()
         val second = compose.onNodeWithTag(ChoiceListKeys.option(1)).fetchSemanticsNode()
-        // a column near the list's right edge, below the first (focused) option, past every option's words
+        // a column near the list's right edge, below the first (focused) option and its outline, past every option's words
         val x = (list.positionInRoot.x + list.size.width - root.x).toInt() - 50
-        val top = (second.positionInRoot.y - root.y).toInt()
+        // (from the second option's middle: the focused option's gliding outline reaches past its own row)
+        val top = (second.positionInRoot.y + second.size.height / 2 - root.y).toInt()
         val bottom = (list.positionInRoot.y + list.size.height - root.y).toInt() - 16
         return screen to (top until bottom).map { screen.getPixel(x, it) }
     }

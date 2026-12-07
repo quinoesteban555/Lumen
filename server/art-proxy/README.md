@@ -43,11 +43,11 @@ You need Node.js 18 or newer on your PC (`node --version`).
    curl -H "X-Lumen-Client: 1" https://lumen-art.<your-account>.workers.dev/api/v2/games/steam/2062430
    ```
 6. Put the address into Lumen, either:
-   - on the device: Settings > Look > Art > Artwork server, enter or paste the address, Save; or
+   - on the device: Settings > Art and Downloads > Art > Artwork server, enter or paste the address, Save; or
    - in a build, so it ships configured: `./gradlew :app:assembleRelease -Plumen.artServerUrl=https://lumen-art.<your-account>.workers.dev`
      (or the line `lumen.artServerUrl=https://...` in `~/.gradle/gradle.properties`). Players can still set their own.
 
-A player's own SteamGridDB key (Settings > Look > Art) always wins over the server.
+A player's own SteamGridDB key (Settings > Art and Downloads > Art) always wins over the server.
 
 Optional: Cloudflare's rate limiting binding gives a limit shared by all isolates in a location (the built-in one counts
 per isolate). Uncomment the `[[ratelimits]]` block in `wrangler.toml` (Wrangler 4.36 or newer) and deploy again.

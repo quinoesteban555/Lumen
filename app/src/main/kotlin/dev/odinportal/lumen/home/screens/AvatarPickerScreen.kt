@@ -131,9 +131,9 @@ fun AvatarPickerScreen(controller: ShellController, entry: BackStackEntry, profi
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: java.io.IOException) {
-                controller.showNotice("Couldn't use that picture", e.message ?: "It couldn't be read.")
+                controller.showNotice("Couldn't read the picture", "")
             } catch (e: SecurityException) {
-                controller.showNotice("Couldn't use that picture", "Lumen isn't allowed to read it. Try another one.")
+                controller.showNotice("Couldn't read the picture", "")
             }
         }
     }
@@ -145,17 +145,17 @@ fun AvatarPickerScreen(controller: ShellController, entry: BackStackEntry, profi
                     addPicture(avatars.keep(uri))
                 } else {
                     val picture = avatars.prepareFraming(uri)
-                    if (picture == null) controller.showNotice("Couldn't use that picture", "It couldn't be read. Try another one.") else framing = picture
+                    if (picture == null) controller.showNotice("Couldn't read the picture", "") else framing = picture
                 }
             }
         }
-        if (!opened) controller.showNotice("Couldn't open your pictures", "This device has no screen for choosing pictures.")
+        if (!opened) controller.showNotice("No picture picker", "")
     }
 
     fun askRemove(at: Int) {
         val path = choices.getOrNull(at)?.avatar ?: return
         if (manager.usesAvatar(path)) {
-            controller.showNotice("This picture is in use", "A profile shows it. Pick another one for them first.")
+            controller.showNotice("Picture in use", "")
             return
         }
         controller.openDialog(
@@ -173,7 +173,7 @@ fun AvatarPickerScreen(controller: ShellController, entry: BackStackEntry, profi
                             choices.removeAt(at)
                             index = minOf(at, choices.lastIndex)
                         } else {
-                            controller.showNotice("Couldn't remove the picture", "Try again.")
+                            controller.showNotice("Couldn't remove the picture", "")
                         }
                     }
                 },

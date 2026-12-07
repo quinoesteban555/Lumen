@@ -171,7 +171,7 @@ class FakeLibraryRepository(initial: List<GameEntry>) : LibraryRepository, Libra
     /** Installed emulator packages by system id. */
     val installedEmulatorsBySystem = mutableMapOf<String, List<String>>()
 
-    override fun installedEmulators(systemId: String): List<String> = installedEmulatorsBySystem[systemId].orEmpty()
+    override fun installedEmulators(systemId: String, fileName: String?): List<String> = installedEmulatorsBySystem[systemId].orEmpty()
 
     override suspend fun setSystemEmulator(systemId: String, packageName: String?) {
         emulators.value = emulators.value.withSystem(systemId, packageName)
@@ -279,7 +279,8 @@ class FakeCapabilityProbe : CapabilityProbe {
 }
 
 class FakePrivilegedGateway : PrivilegedGateway {
-    override val state: StateFlow<PrivilegedState> = MutableStateFlow(PrivilegedState.NotInstalled)
+    val mutableState = MutableStateFlow<PrivilegedState>(PrivilegedState.NotInstalled)
+    override val state: StateFlow<PrivilegedState> = mutableState
     override fun start() = Unit
     override fun requestPermission() = Unit
     override suspend fun readSnapshot(): DeviceSnapshot? = null
@@ -289,7 +290,7 @@ class FakePrivilegedGateway : PrivilegedGateway {
 class FakeShellPreferences(swap: Boolean = false, onboardingDone: Boolean = true) : ShellPreferences {
     private val swapState = MutableStateFlow(swap)
     private val onboardingState = MutableStateFlow(onboardingDone)
-    val mode = MutableStateFlow(HomeMode.LIBRARY)
+    val mode = MutableStateFlow(HomeMode.SHELF)
     val sounds = MutableStateFlow(true)
     val volume = MutableStateFlow(100)
     val trailerAudio = MutableStateFlow(false)
@@ -338,8 +339,10 @@ class FakeShellPreferences(swap: Boolean = false, onboardingDone: Boolean = true
     override fun setOnboardingDone() {
         onboardingState.value = true
     }
+    override var otherHomeMode: HomeMode = HomeMode.SHELF
     override fun setHomeMode(mode: HomeMode) {
         this.mode.value = mode
+        if (mode != HomeMode.SPOTLIGHT) otherHomeMode = mode
     }
     override fun setInterfaceSounds(enabled: Boolean) {
         sounds.value = enabled
@@ -385,6 +388,11 @@ class FakeShellPreferences(swap: Boolean = false, onboardingDone: Boolean = true
     override val lastHomeTab: StateFlow<String> = lastTab
     override val homeStartFilter: StateFlow<String> = startFilter
     override val startUpAnimation: StateFlow<Boolean> = intro
+    val cover = MutableStateFlow(true)
+    override val loadingScreen: StateFlow<Boolean> = cover
+    override fun setLoadingScreen(enabled: Boolean) {
+        cover.value = enabled
+    }
     override fun setHomeStartTab(tab: String) {
         startTab.value = tab
     }
@@ -548,6 +556,12 @@ class FakeDeviceControls(var power: Boolean = true) : dev.odinportal.lumen.home.
 }
 
 class FakeSystemActions : SystemActions {
+    var screenIsOn = true
+    val keptAwake = mutableListOf<Boolean>()
+    override fun screenOn(): Boolean = screenIsOn
+    override fun keepDownloadingAsleep(on: Boolean) {
+        keptAwake += on
+    }
     var usageAccessOpened = 0
     var homeSettingsOpened = 0
     var usageAccessGranted = false
@@ -675,6 +689,7 @@ class FakeShell(
     val retro: dev.odinportal.lumen.core.retro.RetroAchievements = dev.odinportal.lumen.core.retro.NoRetroAchievements,
     val gameNativeCompat: FakeGameNativeCompat = FakeGameNativeCompat(),
     val pcHosts: dev.odinportal.lumen.core.pchost.PcHosts = dev.odinportal.lumen.core.pchost.NoPcHosts,
+    val gameNativeDetection: dev.odinportal.lumen.home.shell.GameNativeDetection = dev.odinportal.lumen.home.shell.NoGameNativeDetection,
 ) {
     val systemActions = FakeSystemActions()
     val library = FakeLibraryRepository(games)
@@ -682,6 +697,7 @@ class FakeShell(
     val launcher = FakeGameLauncher()
     val settings = FakeUiSettingsRepository()
     val preferences = FakeShellPreferences()
+    val privileged = FakePrivilegedGateway()
     val sounds = FakeSoundPlayer()
     var now = 0L
     val deps = ShellDependencies(
@@ -696,7 +712,7 @@ class FakeShell(
         uiSettingsRepository = settings,
         uiSettings = settings.state,
         capabilityProbe = capabilityProbe,
-        privileged = FakePrivilegedGateway(),
+        privileged = privileged,
         preferences = preferences,
         homeAlias = FakeHomeAlias(),
         systemActions = systemActions,
@@ -728,6 +744,7 @@ class FakeShell(
         retro = retro,
         gameNativeCompat = gameNativeCompat,
         pcHosts = pcHosts,
+        gameNativeDetection = gameNativeDetection,
     )
 }
 

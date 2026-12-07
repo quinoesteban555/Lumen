@@ -15,7 +15,7 @@ object LaunchIntents {
         val intent = when (game.source) {
             GameSource.ANDROID_NATIVE -> nativeIntent(game, packageManager)
             GameSource.GAMENATIVE -> gameNativeIntent(game)
-            GameSource.MOONLIGHT -> moonlightIntent(game)
+            GameSource.MOONLIGHT -> moonlightIntent(game, packageManager)
             GameSource.DROIDDECK -> droidDeckIntent(game)
             GameSource.EMULATION -> emulationIntent(game, packageManager)
         }
@@ -64,7 +64,16 @@ object LaunchIntents {
             .putExtra(Integrations.GAMENATIVE_EXTRA_GAME_SOURCE, gameSource)
     }
 
-    private fun moonlightIntent(game: GameEntry): Intent {
+    /**
+     * The streaming client for [game]: the one it was found with while it is installed, else the one installed now
+     * (Moonlight swapped for Artemis, [Integrations.MOONLIGHT_CLIENTS]).
+     */
+    private fun moonlightClientFor(game: GameEntry, packageManager: PackageManager?): String {
+        if (packageManager == null || Integrations.isInstalled(packageManager, game.packageName)) return game.packageName
+        return Integrations.refreshMoonlightClient(packageManager)
+    }
+
+    private fun moonlightIntent(game: GameEntry, packageManager: PackageManager?): Intent {
         val extras = game.launchExtras
         val uuid = extras[Integrations.MOONLIGHT_EXTRA_UUID]
         val name = extras[Integrations.MOONLIGHT_EXTRA_NAME]
@@ -74,7 +83,7 @@ object LaunchIntents {
         require(!appId.isNullOrBlank() || !appName.isNullOrBlank()) { "${game.title} has no Moonlight app" }
 
         val intent = Intent(Intent.ACTION_VIEW)
-            .setComponent(ComponentName(game.packageName, Integrations.MOONLIGHT_TRAMPOLINE))
+            .setComponent(ComponentName(moonlightClientFor(game, packageManager), Integrations.MOONLIGHT_TRAMPOLINE))
             .putExtra(Integrations.MOONLIGHT_EXTRA_HDR, extras[Integrations.MOONLIGHT_EXTRA_HDR].toBoolean())
         if (!uuid.isNullOrBlank()) intent.putExtra(Integrations.MOONLIGHT_EXTRA_UUID, uuid)
         if (!name.isNullOrBlank()) intent.putExtra(Integrations.MOONLIGHT_EXTRA_NAME, name)
@@ -97,7 +106,12 @@ object LaunchIntents {
         val system = requireNotNull(Emulation.system(requireExtra(game, Emulation.EXTRA_SYSTEM))) { "${game.title} is for a system Lumen doesn't know" }
         // the one discovery chose (the player's pick or the first installed), while it's still installed
         val emulator = packageManager?.let { pm ->
-            Emulation.resolveEmulator(system, { Integrations.isInstalled(pm, it) }, game.launchExtras[Emulation.EXTRA_EMULATOR])
+            Emulation.resolveEmulator(
+                system,
+                { Integrations.isInstalled(pm, it) },
+                game.launchExtras[Emulation.EXTRA_EMULATOR],
+                fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]),
+            )
         }
         requireNotNull(emulator) {
             "No emulator for ${system.name} is installed. Install " + system.emulators.map { Emulation.emulatorName(it.packageName) }.distinct().joinToString(" or ") + "."

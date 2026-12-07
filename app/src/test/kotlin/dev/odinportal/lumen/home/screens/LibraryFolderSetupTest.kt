@@ -5,6 +5,7 @@ import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
@@ -84,16 +85,29 @@ class LibraryFolderSetupTest {
 
     @Test
     fun aGrantedLibraryFolderIsUsedWithoutThePicker() {
-        start(installed = setOf(GameSource.GAMENATIVE), steam = signedIn, prepare = { library.library.value = lumen })
+        start(installed = setOf(GameSource.DROIDDECK), steam = signedIn, prepare = { library.library.value = lumen })
         press(KeyEvent.KEYCODE_BUTTON_L1)
         compose.onNodeWithTag(HomeKeys.EMPTY_ACTION).assertIsFocused()
-        // the empty tab's Set up is the Game sources screen, focused on the card that needs something: GameNative
+        // the empty tab's Set up is the Game sources screen, focused on the card that needs something: DroidDeck
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(Destination.GameSources, controller.navigator.current.destination)
-        compose.onNodeWithTag(GameSourcesKeys.card(GameSourcesKeys.GAMENATIVE)).assertIsSelected()
+        compose.onNodeWithTag(GameSourcesKeys.card(GameSourcesKeys.DROIDDECK)).assertIsSelected()
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(0, shell.folderPicker.opened)
-        assertEquals("$lumen/document/gamenative", shell.library.folder.value)
+        assertEquals("$lumen/document/droiddeck", shell.library.droidDeck.value)
+    }
+
+    /** Lumen finds GameNative's installed games itself: its empty tab asks for no folder, it opens GameNative. */
+    @Test
+    fun anEmptyGameNativeTabNeedsNoFolder() {
+        start(installed = setOf(GameSource.GAMENATIVE), steam = signedIn)
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        compose.onNodeWithTag(HomeKeys.EMPTY_ACTION).assertIsFocused()
+        compose.onAllNodesWithText("Open GameNative").onFirst().assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf("test.gamenative"), shell.systemActions.openedApps)
+        assertEquals(0, shell.folderPicker.opened)
+        assertEquals(null, shell.library.folder.value)
     }
 
     @Test
@@ -157,17 +171,17 @@ class LibraryFolderSetupTest {
 
     @Test
     fun setupCheckOpensGameSourcesAndTurnsSetOnceConnected() {
-        start(installed = setOf(GameSource.GAMENATIVE), steam = signedIn, destination = Destination.SetupCheck)
+        start(installed = setOf(GameSource.DROIDDECK), steam = signedIn, destination = Destination.SetupCheck)
         shell.folderPicker.result = lumen
         compose.onNodeWithTag(SetupKeys.card("folders")).assertExists()
         compose.onAllNodesWithText("NOT SET").onFirst().assertExists()
-        // first focus is the first card that needs something: Game sources (Steam is signed in)
+        // first focus is the first card that needs something: Game sources
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(Destination.GameSources, controller.navigator.current.destination)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(lumen, shell.library.library.value)
-        // GameNative exports: the source is connected, and back on the setup check the card is set
-        compose.runOnUiThread { shell.library.replaceAll(listOf(fakeGame(1), fakeGame(2, GameSource.GAMENATIVE))) }
+        // DroidDeck exports: the source is connected, and back on the setup check the card is set
+        compose.runOnUiThread { shell.library.replaceAll(listOf(fakeGame(1), fakeGame(2, GameSource.DROIDDECK))) }
         press(KeyEvent.KEYCODE_BUTTON_B)
         assertEquals(Destination.SetupCheck, controller.navigator.current.destination)
         compose.onNodeWithText("✓ SET").assertExists()
@@ -184,5 +198,13 @@ class LibraryFolderSetupTest {
         })
         compose.onNodeWithTag(SetupKeys.card("folders")).assertExists()
         compose.onNodeWithText("✓ SET").assertExists()
+    }
+
+    /** GameNative alone needs no folder: the setup check's Game sources card is set from the start. */
+    @Test
+    fun setupCheckNeedsNoFolderForGameNative() {
+        start(installed = setOf(GameSource.GAMENATIVE), steam = signedIn, destination = Destination.SetupCheck)
+        compose.onNodeWithTag(SetupKeys.card("folders")).assertExists()
+        compose.onAllNodesWithText("NOT SET").assertCountEquals(0)
     }
 }
