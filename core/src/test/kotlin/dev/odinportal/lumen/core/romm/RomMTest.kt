@@ -134,6 +134,31 @@ class RomMTest {
     }
 
     @Test
+    fun aROMsFolderLumenCanOnlyReadIsCalledOutBeforeTheServerIsAsked() = kotlinx.coroutines.runBlocking {
+        // a folder picked before RomM kept read access only: every write was refused (user, 2026-12-08)
+        val stored = mutableMapOf<String, dev.odinportal.lumen.core.metadata.Sealed>()
+        val store = RomMStore(
+            object : dev.odinportal.lumen.core.metadata.SecretCipher {
+                override fun encrypt(plaintext: ByteArray) = dev.odinportal.lumen.core.metadata.Sealed(ByteArray(0), plaintext)
+                override fun decrypt(sealed: dev.odinportal.lumen.core.metadata.Sealed) = sealed.ciphertext
+            },
+            object : dev.odinportal.lumen.core.metadata.SealedStorage {
+                override suspend fun read(name: String) = stored[name]
+                override suspend fun write(name: String, sealed: dev.odinportal.lumen.core.metadata.Sealed?) {
+                    if (sealed == null) stored.remove(name) else stored[name] = sealed
+                }
+            },
+        )
+        store.save(RomMConfig("http://192.168.1.50:8080", "player", "secret"))
+        var asked = 0
+        val library = RomMLibrary(org.robolectric.RuntimeEnvironment.getApplication(), store) { asked++; throw RomMException("The server didn't answer.") }
+        val tree = "content://com.android.externalstorage.documents/tree/A60D-BCE9%3AROMs"
+        assertEquals(RomMLibrary.ROMS_READ_ONLY, library.download(7, "Game.gba", 1, "gba", "Game", tree))
+        assertEquals(0, asked)
+        assertNull(library.state.value.downloading)
+    }
+
+    @Test
     fun aPicturesCacheStampWithASpaceStillMakesARequest() {
         // RomM 4's covers end in `?ts=<updated_at>`, which has a space
         assertEquals(

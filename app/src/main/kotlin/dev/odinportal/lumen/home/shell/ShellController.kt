@@ -2087,7 +2087,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 showNotice(game.title, "Downloaded", NoticeKind.DONE, art = tileArtOf(game))
                 refreshLibrary()
             } else {
-                showNotice(game.title, "Couldn't download", art = tileArtOf(game))
+                dev.odinportal.lumen.core.diagnostics.LumenLog.w("LumenRomM", "Couldn't download", failure)
+                // why, so the player can act on it (no ROMs folder, the server refused)
+                showNotice(game.title, failure, art = tileArtOf(game))
             }
         }
     }

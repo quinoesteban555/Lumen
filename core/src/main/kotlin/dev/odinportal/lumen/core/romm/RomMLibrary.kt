@@ -183,6 +183,11 @@ class RomMLibrary(
             val system = Emulation.system(systemId) ?: return@withContext "Lumen doesn't play $systemId games."
             val resolver = context.contentResolver
             val treeUri = SafLocation.grantUri(tree)
+            // a folder picked when Lumen only read it (before RomM): Android refuses every write, so say so up front
+            if (resolver.persistedUriPermissions.none { it.uri == treeUri && it.isWritePermission }) {
+                LumenLog.w(TAG, "The ROMs folder is read-only", treeUri)
+                return@withContext ROMS_READ_ONLY
+            }
             val rootId = SafLocation.documentId(tree)
             val partialName = "$fileName.part"
             var partial: Uri? = null
@@ -224,9 +229,14 @@ class RomMLibrary(
                 partial = null
                 null
             } catch (e: SecurityException) {
+                LumenLog.w(TAG, "Download refused by the ROMs folder", e.message)
                 "Lumen can't save in your ROMs folder. Choose it again in Game sources."
             } catch (e: IOException) {
+                LumenLog.w(TAG, "Download failed", "${e.javaClass.simpleName}: ${e.message}")
                 e.message ?: "The download stopped."
+            } catch (e: RuntimeException) {
+                LumenLog.w(TAG, "Download failed", "${e.javaClass.simpleName}: ${e.message}")
+                "The download stopped."
             } finally {
                 partial?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
                 mutable.update { it.copy(downloading = null, progress = 0f) }
@@ -286,7 +296,8 @@ class RomMLibrary(
     private fun serverKey(address: String): String =
         MessageDigest.getInstance("SHA-256").digest(address.lowercase().toByteArray()).take(4).joinToString("") { "%02x".format(it) }
 
-    private companion object {
-        const val TAG = "LumenRomM"
+    companion object {
+        private const val TAG = "LumenRomM"
+        const val ROMS_READ_ONLY = "Lumen can only read your ROMs folder. Choose it again in Game sources to save games there."
     }
 }

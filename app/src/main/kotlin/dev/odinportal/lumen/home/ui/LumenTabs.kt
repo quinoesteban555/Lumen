@@ -10,6 +10,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -84,7 +89,15 @@ fun LumenTabs(
             barW.animateTo(barWidth, tween(220, easing = LumenEasing.CubicOut))
         }
     }
-    Box(modifier) {
+    // a strip wider than its room scrolls (the RomM tab has a tab per console): the chosen tab is always in view
+    val scroll = rememberScrollState()
+    var viewport by remember { mutableIntStateOf(0) }
+    LaunchedEffect(target, viewport) {
+        val (x, w) = target ?: return@LaunchedEffect
+        if (viewport <= 0) return@LaunchedEffect
+        scroll.animateScrollTo(tabScrollFor(x, w, viewport.toFloat(), scroll.maxValue), tween(220, easing = LumenEasing.CubicOut))
+    }
+    Box(modifier.onSizeChanged { viewport = it.width }.horizontalScroll(scroll)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             labels.forEachIndexed { i, label ->
                 val on = i == selected
@@ -179,6 +192,10 @@ private fun PillTabs(labels: List<String>, selected: Int, modifier: Modifier, fl
 /** A tab under the finger: [onTap] gets its index. */
 private fun Modifier.tabTap(index: Int, onTap: ((Int) -> Unit)?): Modifier =
     if (onTap == null) this else testTag(tabTag(index)).pointerInput(index, onTap) { detectTapGestures { onTap(index) } }
+
+/** Where the strip scrolls to so the tab at [x] wide [w] sits mid-view in [viewport] (0 when every tab fits). */
+internal fun tabScrollFor(x: Float, w: Float, viewport: Float, max: Int): Int =
+    (x + w / 2f - viewport / 2f).toInt().coerceIn(0, max.coerceAtLeast(0))
 
 /** A tab's test tag (touch tests). */
 fun tabTag(index: Int): String = "tabs:$index"
