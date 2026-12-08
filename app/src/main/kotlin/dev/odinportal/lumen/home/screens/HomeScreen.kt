@@ -1226,6 +1226,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                 shelves = shelves,
                 shelfSelection = shelfSelection,
                 onShelfOpen = ::openShelf,
+                cards = tab == SourceTab.ROMM,
             )
             HomeMode.ART_BOOK -> ArtBookMode(
                 artEntries,

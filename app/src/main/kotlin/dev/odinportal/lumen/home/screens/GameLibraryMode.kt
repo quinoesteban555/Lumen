@@ -167,6 +167,8 @@ internal fun LibraryGridContent(
     shelves: List<RomMShelf>? = null,
     shelfSelection: androidx.compose.runtime.MutableState<String?> = remember { mutableStateOf(null) },
     onShelfOpen: (RomMShelf) -> Unit = {},
+    /** Spotlight's card look for the games (the RomM tab): round corners, the art never dimmed. */
+    cards: Boolean = false,
 ) {
     val scale = Lumen.scale
     val colors = Lumen.colors
@@ -305,6 +307,7 @@ internal fun LibraryGridContent(
                             dimNotInstalled = settings.dimNotInstalled,
                             sourcePackage = if (mixedSources) controller.deps.sourceApps.packageName(game.entry.source) else null,
                             sourceBadge = mixedSources,
+                            card = cards,
                         )
                     }
                 }
@@ -395,12 +398,14 @@ private fun LibraryTile(
     dimNotInstalled: Boolean = true,
     sourcePackage: String? = null,
     sourceBadge: Boolean = false,
+    card: Boolean = false,
 ) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val scale = Lumen.scale
     val motion = Lumen.motion
     var focused by remember { mutableStateOf(false) }
+    val look = if (card) remember(scale) { cardLook(scale) } else null
     // the name fades and rises in when focus lands and fades out when it leaves (user, 2026-12-07: it popped)
     val captionState = animateFloatAsState(
         when (names) {
@@ -418,7 +423,8 @@ private fun LibraryTile(
     Box(
         Modifier
             .size(tileSu.su)
-            .glideTarget(glide, game.id, focused)
+            .glideTarget(glide, game.id, focused, look)
+            .then(if (card) Modifier.clip(Lumen.shapes.spotlightCardFace) else Modifier)
             .lumenFocusable(
                 focus,
                 HomeKeys.grid(game.id),
@@ -431,7 +437,7 @@ private fun LibraryTile(
             ),
     ) {
         val px = decodePx(scale, tileSu, 1f)
-        val notInstalled = dimNotInstalled && game.entry.installState == InstallState.NOT_INSTALLED
+        val notInstalled = dimNotInstalled && !card && game.entry.installState == InstallState.NOT_INSTALLED
         ArtOrGeneratedCover(
             game,
             game.tileArt,
@@ -616,17 +622,21 @@ internal fun rommShelves(games: List<GameView>): List<RomMShelf> {
     }
 }
 
-/** A console's tile: one of its covers, darkened, under the console's badge, name and how many games. */
+/**
+ * A console's card, as Spotlight's game cards (user, 2026-12-07: "more similar to game cards under emulator"): round
+ * corners, one of its covers in full, the console's badge top-left, and its name and how many games at the foot.
+ */
 @Composable
 private fun ShelfTile(shelf: RomMShelf, tileSu: Float, focus: ScreenFocus, glide: GlideHighlight, onActivate: () -> Unit, onFocused: () -> Unit) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val scale = Lumen.scale
     var focused by remember { mutableStateOf(false) }
+    val look = remember(scale) { cardLook(scale) }
     Box(
         Modifier
             .size(tileSu.su)
-            .glideTarget(glide, shelf.systemId, focused)
+            .glideTarget(glide, shelf.systemId, focused, look)
             .lumenFocusable(
                 focus,
                 HomeKeys.shelf(shelf.systemId),
@@ -639,17 +649,30 @@ private fun ShelfTile(shelf: RomMShelf, tileSu: Float, focus: ScreenFocus, glide
             ),
     ) {
         val px = decodePx(scale, tileSu, 1f)
-        val face = Modifier.fillMaxSize().clip(Lumen.shapes.tileFace)
-        shelf.cover?.let { ArtOrGeneratedCover(it, it.tileArt, face, px, px) }
-        Box(face.background(colors.scrimAt(SHELF_SHADE)))
-        Column(
-            Modifier.align(Alignment.Center).padding(horizontal = LumenSpacing.S16.su),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            dev.odinportal.lumen.home.ui.systemBadge(shelf.systemId)?.let { dev.odinportal.lumen.home.ui.SystemStatLogo(it, SHELF_BADGE_SU) }
-            Spacer(Modifier.height(LumenSpacing.S10.su))
-            LText(shelf.name, type.bodyStrong, maxLines = 2, color = colors.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-            LText(gamesLabel(shelf.count), type.bodySmall, color = colors.ink70)
+        val shape = Lumen.shapes.spotlightCardFace
+        Box(Modifier.fillMaxSize().clip(shape).background(colors.glass86)) {
+            shelf.cover?.let { ArtOrGeneratedCover(it, it.tileArt, Modifier.fillMaxSize(), px, px) }
+            dev.odinportal.lumen.home.ui.systemBadge(shelf.systemId)?.let { badge ->
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(TILE_BADGE_INSET_SU.su)
+                        .background(colors.scrimAt(SHELF_BADGE_SHADE), Lumen.shapes.pill)
+                        .padding(horizontal = LumenSpacing.S10.su, vertical = LumenSpacing.S6.su),
+                ) {
+                    dev.odinportal.lumen.home.ui.SystemStatLogo(badge, SHELF_BADGE_SU)
+                }
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, colors.scrimAt(TILE_SHADE))))
+                    .padding(start = LumenSpacing.S16.su, end = LumenSpacing.S16.su, top = LABEL_FADE_SU.su, bottom = LumenSpacing.S14.su),
+            ) {
+                LText(shelf.name, type.bodyStrong, maxLines = 2, color = colors.ink)
+                LText(gamesLabel(shelf.count), type.bodySmall, color = colors.ink70)
+            }
         }
     }
 }
@@ -671,5 +694,9 @@ private fun ShelfHeader(shelf: RomMShelf?) {
     }
 }
 
-private const val SHELF_SHADE = 0.62f
-private const val SHELF_BADGE_SU = 40f
+/** The focus outline round a card: Spotlight's corner. */
+private fun cardLook(scale: dev.odinportal.lumen.home.theme.LumenScale) =
+    dev.odinportal.lumen.home.ui.GlideLook(cornerPx = scale.px(dev.odinportal.lumen.home.theme.LumenShapes.SPOTLIGHT_CARD_SU))
+
+private const val SHELF_BADGE_SHADE = 0.6f
+private const val SHELF_BADGE_SU = 24f
