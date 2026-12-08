@@ -231,7 +231,7 @@ class AppGraph(private val app: Application) {
         uiSettingsRepository.mediaDownloads.stateIn(mainScope, SharingStarted.Eagerly, null)
     }
     val metadataRepository: SteamMetadataRepository by lazy {
-        SteamMetadataRepository(app, database, libraryRepository, backgroundScope, mediaDownloads, artServerDefault = BuildConfig.ART_SERVER_URL, gameInfoServer = BuildConfig.GAME_INFO_SERVER_URL)
+        SteamMetadataRepository(app, database, libraryRepository, backgroundScope, mediaDownloads, artServerDefault = BuildConfig.ART_SERVER_URL, gameInfoServer = BuildConfig.GAME_INFO_SERVER_URL, romm = romm)
     }
     val artworkKeys: SteamGridDbArtworkKeys by lazy { SteamGridDbArtworkKeys(metadataRepository, backgroundScope, BuildConfig.ART_SERVER_URL) }
     val soundPlayer: SoundPoolPlayer by lazy { SoundPoolPlayer(app) }
@@ -296,6 +296,10 @@ class AppGraph(private val app: Application) {
                     romm.connect(address, username, secret).also { if (it == null) libraryRepository.refresh() }
                 override suspend fun disconnect() {
                     romm.disconnect()
+                    libraryRepository.refresh()
+                }
+                override suspend fun setEnabled(enabled: Boolean) {
+                    romm.setEnabled(enabled)
                     libraryRepository.refresh()
                 }
                 override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? {

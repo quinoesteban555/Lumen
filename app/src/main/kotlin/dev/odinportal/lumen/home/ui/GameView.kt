@@ -9,10 +9,14 @@ import dev.odinportal.lumen.home.media.pickTrailerSource
 
 private val LocalSchemes = setOf("file", "content", "android.resource", LumenImages.ICON_SCHEME)
 
-/** [uri] if it names a file on the device (ingest derivatives, provider posters), else null: art is never fetched from the network. */
+/**
+ * [uri] if it names a file on the device (ingest derivatives, provider posters) or a picture on the player's own RomM
+ * server (loaded when shown, [dev.odinportal.lumen.home.images.RomMImageFetcher]), else null: art is never fetched from
+ * the internet.
+ */
 fun localArt(uri: String?): String? {
     if (uri.isNullOrBlank()) return null
-    if (uri.startsWith("/")) return uri
+    if (uri.startsWith("/") || dev.odinportal.lumen.core.romm.RomMApi.isServerImage(uri)) return uri
     val scheme = uri.substringBefore("://", missingDelimiterValue = "")
     return uri.takeIf { scheme in LocalSchemes }
 }

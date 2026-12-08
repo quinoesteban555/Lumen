@@ -82,7 +82,8 @@ object IngestPolicy {
      */
     fun isLogoRetryDue(row: MetadataEntity, now: Long): Boolean {
         if (row.status != MetadataStatus.OK || row.artEvicted || row.logoUri != null) return false
-        if (row.source == null || row.source == MetadataProviders.LOCAL) return false
+        // a RomM game has what its server has: no look elsewhere for a logo or a trailer
+        if (row.source == null || row.source == MetadataProviders.LOCAL || row.source == MetadataProviders.ROMM) return false
         if (row.fetchedAtMillis == ART_PENDING_FETCHED_AT) return false
         return now >= logoRetryAt(row.fetchedAtMillis, row.attempts)
     }
@@ -100,7 +101,8 @@ object IngestPolicy {
      */
     fun isTrailerLookupDue(row: MetadataEntity, trailers: List<Trailer>, now: Long): Boolean {
         if (row.status != MetadataStatus.OK || row.artEvicted) return false
-        if (row.source == null || row.source == MetadataProviders.LOCAL) return false
+        // a RomM game has what its server has: no look elsewhere for a logo or a trailer
+        if (row.source == null || row.source == MetadataProviders.LOCAL || row.source == MetadataProviders.ROMM) return false
         if (trailers.any { it.youtubeId == null }) return false
         return now - row.trailerCheckedAt >= TRAILER_LOOKUP_MS
     }

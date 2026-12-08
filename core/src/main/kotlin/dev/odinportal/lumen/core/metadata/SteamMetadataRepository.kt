@@ -16,6 +16,9 @@ import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.library.LibraryRepository
+import dev.odinportal.lumen.core.romm.RomMApi
+import dev.odinportal.lumen.core.romm.RomMInfo
+import dev.odinportal.lumen.core.romm.RomMMetadataSource
 import dev.odinportal.lumen.core.settings.MediaDownloads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -57,6 +60,9 @@ object MetadataProviders {
     const val IGDB = "igdb"
     const val LOCAL = "local"
     const val NONE = "none"
+
+    /** The user's RomM server: what it already has for its games ([dev.odinportal.lumen.core.romm.RomMMetadataSource]). */
+    const val ROMM = "romm"
 }
 
 /**
@@ -97,6 +103,8 @@ class SteamMetadataRepository(
     private val autoIngest: Boolean = true,
     igdbProvider: (MetadataHttp) -> IgdbProvider = { GameInfoRelay(it, ArtServer.normalize(gameInfoServer), clock = clock) },
     trailerSearchProvider: (MetadataHttp) -> TrailerSearch = { YouTubeTrailerSearch(it) },
+    /** The RomM server's own details and images for its games; null without RomM. */
+    private val romm: RomMMetadataSource? = null,
 ) : MetadataRepository {
     private val gameDao = database.gameDao()
     private val metadataDao = database.metadataDao()
@@ -226,7 +234,9 @@ class SteamMetadataRepository(
             val room = roomForEvicted()
             val known = library.games.value.associateBy { it.id }
             enqueueFront(
-                gameIds.distinct().filter { it != inFlight && known[it]?.let { g -> wanted.covers(g) } != false && isDueFor(rows[it], now, wanted, room) },
+                gameIds.distinct().filter {
+                    it != inFlight && known[it]?.let { g -> wanted.covers(g) && !isRomMLink(g.launchExtras) } != false && isDueFor(rows[it], now, wanted, room)
+                },
                 force = false,
             )
         }
@@ -605,9 +615,14 @@ class SteamMetadataRepository(
         val now = clock()
         val wanted = wanted() ?: return
         val room = roomForEvicted()
-        val due = games
+        // a RomM server's games not on the device are never downloaded: the server's own details, all at once
+        val (remote, local) = games.partition { isRomMLink(it.launchExtras) }
+        linkRomMGames(remote, rows)
+        val due = local
             .filter { wanted.covers(it) }
-            .filter { isDueFor(rows[it.id], now, wanted, room) || IngestPolicy.isStaleStreamHostApp(it.source.name, it.title, rows[it.id]) }
+            .filter {
+                isDueFor(rows[it.id], now, wanted, room) || IngestPolicy.isStaleStreamHostApp(it.source.name, it.title, rows[it.id])
+            }
             .sortedWith(compareByDescending<GameEntry> { it.lastPlayedAtMillis ?: Long.MIN_VALUE })
             .map { it.id }
         // a failure still in its backoff: look again when it ends (only while Lumen stays open)
@@ -619,6 +634,55 @@ class SteamMetadataRepository(
             publishPending()
         }
         wake.trySend(Unit)
+    }
+
+    /** A RomM server's game that isn't on the device (its own entry, not the ROMs folder's copy). */
+    private fun isRomMLink(extras: Map<String, String>): Boolean = romm != null && RomMApi.isRomM(extras)
+
+    /**
+     * Gives the RomM server's games that aren't on the device what the server already sent with its list: the text, and
+     * the addresses of its pictures, which load from the server when shown (nothing is downloaded or stored here, as
+     * NeoStation does). Art an older Lumen downloaded for one goes. Not a game the player matched by hand.
+     */
+    private suspend fun linkRomMGames(games: List<GameEntry>, rows: Map<String, MetadataEntity>) {
+        val source = romm ?: return
+        val now = clock()
+        val linked = mutableListOf<MetadataEntity>()
+        val matches = mutableListOf<MetadataMatchEntity>()
+        for (game in games) {
+            val row = rows[game.id]
+            if (row != null && row.status == MetadataStatus.OK && row.source == MetadataProviders.ROMM) continue
+            if (game.id == inFlight) continue
+            val romId = source.romIdFor(game.source.name, game.launchExtras) ?: continue
+            val info = source.cachedInfo(romId) ?: continue
+            if (row != null && metadataDao.match(game.id)?.manual == true) continue
+            gameDir(game.id).deleteRecursively()
+            linked += MetadataMapping.toEntity(romMLinks(game.id, game.title, info, now), artBytes = 0, trailerCheckedAt = now)
+            matches += MetadataMatchEntity(game.id, MetadataProviders.ROMM, romId.toString(), game.title, manual = false, updatedAt = now)
+        }
+        if (linked.isEmpty()) return
+        metadataDao.upsertAll(linked)
+        metadataDao.upsertMatches(matches)
+    }
+
+    private fun romMLinks(gameId: String, title: String, info: RomMInfo, now: Long): GameMetadata {
+        val cover = info.covers.firstOrNull()
+        return GameMetadata(
+            gameId = gameId,
+            description = info.description,
+            developer = info.developer,
+            publisher = info.publisher,
+            releaseDate = info.releaseDate,
+            genres = info.genres,
+            coverUri = cover,
+            squareUri = cover,
+            heroUri = info.screenshots.firstOrNull() ?: cover,
+            screenshotUris = info.screenshots,
+            screenshotFullUris = info.screenshots,
+            trailers = listOfNotNull(info.youtubeId?.let { Trailer(title, YouTubeTrailers.posterUrl(it), null, null, null, youtubeId = it) }),
+            source = MetadataProviders.ROMM,
+            fetchedAtMillis = now,
+        )
     }
 
     /** The earliest time a failed game of [rows] is due again, or null when none is waiting. */
@@ -811,6 +875,16 @@ class SteamMetadataRepository(
         val wanted = wanted() ?: throw DownloadsStopped()
         val game = gameDao.get(gameId) ?: return
         val existing = metadataDao.get(gameId)
+        // a RomM game not on the device (Refresh in its options too): the server's details again, nothing downloaded
+        if (isRomMLink(game.launchExtras) && metadataDao.match(gameId)?.manual != true) {
+            val romId = romm?.romIdFor(game.source, game.launchExtras) ?: return
+            val info = romm.info(romId) ?: return
+            val title = game.customTitle?.takeIf { it.isNotBlank() } ?: game.title
+            gameDir(gameId).deleteRecursively()
+            metadataDao.upsert(MetadataMapping.toEntity(romMLinks(gameId, title, info, clock()), artBytes = 0, trailerCheckedAt = clock()))
+            saveMatch(gameId, Match(MetadataProviders.ROMM, romId.toString(), title, byTitle = false))
+            return
+        }
         val title = game.customTitle?.takeIf { it.isNotBlank() } ?: game.title
         val staleHostApp = IngestPolicy.isStaleStreamHostApp(game.source, title, existing) && metadataDao.match(gameId)?.manual != true
         if (!force && !staleHostApp && !IngestPolicy.isDue(existing, clock(), wanted.gameArt, roomForEvicted())) {
@@ -836,7 +910,8 @@ class SteamMetadataRepository(
         }
         if (!wanted.gameArt) collected = collected?.withoutImages()
         var trailerCheckedAt = 0L
-        if (collected != null && collected.trailers.isEmpty() && wanted.trailers) {
+        // RomM's games keep the server's trailer or none: no search for thousands of them
+        if (collected != null && collected.trailers.isEmpty() && wanted.trailers && collected.source != MetadataProviders.ROMM) {
             val lookup = youtubeTrailers(title, existing)
             trailerCheckedAt = lookup.checkedAt
             val found = if (wanted.gameArt) lookup.trailers else lookup.trailers.map { it.copy(posterUri = null) }
@@ -897,6 +972,13 @@ class SteamMetadataRepository(
         if (stored?.manual != true && IngestPolicy.isStreamHostApp(game.source, title)) {
             return Match(MetadataProviders.NONE, null, null, byTitle = true).also { saveMatch(game.id, it) }
         }
+        // a game on the user's RomM server: what the server has, never a search elsewhere (unless the player matched it)
+        val romId = if (stored?.manual == true) null else romm?.romIdFor(game.source, game.launchExtras)
+        if (romId != null) {
+            val match = Match(MetadataProviders.ROMM, romId.toString(), title, byTitle = false)
+            if (stored?.provider != match.provider || stored.providerId != match.providerId) saveMatch(game.id, match)
+            return match
+        }
         if (stored != null && (stored.manual || (!force && stored.provider != MetadataProviders.NONE))) {
             return Match(
                 stored.provider,
@@ -932,7 +1014,29 @@ class SteamMetadataRepository(
         MetadataProviders.STEAM -> collectSteam(match.providerId!!.toInt(), sgdb, match.byTitle)
         MetadataProviders.IGDB -> collectIgdb(match.providerId!!.toLong(), title, sgdb)
         MetadataProviders.STEAMGRIDDB -> sgdb?.let { collectSgdb(match.providerId!!.toLong(), it) }
+        MetadataProviders.ROMM -> match.providerId?.toIntOrNull()?.let { collectRomM(it, title) }
         else -> null
+    }
+
+    /** The RomM server's details, cover, screenshots and trailer for its game; null when it no longer has the game. */
+    private suspend fun collectRomM(romId: Int, title: String): Collected? {
+        val source = romm ?: return null
+        awaitRunnable()
+        checkAllowed()
+        val info = source.info(romId) ?: return null
+        return Collected(
+            source = MetadataProviders.ROMM,
+            description = info.description,
+            developer = info.developer,
+            publisher = info.publisher,
+            releaseDate = info.releaseDate,
+            genres = info.genres,
+            coverUrls = info.covers,
+            screenshotUrls = info.screenshots,
+            trailers = listOfNotNull(
+                info.youtubeId?.let { Trailer(title, YouTubeTrailers.posterUrl(it), null, null, null, youtubeId = it) },
+            ),
+        )
     }
 
     /** The exactly named IGDB game (Selene's normalisation), trying the name without tags or marks second. */
@@ -1446,6 +1550,7 @@ class SteamMetadataRepository(
     private suspend fun fetch(url: String, headers: Map<String, String> = emptyMap(), maxBytes: Int = MetadataHttp.MAX_JSON_BYTES): ByteArray {
         awaitRunnable()
         checkAllowed()
+        if (RomMApi.isServerImage(url)) return romm?.image(url, maxBytes) ?: throw HttpNotFoundException(url, 404)
         return http.get(url, headers, maxBytes)
     }
 

@@ -107,6 +107,48 @@ class SteamMetadataRepositoryTest {
     }
 
     @Test
+    fun aRomMGameTakesWhatTheServerHasAndNothingIsLookedUpElsewhere() = runBlocking {
+        val address = "http://192.168.1.50:8080"
+        val bully = dev.odinportal.lumen.core.romm.RomMRom(7, "Bully", "Bully (USA).iso", 1, 3, false, null)
+        val game = dev.odinportal.lumen.core.romm.RomMApi.entry("abcd", bully, dev.odinportal.lumen.core.library.Emulation.system("ps2")!!, address)
+        val romm = FakeRomM(
+            address,
+            dev.odinportal.lumen.core.romm.RomMInfo(
+                description = "Jimmy Hopkins arrives at Bullworth Academy.",
+                developer = "Rockstar Vancouver",
+                releaseDate = "Oct 17, 2006",
+                genres = listOf("Adventure"),
+                covers = listOf("romm:/assets/romm/resources/roms/3/7/cover/big.png"),
+                screenshots = listOf("romm:/assets/romm/resources/roms/3/7/screenshots/0.jpg", "romm:/assets/romm/resources/roms/3/7/screenshots/1.jpg"),
+            ),
+            images = mapOf(
+                "romm:/assets/romm/resources/roms/3/7/cover/big.png" to jpeg(600, 900),
+                "romm:/assets/romm/resources/roms/3/7/screenshots/0.jpg" to jpeg(1920, 1080),
+                "romm:/assets/romm/resources/roms/3/7/screenshots/1.jpg" to jpeg(1920, 1080),
+            ),
+        )
+        source.games = listOf(game)
+        val (_, repo) = start(romm = romm)
+
+        val metadata = awaitMetadata(repo, game.id)
+
+        assertEquals("romm", metadata.source)
+        assertEquals("Rockstar Vancouver", metadata.developer)
+        assertEquals("Oct 17, 2006", metadata.releaseDate)
+        // a game not on the device keeps the server's picture addresses: they load when shown, nothing is downloaded
+        assertEquals("romm:/assets/romm/resources/roms/3/7/cover/big.png", metadata.coverUri)
+        assertEquals("romm:/assets/romm/resources/roms/3/7/screenshots/0.jpg", metadata.heroUri)
+        assertEquals(2, metadata.screenshotUris.size)
+        assertTrue("no picture was fetched: ${romm.fetched}", romm.fetched.isEmpty())
+        assertTrue("nothing was asked elsewhere: ${http.requested}", http.requested.isEmpty())
+        assertEquals(IngestState.Idle, repo.ingestState.value)
+        assertFalse("nothing written for it", File(artRoot, java.net.URLEncoder.encode(game.id, Charsets.UTF_8)).exists())
+        val match = db.metadataDao().match(game.id)!!
+        assertEquals("romm", match.provider)
+        assertEquals("7", match.providerId)
+    }
+
+    @Test
     fun nonSteamGameResolvesThroughIgdbAndGetsAYouTubeTrailer() = runBlocking {
         serveGenshinOnIgdbAndYouTube()
         source.games = listOf(DiscoveredGame(GENSHIN, "Genshin Impact", "com.miHoYo.GenshinImpact", null, GameSource.ANDROID_NATIVE))
@@ -1150,6 +1192,7 @@ class SteamMetadataRepositoryTest {
         artServer: String? = null,
         artServerDefault: String? = null,
         gameInfoServer: String? = "https://game-info.lumen.test",
+        romm: dev.odinportal.lumen.core.romm.RomMMetadataSource? = null,
     ): Pair<AndroidLibraryRepository, SteamMetadataRepository> {
         val library = AndroidLibraryRepository(context, db, scope, sources = listOf(source), clock = { 5_000L })
         val stored = mutableMapOf<String, Sealed>()
@@ -1182,6 +1225,7 @@ class SteamMetadataRepositoryTest {
             storageCapBytes = cap,
             clock = { now },
             ingestDispatcher = Dispatchers.IO.limitedParallelism(1),
+            romm = romm,
         )
         library.refresh()
         return library to repo
@@ -1327,6 +1371,27 @@ class SteamMetadataRepositoryTest {
 
         override suspend fun post(url: String, body: ByteArray, contentType: String, headers: Map<String, String>, maxBytes: Int): ByteArray =
             get(url, headers, maxBytes)
+    }
+
+    private class FakeRomM(
+        private val address: String,
+        private val info: dev.odinportal.lumen.core.romm.RomMInfo,
+        private val images: Map<String, ByteArray>,
+    ) : dev.odinportal.lumen.core.romm.RomMMetadataSource {
+        val fetched: MutableList<String> = Collections.synchronizedList(mutableListOf())
+
+        override fun romIdFor(source: String, extras: Map<String, String>): Int? =
+            extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_ROM_ID]?.toIntOrNull()
+                ?.takeIf { extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_SERVER] == address }
+
+        override suspend fun info(romId: Int) = info.takeIf { romId == 7 }
+
+        override fun cachedInfo(romId: Int) = info.takeIf { romId == 7 }
+
+        override suspend fun image(address: String, maxBytes: Int): ByteArray? {
+            fetched += address
+            return images[address]
+        }
     }
 
     private class StaticSource : LibrarySource {

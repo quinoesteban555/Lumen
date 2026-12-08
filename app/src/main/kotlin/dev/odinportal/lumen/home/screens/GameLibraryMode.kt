@@ -163,6 +163,10 @@ internal fun LibraryGridContent(
     onSortPick: (CollectionOrder) -> Unit,
     rowStart: Int,
     settings: GameLibrarySettings = GameLibrarySettings(),
+    /** The RomM tab's Platforms: one tile per console in place of the games (null: the games). */
+    shelves: List<RomMShelf>? = null,
+    shelfSelection: androidx.compose.runtime.MutableState<String?> = remember { mutableStateOf(null) },
+    onShelfOpen: (RomMShelf) -> Unit = {},
 ) {
     val scale = Lumen.scale
     val colors = Lumen.colors
@@ -187,7 +191,13 @@ internal fun LibraryGridContent(
         Column(Modifier.padding(start = layout.leftSu.su, top = LumenSpacing.TOP_BAR_HEIGHT.su, end = GRID_SIDE_SU.su)) {
             // the focused game in place of a "Library" title (user, 2026-12-07 draft): its logo, then its figures
             Row {
-                Box(Modifier.weight(1f)) { LibraryHeader(settledGame.value, controller) }
+                Box(Modifier.weight(1f)) {
+                    if (shelves != null) {
+                        ShelfHeader(shelves.firstOrNull { it.systemId == shelfSelection.value } ?: shelves.firstOrNull())
+                    } else {
+                        LibraryHeader(settledGame.value, controller)
+                    }
+                }
                 // the focused game's achievements at the right, as Art Book and Shelf show them (user 2026-12-07)
                 LibraryAchievements(controller, settledGame, Modifier.padding(top = LumenSpacing.S10.su))
             }
@@ -216,10 +226,13 @@ internal fun LibraryGridContent(
             }
         }
         // an empty source or filter: the home's empty hero takes the space instead
-        if (games.isEmpty()) return@Box
+        if (games.isEmpty() && shelves.isNullOrEmpty()) return@Box
 
         // the selected game's row composed first (a layout switch, back from a game), so focus can land on it
-        fun selectedIndex(): Int = maxOf(0, games.indexOfFirst { it.id == selection.value })
+        fun selectedIndex(): Int = maxOf(
+            0,
+            if (shelves != null) shelves.indexOfFirst { it.systemId == shelfSelection.value } else games.indexOfFirst { it.id == selection.value },
+        )
         val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = selectedIndex() / layout.columns * layout.columns)
         LaunchedEffect(rowStart) { if (rowStart > 0) gridState.scrollToItem(selectedIndex() / layout.columns * layout.columns) }
         // focus keeps the focused row clear of the grid's edges, so the next row is always partly drawn (composed) and
@@ -275,7 +288,11 @@ internal fun LibraryGridContent(
                     horizontalArrangement = Arrangement.spacedBy(GRID_GAP_SU.su),
                     verticalArrangement = Arrangement.spacedBy(GRID_GAP_SU.su),
                 ) {
-                    items(games, key = { it.id }, contentType = { GRID_TILE }) { game ->
+                    if (shelves != null) {
+                        items(shelves, key = { it.systemId }, contentType = { GRID_TILE }) { shelf ->
+                            ShelfTile(shelf, layout.tileSu, focus, glide, onActivate = { onShelfOpen(shelf) }, onFocused = { shelfSelection.value = shelf.systemId })
+                        }
+                    } else items(games, key = { it.id }, contentType = { GRID_TILE }) { game ->
                         LibraryTile(
                             game = game,
                             tileSu = layout.tileSu,
@@ -291,7 +308,7 @@ internal fun LibraryGridContent(
                         )
                     }
                 }
-                if (order == CollectionOrder.NAME) {
+                if (order == CollectionOrder.NAME && shelves == null) {
                     LetterRail(
                         games,
                         selectedGame.value,
@@ -582,3 +599,77 @@ private fun LetterRail(games: List<GameView>, focused: GameView?, onPick: (Int) 
         }
     }
 }
+
+/**
+ * One console in the RomM tab's Platforms (NeoStation's platform list, in Lumen's grid): its games on the RomM server
+ * that aren't on the device, and one of them whose cover stands for it.
+ */
+@androidx.compose.runtime.Immutable
+data class RomMShelf(val systemId: String, val name: String, val count: Int, val cover: GameView?)
+
+/** The RomM tab's consoles in Lumen's console order, each with the first of its games that has a cover. */
+internal fun rommShelves(games: List<GameView>): List<RomMShelf> {
+    val bySystem = games.groupBy { it.entry.launchExtras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM] }
+    return dev.odinportal.lumen.core.library.Emulation.systems.mapNotNull { system ->
+        val held = bySystem[system.id]?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        RomMShelf(system.id, system.name, held.size, held.firstOrNull { it.tileArt != null })
+    }
+}
+
+/** A console's tile: one of its covers, darkened, under the console's badge, name and how many games. */
+@Composable
+private fun ShelfTile(shelf: RomMShelf, tileSu: Float, focus: ScreenFocus, glide: GlideHighlight, onActivate: () -> Unit, onFocused: () -> Unit) {
+    val colors = Lumen.colors
+    val type = Lumen.typography
+    val scale = Lumen.scale
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .size(tileSu.su)
+            .glideTarget(glide, shelf.systemId, focused)
+            .lumenFocusable(
+                focus,
+                HomeKeys.shelf(shelf.systemId),
+                onActivate,
+                tapActivatesUnfocused = false,
+                onFocusChanged = {
+                    focused = it
+                    if (it) onFocused()
+                },
+            ),
+    ) {
+        val px = decodePx(scale, tileSu, 1f)
+        val face = Modifier.fillMaxSize().clip(Lumen.shapes.tileFace)
+        shelf.cover?.let { ArtOrGeneratedCover(it, it.tileArt, face, px, px) }
+        Box(face.background(colors.scrimAt(SHELF_SHADE)))
+        Column(
+            Modifier.align(Alignment.Center).padding(horizontal = LumenSpacing.S16.su),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            dev.odinportal.lumen.home.ui.systemBadge(shelf.systemId)?.let { dev.odinportal.lumen.home.ui.SystemStatLogo(it, SHELF_BADGE_SU) }
+            Spacer(Modifier.height(LumenSpacing.S10.su))
+            LText(shelf.name, type.bodyStrong, maxLines = 2, color = colors.ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            LText(gamesLabel(shelf.count), type.bodySmall, color = colors.ink70)
+        }
+    }
+}
+
+/** The focused console over the RomM tab's Platforms: its name and how many games, as a game's header. */
+@Composable
+private fun ShelfHeader(shelf: RomMShelf?) {
+    val type = Lumen.typography
+    val motion = Lumen.motion
+    Crossfade(shelf, Modifier.height(HEADER_SU.su).fillMaxWidth(), animationSpec = motion.tween(motion.focus), label = "shelfHeader") { shown ->
+        if (shown == null) return@Crossfade
+        Column {
+            Box(Modifier.height(HEADER_LOGO_SU.su), contentAlignment = Alignment.CenterStart) {
+                LText(shown.name, type.screenTitle, maxLines = 1)
+            }
+            Spacer(Modifier.height(LumenSpacing.S10.su))
+            LText(gamesLabel(shown.count), type.body, color = Lumen.colors.ink70)
+        }
+    }
+}
+
+private const val SHELF_SHADE = 0.62f
+private const val SHELF_BADGE_SU = 40f

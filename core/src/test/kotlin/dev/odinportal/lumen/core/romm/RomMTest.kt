@@ -39,6 +39,46 @@ class RomMTest {
     }
 
     @Test
+    fun theListCarriesWhatTheServerKnowsOfEachGame() {
+        // RomM 4's list without provider metadata still has the summary, metadatum, covers, screenshots and trailer
+        val (page, _) = RomMApi.parseRoms(
+            """{"items":[{"id":7,"name":"Bully","fs_name":"Bully (USA).iso","platform_id":3,
+                "summary":"Jimmy Hopkins arrives at Bullworth Academy.",
+                "path_cover_large":"/assets/romm/resources/roms/3/7/cover/big.png?ts=2026-01-01",
+                "path_cover_small":"/assets/romm/resources/roms/3/7/cover/small.png?ts=2026-01-01",
+                "url_cover":"https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+                "merged_screenshots":["/assets/romm/resources/roms/3/7/screenshots/0.jpg","roms/3/7/screenshots/1.jpg",
+                    "https://screenscraper.fr/image.php?x=1"],
+                "youtube_video_id":"dQw4w9WgXcQ",
+                "metadatum":{"genres":["Adventure","Shooter"],"companies":["Rockstar Vancouver","Rockstar Games"],
+                    "first_release_date":1129593600000,"player_count":"1"}},
+               {"id":8,"fs_name":"Unknown.iso","platform_id":3,"summary":null,"url_cover":"","metadatum":null}],"total":2}""",
+        )
+        val bully = page[0].info
+        assertEquals("Jimmy Hopkins arrives at Bullworth Academy.", bully.description)
+        assertEquals("Rockstar Vancouver, Rockstar Games", bully.developer)
+        assertEquals("Oct 18, 2005", bully.releaseDate)
+        assertEquals(listOf("Adventure", "Shooter"), bully.genres)
+        assertEquals(
+            listOf(
+                "romm:/assets/romm/resources/roms/3/7/cover/big.png?ts=2026-01-01",
+                "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+                "romm:/assets/romm/resources/roms/3/7/cover/small.png?ts=2026-01-01",
+            ),
+            bully.covers,
+        )
+        // a host Lumen doesn't reach is left out
+        assertEquals(
+            listOf("romm:/assets/romm/resources/roms/3/7/screenshots/0.jpg", "romm:/assets/romm/resources/roms/3/7/screenshots/1.jpg"),
+            bully.screenshots,
+        )
+        assertEquals("dQw4w9WgXcQ", bully.youtubeId)
+        assertEquals(RomMInfo(), page[1].info)
+        assertTrue(RomMApi.isServerImage(bully.covers.first()))
+        assertFalse(RomMApi.isServerImage(bully.covers[1]))
+    }
+
+    @Test
     fun aRomIsANotInstalledEmulatorGameOfItsSystem() {
         val rom = RomMRom(11, "uCity", "uCity.gbc", 131072, 1, false, null)
         val game = RomMApi.entry("abcd", rom, Emulation.system("gbc")!!, "http://192.168.1.50:8080")
@@ -54,5 +94,53 @@ class RomMTest {
         for (host in listOf("romm.example.com", "8.8.8.8", "172.32.0.1")) assertFalse(host, RomMClient.isLocal(host))
         assertEquals("http://192.168.1.50:8080", RomMClient.parseAddress("192.168.1.50:8080/").toString())
         assertNull(RomMClient.parseAddress("  "))
+    }
+
+    @Test
+    fun turnedOffTheServerIsLeftAloneButItsLoginStays() = kotlinx.coroutines.runBlocking {
+        val stored = mutableMapOf<String, dev.odinportal.lumen.core.metadata.Sealed>()
+        val store = RomMStore(
+            object : dev.odinportal.lumen.core.metadata.SecretCipher {
+                override fun encrypt(plaintext: ByteArray) = dev.odinportal.lumen.core.metadata.Sealed(ByteArray(0), plaintext)
+                override fun decrypt(sealed: dev.odinportal.lumen.core.metadata.Sealed) = sealed.ciphertext
+            },
+            object : dev.odinportal.lumen.core.metadata.SealedStorage {
+                override suspend fun read(name: String) = stored[name]
+                override suspend fun write(name: String, sealed: dev.odinportal.lumen.core.metadata.Sealed?) {
+                    if (sealed == null) stored.remove(name) else stored[name] = sealed
+                }
+            },
+        )
+        store.save(RomMConfig("http://192.168.1.50:8080", "player", "secret"))
+        var asked = 0
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val library = RomMLibrary(context, store) { asked++; throw RomMException("The server didn't answer.") }
+
+        library.setEnabled(false)
+        assertTrue(library.discover(emptyMap()).isEmpty())
+        assertEquals("an off server isn't contacted", 0, asked)
+        assertFalse(library.state.value.enabled)
+        assertNull(library.romIdFor("EMULATION", mapOf(RomMApi.EXTRA_ROM_ID to "7", RomMApi.EXTRA_SERVER to "http://192.168.1.50:8080")))
+        // the login is still there, and stays off after a restart
+        assertEquals(RomMConfig("http://192.168.1.50:8080", "player", "secret", enabled = false), store.load())
+        val restarted = RomMLibrary(context, store) { asked++; throw RomMException("The server didn't answer.") }
+        restarted.discover(emptyMap())
+        assertEquals(0, asked)
+
+        restarted.setEnabled(true)
+        restarted.discover(emptyMap())
+        assertEquals("on again, the server is asked without signing in", 1, asked)
+        assertTrue(store.load()!!.enabled)
+    }
+
+    @Test
+    fun aPicturesCacheStampWithASpaceStillMakesARequest() {
+        // RomM 4's covers end in `?ts=<updated_at>`, which has a space
+        assertEquals(
+            "/assets/romm/resources/roms/241/2075/cover/big.png?ts=2026-12-05%2006:33:16",
+            RomMClient.encodePath("/assets/romm/resources/roms/241/2075/cover/big.png?ts=2026-12-05 06:33:16"),
+        )
+        assertEquals("/a/%C3%A9%20b%20.png", RomMClient.encodePath("/a/é%20b .png"))
+        java.net.URI("http://192.168.1.50:8080" + RomMClient.encodePath("/x.png?ts=2026-12-05 06:33:16"))
     }
 }

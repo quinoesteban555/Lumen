@@ -42,8 +42,11 @@ object RomMKeys {
     const val USER = "romm:user"
     const val SECRET = "romm:secret"
     const val CONNECT = "romm:connect"
+    const val ENABLE = "romm:enable"
     const val DISCONNECT = "romm:disconnect"
 }
+
+internal const val ROMM_OFF = "Turned off. Your login is saved; Lumen doesn't contact the server."
 
 internal const val ROMM_LOGIN_ABOUT = "Your RomM server's address and your RomM username and password. A client API token (rmm_…) works in place of the password, with no username."
 
@@ -69,7 +72,8 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     var busy by remember { mutableStateOf(false) }
     val keyboardUp = fields.any { it.keyboardUp }
     val connected = state.address != null
-    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.DISCONNECT.takeIf { connected })
+    val enabled = state.enabled
+    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.DISCONNECT.takeIf { connected })
 
     fun connect() {
         if (busy) return
@@ -94,6 +98,17 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 error = failure
                 controller.sounds.play(UiSound.ALERT)
             }
+        }
+    }
+
+    /** Off keeps the login: the server is left alone and its games leave the library until it's turned on again. */
+    fun toggle() {
+        if (busy) return
+        busy = true
+        controller.deps.scope.launch {
+            controller.deps.romm.setEnabled(!enabled)
+            busy = false
+            controller.sounds.play(UiSound.CONFIRM)
         }
     }
 
@@ -198,7 +213,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 secret = it.take(256)
                 error = null
             }
-            val status = error ?: state.error?.takeIf { connected }
+            val status = error ?: ROMM_OFF.takeIf { connected && !enabled } ?: state.error?.takeIf { connected }
             if (status != null) {
                 Spacer(Modifier.height(LumenSpacing.S10.su))
                 LText(status, type.caption, Modifier.padding(start = LumenSpacing.S6.su), maxLines = 2, color = colors.warning)
@@ -206,7 +221,10 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
             Spacer(Modifier.height(LumenSpacing.S26.su))
             Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
                 ActionPill(if (busy) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
-                if (connected) ActionPill("Disconnect", focus, RomMKeys.DISCONNECT, ::disconnect)
+                if (connected) {
+                    ActionPill(if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
+                    ActionPill("Forget", focus, RomMKeys.DISCONNECT, ::disconnect)
+                }
             }
         }
     }

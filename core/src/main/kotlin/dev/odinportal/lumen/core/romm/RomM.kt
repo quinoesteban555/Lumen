@@ -8,6 +8,7 @@ import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.InstallState
 import dev.odinportal.lumen.core.metadata.SealedStorage
 import dev.odinportal.lumen.core.metadata.SecretCipher
+import dev.odinportal.lumen.core.metadata.UrlConnectionHttp
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -21,14 +22,19 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLEncoder
 import java.security.GeneralSecurityException
+import java.text.SimpleDateFormat
 import java.util.Base64
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 /**
  * A RomM server (rommapp/romm, self-hosted ROM library; players on Reddit, 2026-12-07): its address, a user and their
- * password, or a client API token (`rmm_...`) in place of the password with no user.
+ * password, or a client API token (`rmm_...`) in place of the password with no user. Turned off ([enabled] false), the
+ * login stays but Lumen leaves the server alone.
  */
-data class RomMConfig(val address: String, val username: String, val secret: String) {
-    override fun toString(): String = "RomMConfig($address, user=${username.isNotBlank()})"
+data class RomMConfig(val address: String, val username: String, val secret: String, val enabled: Boolean = true) {
+    override fun toString(): String = "RomMConfig($address, user=${username.isNotBlank()}, enabled=$enabled)"
 }
 
 data class RomMPlatform(val id: Int, val slug: String, val fsSlug: String, val name: String, val igdbSlug: String?, val romCount: Int)
@@ -41,6 +47,23 @@ data class RomMRom(
     val platformId: Int,
     val multipleFiles: Boolean,
     val coverPath: String?,
+    val info: RomMInfo = RomMInfo(),
+)
+
+/**
+ * What the server already knows of a game (matched there to IGDB, ScreenScraper and the like), so Lumen doesn't look it
+ * up again. Images are [RomMApi.SERVER_IMAGE] paths on the server, or https addresses on a host Lumen may reach.
+ */
+data class RomMInfo(
+    val description: String? = null,
+    val developer: String? = null,
+    val publisher: String? = null,
+    /** "MMM d, yyyy", like IGDB's. */
+    val releaseDate: String? = null,
+    val genres: List<String> = emptyList(),
+    val covers: List<String> = emptyList(),
+    val screenshots: List<String> = emptyList(),
+    val youtubeId: String? = null,
 )
 
 /** Why the server couldn't be used, for the player. */
@@ -74,22 +97,83 @@ object RomMApi {
             val o = JSONObject(trimmed)
             (o.optJSONArray("items") ?: JSONArray()) to o.optInt("total", -1).takeIf { it >= 0 }
         }
-        (0 until array.length()).mapNotNull { i ->
-            val o = array.optJSONObject(i) ?: return@mapNotNull null
-            val fileName = o.optString("fs_name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-            RomMRom(
-                id = o.optInt("id", -1).takeIf { it >= 0 } ?: return@mapNotNull null,
-                name = o.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: Emulation.titleOf(fileName),
-                fileName = fileName,
-                sizeBytes = o.optLong("fs_size_bytes", 0),
-                platformId = o.optInt("platform_id", -1),
-                multipleFiles = o.optBoolean("has_multiple_files", o.optBoolean("multi", false)),
-                coverPath = o.optString("path_cover_large").takeIf { it.isNotBlank() && it != "null" },
-            )
-        } to total
+        (0 until array.length()).mapNotNull { i -> array.optJSONObject(i)?.let(::rom) } to total
     } catch (e: JSONException) {
         throw RomMException("The server's game list couldn't be read.")
     }
+
+    /** One game from the list or from `GET /api/roms/{id}`; null without an id or a file. */
+    fun rom(o: JSONObject): RomMRom? {
+        val fileName = o.text("fs_name") ?: return null
+        return RomMRom(
+            id = o.optInt("id", -1).takeIf { it >= 0 } ?: return null,
+            name = o.text("name") ?: Emulation.titleOf(fileName),
+            fileName = fileName,
+            sizeBytes = o.optLong("fs_size_bytes", 0),
+            platformId = o.optInt("platform_id", -1),
+            multipleFiles = o.optBoolean("has_multiple_files", o.optBoolean("multi", false)),
+            coverPath = o.text("path_cover_large"),
+            info = info(o),
+        )
+    }
+
+    /**
+     * The game's details as RomM keeps them for every game it matched (`metadatum`, the cover it saved and the provider's,
+     * its screenshots and trailer), in the list even without provider metadata.
+     */
+    fun info(o: JSONObject): RomMInfo {
+        val meta = o.optJSONObject("metadatum")
+        fun names(key: String): List<String> = strings(meta?.optJSONArray(key))
+        val companies = names("companies")
+        val released = meta?.optLong("first_release_date", 0L)?.takeIf { it > 0 }
+        return RomMInfo(
+            description = o.text("summary"),
+            developer = names("developers").ifEmpty { companies }.takeIf { it.isNotEmpty() }?.joinToString(", "),
+            publisher = names("publishers").takeIf { it.isNotEmpty() }?.joinToString(", "),
+            releaseDate = released?.let(::formatDate),
+            genres = names("genres"),
+            // RomM's own copy first: it's on the server, and stays when the provider's link goes
+            covers = listOf(o.text("path_cover_large"), o.text("url_cover"), o.text("path_cover_small")).mapNotNull(::image).distinct(),
+            screenshots = strings(o.optJSONArray("merged_screenshots")).ifEmpty { strings(o.optJSONArray("url_screenshots")) }
+                .mapNotNull(::image).distinct().take(MAX_SCREENSHOTS),
+            youtubeId = o.text("youtube_video_id")?.takeIf { YOUTUBE_ID.matches(it) },
+        )
+    }
+
+    /**
+     * An image RomM names: a path on the server (absolute, or under its resources folder) as a [SERVER_IMAGE] address, an
+     * https address on a host Lumen's own downloads may reach (IGDB's), or null.
+     */
+    fun image(value: String?): String? {
+        val v = value?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        val absolute = if (v.startsWith("//")) "https:$v" else v
+        return when {
+            absolute.startsWith("https://") -> absolute.takeIf {
+                runCatching { URI(it).host?.lowercase() }.getOrNull()?.let(UrlConnectionHttp::isAllowedHost) == true
+            }
+            absolute.contains("://") -> null
+            absolute.startsWith("/") -> SERVER_IMAGE + absolute
+            else -> SERVER_IMAGE + RESOURCES + absolute
+        }
+    }
+
+    fun isServerImage(url: String): Boolean = url.startsWith(SERVER_IMAGE)
+
+    private fun JSONObject.text(key: String): String? =
+        if (isNull(key)) null else optString(key).trim().takeIf { it.isNotEmpty() && it != "null" }
+
+    private fun strings(array: JSONArray?): List<String> = array?.let { a ->
+        (0 until a.length()).mapNotNull { a.opt(it) as? String }.map { it.trim() }.filter { it.isNotEmpty() && it != "null" }.distinct()
+    }.orEmpty()
+
+    private fun formatDate(epochMillis: Long): String =
+        SimpleDateFormat("MMM d, yyyy", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }.format(Date(epochMillis))
+
+    /** Marks an image on the RomM server itself, fetched with its login ([RomMClient.image]). */
+    const val SERVER_IMAGE = "romm:"
+    private const val RESOURCES = "/assets/romm/resources/"
+    private const val MAX_SCREENSHOTS = 6
+    private val YOUTUBE_ID = Regex("^[A-Za-z0-9_-]{11}$")
 
     /** Lumen's system for a RomM platform: by its slug, its folder name, or its IGDB slug; null for one Lumen can't play. */
     fun systemFor(platform: RomMPlatform): EmuSystem? = (
@@ -141,6 +225,32 @@ class RomMClient(private val config: RomMConfig) {
         else "Basic " + Base64.getEncoder().encodeToString("${config.username}:${config.secret}".toByteArray(Charsets.UTF_8))
 
     fun platforms(): List<RomMPlatform> = RomMApi.parsePlatforms(getText("/api/platforms"))
+
+    /** One game with its details (`GET /api/roms/{id}`); null when the server no longer has it. */
+    fun rom(id: Int): RomMRom? = request("/api/roms/$id") { status, _, body ->
+        if (status == 404) return@request null
+        check(status, "/api/roms/$id")
+        try {
+            RomMApi.rom(JSONObject(String(readAll(body), Charsets.UTF_8)))
+        } catch (e: JSONException) {
+            throw RomMException("The server's game list couldn't be read.")
+        }
+    }
+
+    /** An image on the server (a [RomMApi.SERVER_IMAGE] address), at most [maxBytes]; null when it has none. */
+    fun image(address: String, maxBytes: Int): ByteArray? {
+        // RomM's cache stamp has a space in it (`?ts=2026-12-05 06:33:16`), which a request line can't carry
+        val path = encodePath(address.removePrefix(RomMApi.SERVER_IMAGE))
+        require(path.startsWith("/") && !path.contains("://")) { "Not an image on the server" }
+        return request(path) { status, _, body ->
+            if (status == 404 || status == 403) {
+                dev.odinportal.lumen.core.diagnostics.LumenLog.w("LumenRomM", "Picture answered $status")
+                return@request null
+            }
+            check(status, path)
+            readAll(body, maxBytes)
+        }
+    }
 
     /** Every ROM of [platformId], a page of [PAGE] at a time. */
     fun roms(platformId: Int): List<RomMRom> {
@@ -306,6 +416,15 @@ class RomMClient(private val config: RomMConfig) {
             return !h.contains('.') && !h.contains(':')
         }
 
+        /** [path] with every character a URL can't hold as it is (a space, say) percent-encoded; `%` escapes stay. */
+        fun encodePath(path: String): String = buildString {
+            for (byte in path.toByteArray(Charsets.UTF_8)) {
+                val c = byte.toInt() and 0xFF
+                if (c < 0x80 && (c.toChar().isLetterOrDigit() || c.toChar() in "-._~!$&'()*+,;=:@/?%")) append(c.toChar())
+                else append('%').append("%02X".format(c))
+            }
+        }
+
         internal fun readLine(input: InputStream): String? {
             val out = ByteArrayOutputStream()
             while (true) {
@@ -318,14 +437,14 @@ class RomMClient(private val config: RomMConfig) {
             return out.toString(Charsets.ISO_8859_1.name())
         }
 
-        private fun readAll(input: InputStream): ByteArray {
+        private fun readAll(input: InputStream, maxBytes: Int = 64 * 1024 * 1024): ByteArray {
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(16_384)
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
                 out.write(buffer, 0, n)
-                if (out.size() > 64 * 1024 * 1024) throw RomMException("The server's answer is too big.")
+                if (out.size() > maxBytes) throw RomMException("The server's answer is too big.")
             }
             return out.toByteArray()
         }
@@ -338,7 +457,8 @@ class RomMStore(private val cipher: SecretCipher, private val storage: SealedSto
         val sealed = storage.read(NAME) ?: return null
         return try {
             val json = JSONObject(String(cipher.decrypt(sealed), Charsets.UTF_8))
-            RomMConfig(json.optString("address"), json.optString("user"), json.optString("secret")).takeIf { it.address.isNotBlank() }
+            RomMConfig(json.optString("address"), json.optString("user"), json.optString("secret"), json.optBoolean("enabled", true))
+                .takeIf { it.address.isNotBlank() }
         } catch (_: GeneralSecurityException) {
             null
         } catch (_: JSONException) {
@@ -351,6 +471,7 @@ class RomMStore(private val cipher: SecretCipher, private val storage: SealedSto
     suspend fun save(config: RomMConfig?) {
         if (config == null) return storage.write(NAME, null)
         val json = JSONObject().put("address", config.address).put("user", config.username).put("secret", config.secret)
+            .put("enabled", config.enabled)
         storage.write(NAME, cipher.encrypt(json.toString().toByteArray(Charsets.UTF_8)))
     }
 

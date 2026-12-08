@@ -426,7 +426,11 @@ internal fun rommFacts(romm: dev.odinportal.lumen.core.romm.RomMState): List<Pai
     val address = romm.address ?: return emptyList()
     return listOf(
         "Server" to address,
-        "Status" to if (romm.error != null) "Not answering" else "Connected",
+        "Status" to when {
+            !romm.enabled -> "Off"
+            romm.error != null -> "Not answering"
+            else -> "Connected"
+        },
         "Games" to (romm.games?.toString() ?: "Not synced"),
     )
 }
@@ -568,6 +572,7 @@ private fun rommCard(controller: ShellController, romm: dev.odinportal.lumen.cor
     val address = romm.address
     val status = when {
         address == null -> "Optional"
+        !romm.enabled -> "Off"
         romm.error != null -> "Not answering"
         else -> romm.games?.let { gamesLabel(it) } ?: "Connected"
     }
@@ -576,7 +581,7 @@ private fun rommCard(controller: ShellController, romm: dev.odinportal.lumen.cor
         title = "RomM server",
         icon = SetupIcon.ROMS,
         about = address ?: "Your RomM library: its games show in Emulators and download into the ROMs folder.",
-        ready = address != null && romm.error == null,
+        ready = address != null && romm.enabled && romm.error == null,
         optional = address == null,
         readyWord = status,
         missingWord = status,

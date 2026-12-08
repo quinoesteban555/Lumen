@@ -6,6 +6,7 @@ import android.provider.DocumentsContract
 import dev.odinportal.lumen.core.diagnostics.LumenLog
 import dev.odinportal.lumen.core.library.DiscoveredGame
 import dev.odinportal.lumen.core.library.Emulation
+import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.SafLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,17 +18,38 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
 /** What Settings shows of the RomM server, and the download on the way. */
 data class RomMState(
     val loaded: Boolean = false,
     val address: String? = null,
+    /** False while the player has the server turned off: its login stays, its games leave. */
+    val enabled: Boolean = true,
     val games: Int? = null,
     val error: String? = null,
     /** The game being downloaded and how far, 0..1 (null: none). */
     val downloading: String? = null,
     val progress: Float = 0f,
 )
+
+/** What the RomM server knows of its games, for the media downloads (instead of Steam, IGDB and SteamGridDB). */
+interface RomMMetadataSource {
+    /**
+     * The RomM game [extras] (a library entry's launch extras, [source] its game source) stand for: a RomM entry of the
+     * server connected now, or a file in the ROMs folder the server has too; null for any other game.
+     */
+    fun romIdFor(source: String, extras: Map<String, String>): Int?
+
+    /** The game's details: from the last look at the server, else asked for; null when the server no longer has it. */
+    suspend fun info(romId: Int): RomMInfo?
+
+    /** The game's details from the last look at the server only (no request); null when not seen yet. */
+    fun cachedInfo(romId: Int): RomMInfo?
+
+    /** An image on the server ([RomMApi.SERVER_IMAGE]); null when it has none. */
+    suspend fun image(address: String, maxBytes: Int): ByteArray?
+}
 
 /**
  * A RomM server's games in the Emulators tab (players on Reddit, 2026-12-07): every ROM on a platform Lumen plays shows
@@ -38,18 +60,29 @@ class RomMLibrary(
     private val context: Context,
     private val store: RomMStore,
     private val clientFor: (RomMConfig) -> RomMClient = ::RomMClient,
-) {
+) : RomMMetadataSource {
     private val mutable = MutableStateFlow(RomMState())
     val state: StateFlow<RomMState> = mutable.asStateFlow()
     private val lock = Mutex()
-    private var config: RomMConfig? = null
+    @Volatile private var config: RomMConfig? = null
     private var loaded = false
+
+    /** Each game's details from the last look at the server, by RomM id. */
+    private val infos = ConcurrentHashMap<Int, RomMInfo>()
+
+    /** RomM ids by "system/file name" (lower case), for games already in the ROMs folder. */
+    private val files = ConcurrentHashMap<String, Int>()
+
+    private fun forget() {
+        infos.clear()
+        files.clear()
+    }
 
     private suspend fun current(): RomMConfig? = lock.withLock {
         if (!loaded) {
             config = runCatching { store.load() }.getOrNull()
             loaded = true
-            mutable.update { it.copy(loaded = true, address = config?.address) }
+            mutable.update { it.copy(loaded = true, address = config?.address, enabled = config?.enabled != false) }
         }
         config
     }
@@ -66,19 +99,43 @@ class RomMLibrary(
         }
         lock.withLock {
             store.save(candidate)
+            if (config?.address != candidate.address) forget()
             config = candidate
             loaded = true
         }
         val playable = platforms.filter { RomMApi.systemFor(it) != null }.sumOf { it.romCount }
-        mutable.update { it.copy(loaded = true, address = candidate.address, games = playable, error = null) }
+        mutable.update { it.copy(loaded = true, address = candidate.address, enabled = true, games = playable, error = null) }
         null
     }
 
+    /** The server while it's turned on; null without one or while it's off. */
+    private suspend fun active(): RomMConfig? = current()?.takeIf { it.enabled }
+
+    /**
+     * Turns the server off or back on, keeping its login: off, Lumen doesn't contact it and its games leave the library
+     * (games already downloaded stay in the ROMs folder); on, they come back without signing in again.
+     */
+    suspend fun setEnabled(enabled: Boolean) {
+        current()
+        val changed = lock.withLock {
+            val cfg = config ?: return
+            if (cfg.enabled == enabled) return
+            cfg.copy(enabled = enabled).also {
+                store.save(it)
+                config = it
+                if (!enabled) forget()
+            }
+        }
+        mutable.update { it.copy(enabled = changed.enabled, error = null, games = if (changed.enabled) it.games else null) }
+    }
+
+    /** Forgets the server and its login. */
     suspend fun disconnect() {
         lock.withLock {
             store.save(null)
             config = null
             loaded = true
+            forget()
         }
         mutable.update { RomMState(loaded = true) }
     }
@@ -89,7 +146,7 @@ class RomMLibrary(
      * until it does).
      */
     suspend fun discover(localFiles: Map<String, Set<String>>): List<DiscoveredGame> = withContext(Dispatchers.IO) {
-        val cfg = current() ?: return@withContext emptyList()
+        val cfg = active() ?: return@withContext emptyList()
         val key = serverKey(cfg.address)
         try {
             val client = clientFor(cfg)
@@ -97,6 +154,10 @@ class RomMLibrary(
                 val system = RomMApi.systemFor(platform) ?: return@flatMap emptyList()
                 if (platform.romCount == 0) return@flatMap emptyList()
                 client.roms(platform.id)
+                    .onEach { rom ->
+                        infos[rom.id] = rom.info
+                        files[fileKey(system.id, rom.fileName)] = rom.id
+                    }
                     .filter { it.fileName.lowercase() !in localFiles[system.id].orEmpty() }
                     // a game of several files comes as RomM's zip, which only some emulators open: those that list zip
                     .filter { !it.multipleFiles || "zip" in system.extensions }
@@ -171,6 +232,34 @@ class RomMLibrary(
                 mutable.update { it.copy(downloading = null, progress = 0f) }
             }
         }
+
+    override fun romIdFor(source: String, extras: Map<String, String>): Int? {
+        if (source != GameSource.EMULATION.name) return null
+        val cfg = config?.takeIf { it.enabled } ?: return null
+        if (RomMApi.isRomM(extras)) {
+            return extras[RomMApi.EXTRA_ROM_ID]?.toIntOrNull()?.takeIf { extras[RomMApi.EXTRA_SERVER] == cfg.address }
+        }
+        val system = extras[Emulation.EXTRA_SYSTEM] ?: return null
+        val name = extras[Emulation.EXTRA_DOCUMENT_ID]?.substringAfterLast('/')?.substringAfterLast(':') ?: return null
+        return files[fileKey(system, name)]
+    }
+
+    override fun cachedInfo(romId: Int): RomMInfo? = infos[romId]
+
+    override suspend fun info(romId: Int): RomMInfo? {
+        infos[romId]?.let { return it }
+        val cfg = active() ?: return null
+        val rom = withContext(Dispatchers.IO) { clientFor(cfg).rom(romId) } ?: return null
+        infos[romId] = rom.info
+        return rom.info
+    }
+
+    override suspend fun image(address: String, maxBytes: Int): ByteArray? {
+        val cfg = active() ?: return null
+        return withContext(Dispatchers.IO) { clientFor(cfg).image(address, maxBytes) }
+    }
+
+    private fun fileKey(system: String, fileName: String) = "$system/${fileName.lowercase()}"
 
     private fun childFolder(treeUri: Uri, parentId: String, name: String): String? {
         findChild(treeUri, parentId, name, folder = true)?.let { return it }

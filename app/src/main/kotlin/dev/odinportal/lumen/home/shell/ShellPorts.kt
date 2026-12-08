@@ -705,7 +705,11 @@ interface RomMPort {
 
     /** Null when the server took the login, else why not. */
     suspend fun connect(address: String, username: String, secret: String): String?
+    /** Forgets the server and its login. */
     suspend fun disconnect()
+
+    /** Turns the server off (its login kept, its games gone from the library) or back on. */
+    suspend fun setEnabled(enabled: Boolean)
 
     /** Downloads a RomM game into the ROMs folder; null when it's there, else why not. */
     suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String?
@@ -715,5 +719,6 @@ object NoRomM : RomMPort {
     override val state = kotlinx.coroutines.flow.MutableStateFlow(dev.odinportal.lumen.core.romm.RomMState(loaded = true))
     override suspend fun connect(address: String, username: String, secret: String): String? = "RomM isn't available."
     override suspend fun disconnect() = Unit
+    override suspend fun setEnabled(enabled: Boolean) = Unit
     override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? = "RomM isn't available."
 }

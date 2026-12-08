@@ -276,6 +276,7 @@ private const val UNMEASURED_GLYPH = 0.8f
 @Composable
 private fun sourceGlyph(tab: SourceTab): (Color) -> (DrawScope.() -> Unit) {
     val emulation = if (tab == SourceTab.EMULATION) painterResource(dev.odinportal.lumen.home.ui.LumenIcon.EMULATION.res) else null
+    val romm = if (tab == SourceTab.ROMM) painterResource(dev.odinportal.lumen.home.ui.LumenIcon.DOWNLOADING.res) else null
     return { ink ->
         when (tab) {
             SourceTab.ALL -> { { drawGrid(ink) } }
@@ -284,6 +285,7 @@ private fun sourceGlyph(tab: SourceTab): (Color) -> (DrawScope.() -> Unit) {
             SourceTab.GAMENATIVE -> { { drawGamepad(ink) } }
             SourceTab.DROIDDECK -> { { drawHandheld(ink) } }
             SourceTab.MOONLIGHT -> { { drawCrescent(ink) } }
+            SourceTab.ROMM -> { { with(romm!!) { draw(size, colorFilter = ColorFilter.tint(ink)) } } }
         }
     }
 }

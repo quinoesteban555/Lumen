@@ -22,7 +22,7 @@ class LumenApp : Application(), SingletonImageLoader.Factory {
         if (::graph.isInitialized) graph.onTrimMemory(level)
     }
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader = LumenImages.newImageLoader(context)
+    override fun newImageLoader(context: PlatformContext): ImageLoader = LumenImages.newImageLoader(context, graph.romm)
 
     companion object {
         fun graph(context: Context): AppGraph = (context.applicationContext as LumenApp).graph
