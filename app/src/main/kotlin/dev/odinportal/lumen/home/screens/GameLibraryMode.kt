@@ -145,6 +145,13 @@ internal const val LIBRARY_SORT_MENU_TAG = "library:sortMenu"
 internal const val LIBRARY_ART_TAG = "library:art"
 internal fun libraryTileNameTag(gameId: String) = "library:name:$gameId"
 
+/** A tile drawn as a Spotlight-style card (the RomM tab): its focus key. */
+internal fun libraryCardTag(key: String) = "library:card:$key"
+
+/** Whether a tile's art is dimmed: a game not on the device, unless the tiles are cards (RomM's, none on the device). */
+internal fun libraryTileDimmed(game: GameView, dimNotInstalled: Boolean, card: Boolean): Boolean =
+    dimNotInstalled && !card && game.entry.installState == InstallState.NOT_INSTALLED
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LibraryGridContent(
@@ -424,7 +431,7 @@ private fun LibraryTile(
         Modifier
             .size(tileSu.su)
             .glideTarget(glide, game.id, focused, look)
-            .then(if (card) Modifier.clip(Lumen.shapes.spotlightCardFace) else Modifier)
+            .then(if (card) Modifier.testTag(libraryCardTag(HomeKeys.grid(game.id))).clip(Lumen.shapes.spotlightCardFace) else Modifier)
             .lumenFocusable(
                 focus,
                 HomeKeys.grid(game.id),
@@ -437,7 +444,7 @@ private fun LibraryTile(
             ),
     ) {
         val px = decodePx(scale, tileSu, 1f)
-        val notInstalled = dimNotInstalled && !card && game.entry.installState == InstallState.NOT_INSTALLED
+        val notInstalled = libraryTileDimmed(game, dimNotInstalled, card)
         ArtOrGeneratedCover(
             game,
             game.tileArt,
@@ -637,6 +644,7 @@ private fun ShelfTile(shelf: RomMShelf, tileSu: Float, focus: ScreenFocus, glide
         Modifier
             .size(tileSu.su)
             .glideTarget(glide, shelf.systemId, focused, look)
+            .testTag(libraryCardTag(HomeKeys.shelf(shelf.systemId)))
             .lumenFocusable(
                 focus,
                 HomeKeys.shelf(shelf.systemId),
