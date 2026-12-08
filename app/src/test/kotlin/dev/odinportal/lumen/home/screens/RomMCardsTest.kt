@@ -93,4 +93,14 @@ class RomMCardsTest {
         assertFalse(libraryTileDimmed(notHere, dimNotInstalled = true, card = true))
         assertFalse(libraryTileDimmed(GameView(fakeGame(1), null), dimNotInstalled = true, card = false))
     }
+
+    @Test
+    fun aMadeUpCoverIsntNamedTwice() {
+        // the made-up cover prints the name large; the focused caption leaves it out (user, 2026-12-08)
+        assertFalse(libraryCaptionShowsTitle(GameView(remote(2, "x360"), null)))
+        val cover = "romm:/assets/romm/resources/roms/1/2/cover/big.png"
+        val withArt = remote(3, "x360")
+        val meta = dev.odinportal.lumen.core.metadata.GameMetadata(gameId = withArt.id, coverUri = cover, squareUri = cover)
+        assertTrue(libraryCaptionShowsTitle(GameView(withArt, meta)))
+    }
 }

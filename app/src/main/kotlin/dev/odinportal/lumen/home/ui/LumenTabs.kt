@@ -29,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
@@ -97,7 +98,32 @@ fun LumenTabs(
         if (viewport <= 0) return@LaunchedEffect
         scroll.animateScrollTo(tabScrollFor(x, w, viewport.toFloat(), scroll.maxValue), tween(220, easing = LumenEasing.CubicOut))
     }
-    Box(modifier.onSizeChanged { viewport = it.width }.horizontalScroll(scroll)) {
+    val fadePx = scale.px(EDGE_FADE_SU)
+    Box(
+        modifier
+            .onSizeChanged { viewport = it.width }
+            // a tab cut by an edge fades out there rather than stopping mid-letter
+            .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                val fade = minOf(fadePx, size.width / 4f)
+                val clear = androidx.compose.ui.graphics.Color.Transparent
+                val solid = androidx.compose.ui.graphics.Color.Black
+                val dstIn = androidx.compose.ui.graphics.BlendMode.DstIn
+                if (scroll.value > 0) {
+                    drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(clear, solid), 0f, fade), size = androidx.compose.ui.geometry.Size(fade, size.height), blendMode = dstIn)
+                }
+                if (scroll.value < scroll.maxValue) {
+                    drawRect(
+                        androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(solid, clear), size.width - fade, size.width),
+                        topLeft = androidx.compose.ui.geometry.Offset(size.width - fade, 0f),
+                        size = androidx.compose.ui.geometry.Size(fade, size.height),
+                        blendMode = dstIn,
+                    )
+                }
+            }
+            .horizontalScroll(scroll),
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             labels.forEachIndexed { i, label ->
                 val on = i == selected
@@ -203,6 +229,9 @@ fun tabTag(index: Int): String = "tabs:$index"
 private const val DIM = 0.55f
 private const val BAR_SHARE = 0.6f
 private const val BAR_MIN_SU = 26f
+
+/** How far a scrolled strip fades out at an edge a tab runs past. */
+private const val EDGE_FADE_SU = 56f
 
 /** Between a tab's label and its count, and how much dimmer the count is than the label. */
 private const val COUNT_GAP_SU = 8f

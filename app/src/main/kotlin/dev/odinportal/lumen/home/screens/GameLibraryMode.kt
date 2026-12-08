@@ -145,6 +145,9 @@ internal const val LIBRARY_SORT_MENU_TAG = "library:sortMenu"
 internal const val LIBRARY_ART_TAG = "library:art"
 internal fun libraryTileNameTag(gameId: String) = "library:name:$gameId"
 
+/** Whether a focused tile's caption names the game: not over a made-up cover, which prints the name already. */
+internal fun libraryCaptionShowsTitle(game: GameView): Boolean = game.tileArt != null
+
 /** A tile drawn as a Spotlight-style card (the RomM tab): its focus key. */
 internal fun libraryCardTag(key: String) = "library:card:$key"
 
@@ -479,7 +482,8 @@ private fun LibraryTile(
                     .background(Brush.verticalGradient(listOf(Color.Transparent, colors.scrimAt(TILE_SHADE))))
                     .padding(start = LumenSpacing.S16.su, end = LumenSpacing.S16.su, top = LABEL_FADE_SU.su, bottom = LumenSpacing.S14.su),
             ) {
-                LText(game.title, type.bodyStrong, maxLines = 2, color = colors.ink)
+                // a made-up cover already prints the name large: the caption doesn't say it twice
+                if (libraryCaptionShowsTitle(game)) LText(game.title, type.bodyStrong, maxLines = 2, color = colors.ink)
                 LText(libraryTileStatus(game, running), type.bodySmall, color = colors.ink70)
             }
         }
