@@ -641,7 +641,9 @@ private fun LetterRail(games: List<GameView>, focused: GameView?, focus: ScreenF
                         onActivate = { onPick(index) },
                         onFocusChanged = {
                             railFocused = it
-                            if (it) onPreview(index)
+                            // arriving at the game's own letter (R3) keeps the grid where it is (user, 2026-12-08: it
+                            // jumped to the letter's first game); another letter shows its first game
+                            if (it && letter != lit) onPreview(index)
                         },
                     ),
                 contentAlignment = Alignment.Center,

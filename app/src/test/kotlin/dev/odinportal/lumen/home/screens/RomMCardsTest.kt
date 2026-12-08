@@ -3,6 +3,7 @@ package dev.odinportal.lumen.home.screens
 import android.app.Application
 import android.view.KeyEvent
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -117,6 +118,25 @@ class RomMCardsTest {
         compose.onNodeWithTag(HomeKeys.rail('Z'), useUnmergedTree = true).performClick()
         compose.waitForIdle()
         compose.onNodeWithTag(libraryCardTag(HomeKeys.grid(zelda.id)), useUnmergedTree = true).assertIsFocused()
+    }
+
+    @Test
+    fun r3FromAGameDownALettersRowsLeavesTheGridWhereItIs() {
+        // user, 2026-12-08: R3 on an I game a few rows down jumped to the first I game
+        val alphas = (10 until 50).map { remote(it, "snes").copy(title = "Alpha $it") }
+        start(alphas + remote(60, "snes").copy(title = "Zelda"))
+        compose.onNodeWithTag(HomeKeys.tab(SourceTab.ROMM), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        press(KeyEvent.KEYCODE_BUTTON_R2) // Platforms -> SNES
+        repeat(4) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        val deep = alphas[20]
+        val tile = libraryCardTag(HomeKeys.grid(deep.id))
+        compose.onNodeWithTag(tile, useUnmergedTree = true).assertIsFocused()
+
+        press(KeyEvent.KEYCODE_BUTTON_THUMBR)
+        compose.onNodeWithTag(HomeKeys.rail('A'), useUnmergedTree = true).assertIsFocused()
+        compose.onNodeWithTag(tile, useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag(libraryCardTag(HomeKeys.grid(alphas.first().id)), useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test
