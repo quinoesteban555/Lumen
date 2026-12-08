@@ -2,6 +2,7 @@ package dev.odinportal.lumen.home.screens
 
 import android.app.Application
 import android.view.KeyEvent
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -46,7 +47,7 @@ class RomMCardsTest {
 
     private val games = listOf(fakeGame(1, GameSource.ANDROID_NATIVE), remote(2, "snes"), remote(3, "ps2"), remote(4, "ps2"))
 
-    private fun start() {
+    private fun start(games: List<dev.odinportal.lumen.core.library.GameEntry> = this.games) {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val shell = FakeShell(games = games, scope = scope)
         shell.preferences.setHomeMode(HomeMode.LIBRARY)
@@ -102,5 +103,50 @@ class RomMCardsTest {
         val withArt = remote(3, "x360")
         val meta = dev.odinportal.lumen.core.metadata.GameMetadata(gameId = withArt.id, coverUri = cover, squareUri = cover)
         assertTrue(libraryCaptionShowsTitle(GameView(withArt, meta)))
+    }
+
+    @Test
+    fun aTappedLetterSelectsItsFirstGameEvenOffScreen() {
+        // user, 2026-12-08: a tap on G scrolled to the Gs but the game before stayed selected
+        val many = (10 until 50).map { remote(it, "snes").copy(title = "Alpha $it") }
+        val zelda = remote(60, "snes").copy(title = "Zelda")
+        start(many + zelda)
+        compose.onNodeWithTag(HomeKeys.tab(SourceTab.ROMM), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        press(KeyEvent.KEYCODE_BUTTON_R2) // Platforms -> SNES
+        compose.onNodeWithTag(HomeKeys.rail('Z'), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(libraryCardTag(HomeKeys.grid(zelda.id)), useUnmergedTree = true).assertIsFocused()
+    }
+
+    @Test
+    fun r3BrowsesTheLettersAPicksOneAndBGoesBack() {
+        // user, 2026-12-08: R3 to the rail, the stick through the letters, A to go there, B back to the game before
+        val alphas = (10 until 50).map { remote(it, "snes").copy(title = "Alpha $it") }
+        val mario = remote(55, "snes").copy(title = "Mario")
+        val zelda = remote(60, "snes").copy(title = "Zelda")
+        start(alphas + mario + zelda)
+        compose.onNodeWithTag(HomeKeys.tab(SourceTab.ROMM), useUnmergedTree = true).performClick()
+        compose.waitForIdle()
+        press(KeyEvent.KEYCODE_BUTTON_R2) // Platforms -> SNES
+        val first = libraryCardTag(HomeKeys.grid(alphas.first().id))
+        compose.onNodeWithTag(first, useUnmergedTree = true).assertIsFocused()
+
+        press(KeyEvent.KEYCODE_BUTTON_THUMBR)
+        compose.onNodeWithTag(HomeKeys.rail('A'), useUnmergedTree = true).assertIsFocused()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithTag(HomeKeys.rail('Z'), useUnmergedTree = true).assertIsFocused()
+        // B: back to the game focus came from
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        compose.waitForIdle()
+        compose.onNodeWithTag(first, useUnmergedTree = true).assertIsFocused()
+
+        // A: the letter's first game
+        press(KeyEvent.KEYCODE_BUTTON_THUMBR)
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // M
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitForIdle()
+        compose.onNodeWithTag(libraryCardTag(HomeKeys.grid(mario.id)), useUnmergedTree = true).assertIsFocused()
     }
 }

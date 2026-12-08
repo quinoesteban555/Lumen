@@ -99,6 +99,10 @@ object HomeKeys {
     fun shelf(systemId: String) = "$SHELF_PREFIX$systemId"
     const val SHELF_PREFIX = "shelf:"
 
+    /** A letter on the Library grid's letter rail. */
+    fun rail(letter: Char) = "$RAIL_PREFIX$letter"
+    const val RAIL_PREFIX = "rail:"
+
     /** The Library layout's round sort button, and the orders in its menu. */
     const val LIBRARY_SORT = "library:sort"
     fun sortOption(index: Int) = "library:sort:$index"
@@ -700,6 +704,20 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
         switchTab(tabs[Math.floorMod(index + step, tabs.size)], keepTopFocus)
     }
 
+    // the Library grid's letter rail (R3, user 2026-12-08): shown sorted by name; the game focus came from, for B
+    val railLetters = remember(games) { libraryLetters(games) }
+    val railShown = mode == HomeMode.LIBRARY && collectionOrder == CollectionOrder.NAME && shelves == null && railLetters.size >= 2
+    var railReturn by remember { mutableStateOf<String?>(null) }
+
+    /** Focus on [id]'s tile, the grid scrolled to it first when it isn't drawn. */
+    fun focusGridGame(id: String) {
+        selection.value = id
+        if (!focus.focus(HomeKeys.grid(id))) {
+            rowStart++
+            focusNewRow(HomeKeys.grid(id))
+        }
+    }
+
     // the Library layout's sort menu (L3)
     var sortOpen by remember { mutableStateOf(false) }
     LaunchedEffect(sortOpen) {
@@ -978,6 +996,51 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                 }
                 true
             }
+            // R3: the letter rail, at the focused game's letter; R3 again goes back as B does
+            action == InputAction.STICK_PRESS && railShown && (HomeKeys.isGame(key) || key?.startsWith(HomeKeys.RAIL_PREFIX) == true) -> {
+                if (!isRepeat) {
+                    if (key?.startsWith(HomeKeys.RAIL_PREFIX) == true) {
+                        railReturn?.let(::focusGridGame)
+                        railReturn = null
+                    } else {
+                        val id = key?.substringAfter(':') ?: selection.value
+                        val game = games.firstOrNull { it.id == id }
+                        if (game != null) {
+                            railReturn = game.id
+                            focus.focus(HomeKeys.rail(libraryLetter(game.title)))
+                        }
+                    }
+                }
+                true
+            }
+            key?.startsWith(HomeKeys.RAIL_PREFIX) == true -> {
+                val index = railLetters.indexOfFirst { HomeKeys.rail(it.first) == key }
+                when (action) {
+                    InputAction.UP, InputAction.DOWN -> {
+                        val next = index + if (action == InputAction.DOWN) 1 else -1
+                        railLetters.getOrNull(next)?.let { focus.focus(HomeKeys.rail(it.first)) }
+                        true
+                    }
+                    // A: that letter's first game, as a tap on it
+                    InputAction.CONFIRM -> {
+                        if (!isRepeat) {
+                            railReturn = null
+                            railLetters.getOrNull(index)?.let { focusGridGame(games[it.second].id) }
+                        }
+                        true
+                    }
+                    // B: back to the game focus came from, the preview undone
+                    InputAction.BACK -> {
+                        if (!isRepeat) {
+                            val back = railReturn ?: railLetters.getOrNull(index)?.let { games[it.second].id }
+                            railReturn = null
+                            back?.let(::focusGridGame)
+                        }
+                        true
+                    }
+                    else -> action.isMove
+                }
+            }
             action == InputAction.MENU -> { menu.show(); true }
             action == InputAction.SETTINGS -> { controller.navigate(Destination.Settings); true }
             // View opens Search; held, Surprise me (user, 2026-12-07: the layout lives in Settings, not on a button)
@@ -1162,6 +1225,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
 
     HomeHints(controller, entry, focus, viewTarget(mode, deps.preferences.otherHomeMode), hasGames, emptyAction, menu, profileMenu, library, moving = rowMove != null, browsing = artBookBrowsing,
         sortHint = false, // the Library shows its sort at the tabs' end (L3)
+        letterHint = railShown,
         artBookHints = artBookHints(
             artBook.gamesOpen,
             artBook.selectedKey?.let { artBook.games.selected(it, artBook.games.shown(it, artGames[it].orEmpty())) },
@@ -1381,6 +1445,8 @@ private fun HomeHints(
     artBookHints: List<Hint> = emptyList(),
     /** The Library layout: L3 sorts. */
     sortHint: Boolean = false,
+    /** The Library grid sorted by name: R3 goes to the letter rail. */
+    letterHint: Boolean = false,
 ) {
     val key = focus.focusedKey
     // Selene's R3 hint (`HomeHints`, `LibraryStage`): shown while a trailer plays, naming what R3 does next.
@@ -1394,6 +1460,7 @@ private fun HomeHints(
                 val install = !running && library.firstOrNull { it.id == focusedId }?.installState == InstallState.NOT_INSTALLED
                 soundHint + listOfNotNull(
                     Hint(InputAction.LEFT_STICK_PRESS, "Sort").takeIf { sortHint },
+                    Hint(InputAction.STICK_PRESS, "Letters").takeIf { letterHint && trailer == null },
                     Hint(InputAction.INFO, if (running) "Close game" else "Details"),
                     Hint(InputAction.ALT, "Game options"),
                     Hint(InputAction.CONFIRM, if (running) "Resume" else if (library.firstOrNull { it.id == focusedId }?.hostOffline == true) PC_OFFLINE else if (install) "Install" else "Play"),
@@ -1403,6 +1470,7 @@ private fun HomeHints(
             }
         key.startsWith("shot:") -> listOf(Hint(InputAction.CONFIRM, "View"))
         key.startsWith(HomeKeys.LIBRARY_SORT) -> listOf(Hint(InputAction.BACK, "Close"), Hint(InputAction.CONFIRM, "Select"))
+        key.startsWith(HomeKeys.RAIL_PREFIX) -> listOf(Hint(InputAction.BACK, "Back"), Hint(InputAction.CONFIRM, "Go to letter"))
         key.startsWith("pic:") -> listOf(Hint(InputAction.CONFIRM, "Open"))
         // Selene's card hints: "Y Move · A Open"
         key.startsWith("card:") -> listOf(Hint(InputAction.ALT, "Move"), Hint(InputAction.CONFIRM, "Open"))

@@ -151,6 +151,7 @@ internal fun libraryCaptionShowsTitle(game: GameView): Boolean = game.tileArt !=
 /** A tile drawn as a Spotlight-style card (the RomM tab): its focus key. */
 internal fun libraryCardTag(key: String) = "library:card:$key"
 
+
 /** Whether a tile's art is dimmed: a game not on the device, unless the tiles are cards (RomM's, none on the device). */
 internal fun libraryTileDimmed(game: GameView, dimNotInstalled: Boolean, card: Boolean): Boolean =
     dimNotInstalled && !card && game.entry.installState == InstallState.NOT_INSTALLED
@@ -325,10 +326,24 @@ internal fun LibraryGridContent(
                     LetterRail(
                         games,
                         selectedGame.value,
-                        onPick = { index ->
-                            railScope.launch { gridState.scrollToItem(index / layout.columns * layout.columns) }
+                        focus,
+                        onPreview = { index ->
+                            // the letter's first game shows in the header and the grid while focus stays on the rail
                             selection.value = games[index].id
-                            focus.focus(HomeKeys.grid(games[index].id))
+                            railScope.launch { gridState.animateScrollToItem(index / layout.columns * layout.columns) }
+                        },
+                        onPick = { index ->
+                            val picked = games[index].id
+                            selection.value = picked
+                            // the letter's first game takes focus once the scroll has composed its tile (user, 2026-12-08:
+                            // the game before stayed selected, as the tile wasn't there yet to be focused)
+                            railScope.launch {
+                                gridState.scrollToItem(index / layout.columns * layout.columns)
+                                repeat(RAIL_FOCUS_FRAMES) {
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    if (focus.focus(HomeKeys.grid(picked))) return@launch
+                                }
+                            }
                         },
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -536,6 +551,12 @@ private const val TILE_BADGE_INSET_SU = 10f
 private const val SOURCE_BADGE_SU = 34f
 private const val RAIL_LETTER_SU = 26f
 
+/** How many frames a picked letter waits for its game's tile to be composed before giving up on focusing it. */
+private const val RAIL_FOCUS_FRAMES = 4
+
+/** The focus ring round a rail letter while the rail has focus (R3). */
+private const val RAIL_RING_SU = 2f
+
 
 /**
  * The focused game over the grid: its logo (its name where it has none) and its figures, the source among them. It
@@ -586,29 +607,43 @@ internal fun libraryLetter(title: String): Char {
     return if (c in 'A'..'Z') c else '#'
 }
 
+/** The letters the games sorted by name start with, each with its first game's index ([LetterRail]'s letters). */
+internal fun libraryLetters(games: List<GameView>): List<Pair<Char, Int>> {
+    val out = LinkedHashMap<Char, Int>()
+    games.forEachIndexed { i, g -> out.getOrPut(libraryLetter(g.title)) { i } }
+    return out.toList()
+}
+
 /**
  * The letters of the games sorted by name, right of the grid (user, 2026-12-07 draft); the focused game's letter is
- * lit, and a tap goes to that letter's first game.
+ * lit, and a tap goes to that letter's first game. R3 brings focus here (user, 2026-12-08): Up / Down [onPreview] a
+ * letter's first game (the header and grid follow), A picks it as a tap does, B goes back to the game before.
  */
 @Composable
-private fun LetterRail(games: List<GameView>, focused: GameView?, onPick: (Int) -> Unit, modifier: Modifier) {
+private fun LetterRail(games: List<GameView>, focused: GameView?, focus: ScreenFocus, onPick: (Int) -> Unit, onPreview: (Int) -> Unit, modifier: Modifier) {
     val colors = Lumen.colors
     val type = Lumen.typography
-    val firsts = remember(games) {
-        val out = LinkedHashMap<Char, Int>()
-        games.forEachIndexed { i, g -> out.getOrPut(libraryLetter(g.title)) { i } }
-        out.toList()
-    }
+    val firsts = remember(games) { libraryLetters(games) }
     if (firsts.size < 2) return
     val lit = focused?.let { libraryLetter(it.title) }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
         firsts.forEach { (letter, index) ->
             val on = letter == lit
+            var railFocused by remember { mutableStateOf(false) }
             Box(
                 Modifier
                     .size(RAIL_LETTER_SU.su)
                     .background(if (on) colors.ink else Color.Transparent, Lumen.shapes.circle)
-                    .tapAction(InputAction.CONFIRM) { onPick(index) },
+                    .then(if (railFocused) Modifier.border(RAIL_RING_SU.su, colors.focus, Lumen.shapes.circle) else Modifier)
+                    .lumenFocusable(
+                        focus,
+                        HomeKeys.rail(letter),
+                        onActivate = { onPick(index) },
+                        onFocusChanged = {
+                            railFocused = it
+                            if (it) onPreview(index)
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 LText(letter.toString(), type.microCapsBold, color = if (on) colors.scrim.copy(alpha = 1f) else colors.ink55)
