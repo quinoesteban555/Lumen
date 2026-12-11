@@ -9,6 +9,7 @@ import dev.odinportal.lumen.core.metadata.SealedStorage
 import dev.odinportal.lumen.core.metadata.SecretCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,9 +32,11 @@ private fun fixture(name: String): String =
 private class FakeHttp : MetadataHttp {
     val urls = mutableListOf<String>()
     val answers = mutableMapOf<String, () -> String>()
+    val threads = mutableListOf<Thread>()
 
     override suspend fun get(url: String, headers: Map<String, String>, maxBytes: Int): ByteArray {
         urls += url
+        threads += Thread.currentThread()
         val endpoint = url.substringAfter("/API/").substringBefore('?')
         val consoleOrGame = Regex("[?&](i|g)=(\\d+)").find(url)?.groupValues?.get(2)
         val answer = answers["$endpoint:$consoleOrGame"] ?: answers[endpoint] ?: throw HttpStatusException(url, 500)
@@ -213,6 +216,28 @@ class RetroAchievementsTest {
     }
 
     @Test
+    fun signInAndProgressCalledOnTheMainThreadReachTheNetworkOffIt() {
+        // GitHub #3: Save on the sign-in page ran the request on the main thread (NetworkOnMainThreadException)
+        val h = Harness(temp)
+        h.http.answers["API_GetUserProfile.php"] = { fixture("user_profile.json") }
+        h.http.answers["API_GetGameList.php"] = { fixture("game_list.json") }
+        h.http.answers["API_GetGameInfoAndUserProgress.php"] = { fixture("game_progress.json") }
+        var mainThread: Thread? = null
+        val main = java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task, "main").also { mainThread = it } }.asCoroutineDispatcher()
+        main.use { dispatcher ->
+            runBlocking(dispatcher) {
+                h.manager().signIn("maxmilyin", key)
+                val api = RetroAchievementsApi(h.http)
+                api.gameList(1, key)
+                api.gameProgress(1, "MaxMilyin", key)
+            }
+        }
+        assertEquals(3, h.http.threads.size)
+        assertTrue(mainThread != null)
+        assertFalse(h.http.threads.toString(), mainThread in h.http.threads)
+    }
+
+    @Test
     fun aRejectedSignInKeepsNothing() = runBlocking {
         val h = Harness(temp)
         h.http.answers["API_GetUserProfile.php"] = { throw HttpStatusException("https://retroachievements.org/API/x", 401) }
@@ -222,6 +247,51 @@ class RetroAchievementsTest {
         assertTrue(h.storage.values.isEmpty())
         assertThrows(IllegalArgumentException::class.java) { runBlocking { manager.signIn("someone", "short") } }
         Unit
+    }
+
+    @Test
+    fun storedCredentialsThatCantBeReadStartSignedOut() = runBlocking {
+        // issue 3 (2.0.0): unreadable stored credentials must not take the app down at start
+        val h = Harness(temp)
+        val unreadable = object : SealedStorage {
+            override suspend fun read(name: String): Sealed? = throw IllegalArgumentException("bad base64")
+            override suspend fun write(name: String, sealed: Sealed?) = Unit
+        }
+        val manager = RetroAchievementsManager(
+            api = RetroAchievementsApi(h.http),
+            credentials = CredentialStore(XorCipher(), unreadable),
+            files = h.files,
+            hashes = RaHashCache(h.hashFile),
+            lists = RaGameListCache(h.listFolder),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            clock = { h.now },
+        )
+        val state = manager.state.value
+        assertTrue(state.toString(), state is RaAccountState.SignedOut && state.reason != null)
+        assertNull(manager.progress(RomRef("rom:gb:x", "gb", "u", "primary:ROMs/gb/x.gb", "X")))
+    }
+
+    @Test
+    fun aKeystoreThatCantSealFailsWithASecurityExceptionAndKeepsNothing() = runBlocking {
+        // issue 3: the sign-in screen answers this with a message (ShellController.signInToRetroAchievements)
+        val h = Harness(temp)
+        h.http.answers["API_GetUserProfile.php"] = { fixture("user_profile.json") }
+        val failing = object : SecretCipher {
+            override fun encrypt(plaintext: ByteArray): Sealed = throw GeneralSecurityException("Keystore")
+            override fun decrypt(sealed: Sealed): ByteArray = throw GeneralSecurityException("Keystore")
+        }
+        val manager = RetroAchievementsManager(
+            api = RetroAchievementsApi(h.http),
+            credentials = CredentialStore(failing, h.storage),
+            files = h.files,
+            hashes = RaHashCache(h.hashFile),
+            lists = RaGameListCache(h.listFolder),
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            clock = { h.now },
+        )
+        assertThrows(GeneralSecurityException::class.java) { runBlocking { manager.signIn("maxmilyin", key) } }
+        assertEquals(RaAccountState.SignedOut(), manager.state.value)
+        assertTrue(h.storage.values.isEmpty())
     }
 
     @Test

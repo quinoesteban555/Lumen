@@ -20,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -146,6 +149,24 @@ class SteamMetadataRepositoryTest {
         val match = db.metadataDao().match(game.id)!!
         assertEquals("romm", match.provider)
         assertEquals("7", match.providerId)
+    }
+
+    @Test
+    fun theSecondCopyOfASteamGameCopiesTheFirstCopysArtInsteadOfFetchingAgain() = runBlocking {
+        serveSteamPersona()
+        val deck = gameNativeSteam().copy(id = "droiddeck:STEAM:1687950", packageName = "com.droiddeck", source = GameSource.DROIDDECK)
+        source.games = listOf(gameNativeSteam(), deck)
+        val (_, repo) = start()
+
+        val first = awaitMetadata(repo, P5R)
+        val second = awaitMetadata(repo, deck.id)
+
+        assertEquals("one fetch for both copies", 1, http.requested.count { "appdetails" in it })
+        assertEquals("steam", second.source)
+        assertEquals(first.screenshotUris.size, second.screenshotUris.size)
+        assertTrue("the copy has files of its own", second.coverUri != first.coverUri)
+        assertEquals(size(first.coverUri), size(second.coverUri))
+        assertEquals(size(first.logoUri), size(second.logoUri))
     }
 
     @Test
@@ -496,6 +517,76 @@ class SteamMetadataRepositoryTest {
         val order = listOf("storesearch", "/api/igdb/search", "search/autocomplete").map { key -> http.requested.indexOfFirst { key in it } }
         assertTrue("Steam, then IGDB, then SteamGridDB: $order", order[0] in 0 until order[1] && order[1] < order[2])
         assertEquals("steamgriddb", db.metadataDao().match("android:indie.gem")!!.provider)
+    }
+
+    /**
+     * Reddit: Next art "gets stuck and doesn't query the next available visual". It went through SteamGridDB's three best
+     * only and then round again, and every picture after the first had the same file URI, so the screen kept the old one.
+     */
+    @Test
+    fun nextArtGoesThroughEverySteamGridDbPictureAndEachShowsAtOnce() = runBlocking {
+        val id = serveIndieGemSquares(5)
+        val (_, repo) = start(sgdbKey = "0123456789abcdef0123456789abcdef")
+        var shown = awaitMetadata(repo, id).squareUri
+
+        val fetched = mutableListOf<String>()
+        repeat(4) {
+            http.requested.clear()
+            assertTrue(repo.nextProviderArt(id, ArtKind.TILE))
+            fetched += http.requested.filter { it.startsWith(SQUARE_CDN) }.map { it.removePrefix(SQUARE_CDN) }
+            val previous = shown
+            shown = withTimeout(5_000) { repo.all.first { it[id]?.squareUri != previous } }.getValue(id).squareUri
+        }
+        assertEquals(listOf("square1.jpg", "square2.jpg", "square3.jpg", "square4.jpg"), fetched)
+    }
+
+    @Test
+    fun twoQuickNextArtPressesShowTwoPictures() = runBlocking {
+        val id = serveIndieGemSquares(4)
+        val (_, repo) = start(sgdbKey = "0123456789abcdef0123456789abcdef")
+        awaitMetadata(repo, id)
+        http.wait = { url -> if (url.startsWith(SQUARE_CDN)) delay(100) }
+        http.requested.clear()
+
+        val presses = List(2) { async(Dispatchers.Default) { repo.nextProviderArt(id, ArtKind.TILE) } }
+        assertEquals(listOf(true, true), presses.awaitAll())
+        assertEquals(listOf("square1.jpg", "square2.jpg"), http.requested.filter { it.startsWith(SQUARE_CDN) }.map { it.removePrefix(SQUARE_CDN) })
+    }
+
+    @Test
+    fun aSteamGridDbPictureThatFailsIsPassedOverByNextArt() = runBlocking {
+        val id = serveIndieGemSquares(3)
+        http.routes.add(0, Route({ it == SQUARE_CDN + "square2.jpg" }) { throw HttpStatusException(SQUARE_CDN + "square2.jpg", 500) })
+        val (_, repo) = start(sgdbKey = "0123456789abcdef0123456789abcdef")
+        awaitMetadata(repo, id)
+
+        assertTrue(repo.nextProviderArt(id, ArtKind.TILE))
+        http.requested.clear()
+        assertTrue("the next one after the broken one", repo.nextProviderArt(id, ArtKind.TILE))
+        assertEquals(listOf("square2.jpg", "square0.jpg"), http.requested.filter { it.startsWith(SQUARE_CDN) }.map { it.removePrefix(SQUARE_CDN) })
+    }
+
+    /**
+     * Reddit (2.0.0, Metadata source > Next square art): when the square picked couldn't be used, the tile showed the one
+     * after it, and the next press picked that one again: nothing changed.
+     */
+    @Test
+    fun nextSquareArtGoesOnFromTheSquareShownWhenThePickedOneFailed() = runBlocking {
+        val id = serveIndieGemSquares(3)
+        http.routes.add(0, Route({ it == SQUARE_CDN + "square1.jpg" }) { throw HttpNotFoundException(SQUARE_CDN + "square1.jpg", 404) })
+        val (_, repo) = start(sgdbKey = "0123456789abcdef0123456789abcdef")
+        awaitMetadata(repo, id)
+
+        val tiles = mutableListOf<String>()
+        repeat(2) {
+            val before = now
+            now += DAY
+            http.requested.clear()
+            repo.nextSquareArt(id)
+            awaitFetchedAfter(repo, id, before)
+            tiles += http.requested.filter { it.startsWith(SQUARE_CDN) }.map { it.removePrefix(SQUARE_CDN) }.last()
+        }
+        assertEquals(listOf("square2.jpg", "square0.jpg"), tiles)
     }
 
     /**
@@ -1271,6 +1362,30 @@ class SteamMetadataRepositoryTest {
         http.routes += Route({ it.endsWith("/logo.png") }) { png(800, 300) }
     }
 
+    /** Indie Gem, found on SteamGridDB only, with [count] square pictures (square0.jpg best voted), each its own colour. */
+    private fun serveIndieGemSquares(count: Int): String {
+        http.routes += Route({ "storesearch" in it }) { """{"total":0,"items":[]}""".toByteArray() }
+        http.routes += Route({ it.endsWith("/api/igdb/search") }) { """{"data":[]}""".toByteArray() }
+        http.routes += Route({ "search/autocomplete" in it }) { """{"success":true,"data":[{"id":42,"name":"Indie Gem"}]}""".toByteArray() }
+        http.routes += Route({ "grids/game/42" in it && "600x900" in it }) { sgdbImages("grid.jpg", "image/jpeg") }
+        http.routes += Route({ "grids/game/42" in it }) {
+            val items = (0 until count).joinToString(",") { i ->
+                """{"url":"${SQUARE_CDN}square$i.jpg","width":512,"height":512,"mime":"image/jpeg","upvotes":${10 - i},"downvotes":0}"""
+            }
+            """{"success":true,"data":[$items]}""".toByteArray()
+        }
+        http.routes += Route({ it.endsWith("/grid.jpg") }) { jpeg(600, 900) }
+        (0 until count).forEach { i ->
+            http.routes += Route({ it == "${SQUARE_CDN}square$i.jpg" }) {
+                val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(40 * i, 200 - 40 * i, 90)) }
+                encode(bitmap, Bitmap.CompressFormat.JPEG)
+            }
+        }
+        val id = "android:indie.gem"
+        source.games = listOf(DiscoveredGame(id, "Indie Gem", "indie.gem", null, GameSource.ANDROID_NATIVE))
+        return id
+    }
+
     private fun sgdbImages(file: String, mime: String): ByteArray =
         """{"success":true,"data":[{"url":"https://cdn2.steamgriddb.com/x/$file","width":600,"height":900,"mime":"$mime","upvotes":1,"downvotes":0}]}""".toByteArray()
 
@@ -1361,10 +1476,14 @@ class SteamMetadataRepositoryTest {
         /** Runs before every request; throws to stand for the network itself failing. */
         @Volatile var gate: (String) -> Unit = {}
 
+        /** Runs before every answer; suspends to stand for a request taking its time. */
+        @Volatile var wait: suspend (String) -> Unit = {}
+
         override suspend fun get(url: String, headers: Map<String, String>, maxBytes: Int): ByteArray {
             requested += url
             headersOf[url] = headers
             gate(url)
+            wait(url)
             val route = synchronized(routes) { routes.firstOrNull { it.matches(url) } } ?: throw HttpNotFoundException(url, 404)
             return route.body()
         }
@@ -1411,5 +1530,6 @@ class SteamMetadataRepositoryTest {
         const val PROXY_API = "https://lumen-art.me.workers.dev/api/v2/"
         const val BXP_LOGO_DIR = "2062430/776432359d586a2cf428b40cab1c3f827fc8e2dc"
         const val DAY = 24L * 60 * 60 * 1000
+        const val SQUARE_CDN = "https://cdn2.steamgriddb.com/x/"
     }
 }

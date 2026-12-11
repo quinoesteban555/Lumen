@@ -173,7 +173,7 @@ class EmptyTabHeroTest {
         assertEquals(1, hosts.syncs)
     }
 
-    /** The empty GameNative tab's code: at most a third of the screen's height (360 px on the Odin's 1080). */
+    /** The empty GameNative tab's code: at most a third of the screen's height (360 px on the device's 1080). */
     @Test
     fun theSteamCodeOnAnEmptyTabIsCompact() {
         start(setOf(GameSource.GAMENATIVE))

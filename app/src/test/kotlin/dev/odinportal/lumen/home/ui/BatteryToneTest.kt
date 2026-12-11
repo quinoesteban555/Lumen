@@ -44,7 +44,7 @@ class PassthroughTest {
         org.junit.Assert.assertFalse(dev.odinportal.lumen.home.shell.isPassthrough(charging, ac, separationOn = true))
     }
 
-    /** User, 2026-12-05: "as long as the Odin is charging, it should stay green": filling, at the limit or passthrough. */
+    /** User, 2026-12-05: "as long as the device is charging, it should stay green": filling, at the limit or passthrough. */
     @Test
     fun onTheChargerItStaysGreen() {
         assertEquals(BatteryTone.CHARGING, batteryTone(level = 80, charging = false, saver = true, plugged = true))

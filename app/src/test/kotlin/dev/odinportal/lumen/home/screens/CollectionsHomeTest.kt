@@ -245,6 +245,60 @@ class CollectionsHomeTest {
         assertTrue(controller.collections.all.value.single().gameIds.isEmpty())
     }
 
+    // ---- Settings > Games > Platforms (Reddit, 2.0.0: add platforms from Settings) ----
+
+    @Test
+    fun aPlatformMadeInSettingsStaysEmptyUntilGamesJoinIt() {
+        start()
+        compose.runOnUiThread { controller.navigate(Destination.Platforms) }
+        compose.waitForIdle()
+        compose.onNodeWithText("New platform").assertExists()
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // past Sort automatically
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(Destination.CollectionName(platform = true), controller.navigator.current.destination)
+        compose.onNodeWithTag(COLLECTION_NAME_FIELD).performTextInput("PS4")
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        assertEquals(Destination.Platforms, controller.navigator.current.destination)
+        assertEquals(listOf("PS4"), controller.platforms.all.value.map { it.name })
+        assertTrue("not a collection", controller.collections.all.value.isEmpty())
+        val ps4 = controller.platforms.all.value.single()
+
+        // another game moving between platforms leaves the empty one alone; the one a game leaves empty goes
+        compose.runOnUiThread {
+            val switch = controller.platforms.create("Switch ports", firstGame = "g1")!!
+            controller.setPlatform("g1", null)
+            assertNull(controller.platforms.get(switch.id))
+            controller.setPlatform("g2", ps4.id)
+            controller.setPlatform("g2", null)
+            assertNull("emptied by the game leaving it", controller.platforms.get(ps4.id))
+        }
+    }
+
+    @Test
+    fun platformsAreRenamedAndDeletedFromSettings() {
+        start { it.platforms.create("PS4", firstGame = "g1") }
+        val ps4 = controller.platforms.all.value.single()
+        compose.runOnUiThread { controller.navigate(Destination.Platforms) }
+        compose.waitForIdle()
+        compose.onNodeWithText("1 game").assertExists()
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // past Sort automatically
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(Destination.CollectionName(collectionId = ps4.id, platform = true), controller.navigator.current.destination)
+        compose.onNodeWithTag(COLLECTION_NAME_FIELD).performTextClearance()
+        compose.onNodeWithTag(COLLECTION_NAME_FIELD).performTextInput("PlayStation 4")
+        press(KeyEvent.KEYCODE_BUTTON_START)
+        assertEquals("PlayStation 4", controller.platforms.get(ps4.id)!!.name)
+
+        compose.waitUntil(3_000) { runCatching { compose.onNodeWithTag(CollectionsKeys.row(controller.platforms.get(ps4.id)!!)).assertIsFocused() }.isSuccess }
+        press(KeyEvent.KEYCODE_BUTTON_X)
+        assertEquals("Delete PlayStation 4?", controller.dialog?.title)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertTrue(controller.platforms.all.value.isEmpty())
+        assertEquals("the game stays in the library", 6, shell.library.games.value.size)
+    }
+
     @Test
     fun renamingTypesAfterTheNameThere() {
         // QA 2026-12-05: the cursor opened before the name, so typing went in front of it

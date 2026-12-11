@@ -5,6 +5,7 @@ import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.home.fakes.FakeShell
 import dev.odinportal.lumen.home.fakes.fakeGame
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -67,6 +68,8 @@ class LaunchRecoveryTest {
         shell.launcher.result = LaunchResult.Failed("The emulator is not installed or cannot open Game 7")
 
         controller.launch(rom)
+        // a ROM's launch first looks whether its emulator is still open
+        runCurrent()
         assertEquals("Play with…", controller.dialog!!.yesLabel)
         controller.tapDialogAnswer(yes = true)
 
@@ -80,6 +83,8 @@ class LaunchRecoveryTest {
         shell.launcher.result = LaunchResult.Failed("The file for Game 7 isn't there any more.", romUnreadable = true)
 
         controller.launch(rom)
+        // a ROM's launch first looks whether its emulator is still open
+        runCurrent()
 
         assertNull(controller.dialog)
         assertEquals("Game 7", controller.notice?.title)

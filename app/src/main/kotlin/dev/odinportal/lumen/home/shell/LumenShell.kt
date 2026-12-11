@@ -119,6 +119,8 @@ fun LumenShell(controller: ShellController, systemReducedMotion: Boolean) {
                 swapConfirmBack = swap,
                 batterySaving = controller.batterySaving,
                 batteryPercent = settings.batteryPercent,
+                clock = settings.topBarClock,
+                battery = settings.topBarBattery,
                 // off with Reduce motion or Battery saver too
                 parallax = parallax,
                 parallaxStrength = settings.parallaxStrength.scale,
@@ -133,11 +135,19 @@ fun LumenShell(controller: ShellController, systemReducedMotion: Boolean) {
             // what the popup panels' frosted glass blurs (the art here, each screen's content there)
             dev.odinportal.lumen.home.ui.LocalPanelHaze provides panelHaze,
         ) {
+            // Settings > Theme > Background: Android's wallpaper (a live one too) seen through a clear window, a shade over it
+            val preview0 = controller.backdropPreview
+            val systemWallpaper = SeleneWallpapers.isSystem(
+                if (preview0 != null) preview0.wallpaper else SeleneWallpapers.resolve(settings.themeId, settings.wallpaper),
+            ) && !settings.oledBlack
+            val window = androidx.activity.compose.LocalActivity.current?.window
+            androidx.compose.runtime.SideEffect {
+                window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (systemWallpaper) android.graphics.Color.TRANSPARENT else android.graphics.Color.BLACK))
+            }
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Lumen.brushes.backdropBase)
-                    .background(Lumen.brushes.backdrop)
+                    .then(if (systemWallpaper) Modifier else Modifier.background(Lumen.brushes.backdropBase).background(Lumen.brushes.backdrop))
                     .pointerInput(deps.idle) { wakeOnPointer(deps.idle) },
             ) {
                 if (!idle.idleScreen) {
@@ -284,8 +294,9 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 Destination.ArtworkServer -> ArtworkServerScreen(controller, entry)
                 Destination.RetroAchievementsSignIn -> dev.odinportal.lumen.home.screens.RetroAchievementsSignInScreen(controller, entry)
                 Destination.SteamSignIn -> SteamSignInScreen(controller, entry)
+                Destination.SteamProfileSignIn -> SteamSignInScreen(controller, entry, forProfile = true)
                 is Destination.NotInstalled -> NotInstalledScreen(controller, entry, destination.gameId)
-                is Destination.GameOptions -> GameOptionsScreen(controller, entry, destination.gameId, playWith = destination.playWith)
+                is Destination.GameOptions -> GameOptionsScreen(controller, entry, destination.gameId, playWith = destination.playWith, playOn = destination.playOn)
                 is Destination.Achievements -> AchievementsScreen(controller, entry, destination.gameId)
                 Destination.Search -> SearchScreen(controller, entry)
                 Destination.Apps -> AppsScreen(controller, entry)
@@ -308,6 +319,8 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 is Destination.AvatarPicker -> dev.odinportal.lumen.home.screens.AvatarPickerScreen(controller, entry, destination.profileId)
                 Destination.Capabilities -> CapabilitiesScreen(controller, entry)
                 Destination.HiddenGames -> HiddenGamesScreen(controller, entry)
+                Destination.TabOrder -> dev.odinportal.lumen.home.screens.TabOrderScreen(controller, entry)
+                Destination.CustomEmulators -> dev.odinportal.lumen.home.screens.CustomEmulatorsScreen(controller, entry)
                 Destination.About -> AboutScreen(controller, entry)
                 Destination.Onboarding -> OnboardingScreen(controller, entry)
                 Destination.SetupCheck -> OnboardingScreen(controller, entry, firstRun = false)
@@ -316,7 +329,9 @@ private fun DestinationHost(controller: ShellController, saveableStateHolder: Sa
                 is Destination.PcStreamingLogin -> dev.odinportal.lumen.home.screens.PcStreamingLoginScreen(controller, entry, destination.address, destination.name)
                 Destination.RomMLogin -> dev.odinportal.lumen.home.screens.RomMLoginScreen(controller, entry)
                 Destination.Collections -> dev.odinportal.lumen.home.screens.CollectionsScreen(controller, entry)
+                Destination.Platforms -> dev.odinportal.lumen.home.screens.CollectionsScreen(controller, entry, platforms = true)
                 is Destination.GameName -> dev.odinportal.lumen.home.screens.GameNameScreen(controller, entry, destination.gameId)
+                is Destination.ArtworkPicker -> dev.odinportal.lumen.home.screens.ArtworkPickerScreen(controller, entry, destination.gameId, destination.kind)
                 is Destination.CollectionName ->
                     dev.odinportal.lumen.home.screens.CollectionNameScreen(controller, entry, destination.collectionId, destination.gameId, destination.platform)
             }

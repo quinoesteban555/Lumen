@@ -68,6 +68,16 @@ class EmulatorChoiceTest {
     }
 
     @Test
+    fun aGamesPickMadeTheSystemsDefaultLeavesTheGameFollowingIt() {
+        val id = GameIds.rom("psx", "primary:ROMs/psx/a.chd")
+        val choices = EmulatorChoices(systems = mapOf("psx" to duck), games = mapOf(id to retro, "other" to duck))
+            .withSystemFromGame(id, "psx", retro)
+        assertEquals(mapOf("psx" to retro), choices.systems)
+        assertEquals(mapOf("other" to duck), choices.games)
+        assertEquals(retro, EmulationSource.entry(psx, "primary:ROMs/psx/a.chd", "a.chd", "content://x", choices, installed(duck, retro)).packageName)
+    }
+
+    @Test
     fun choicesSurviveTheirPreferenceForm() {
         val map = mapOf("rom:psx:primary:ROMs/psx/A = B.chd" to duck, "psx" to retro)
         assertEquals(map, EmulatorChoices.decode(EmulatorChoices.encode(map)))
@@ -220,5 +230,12 @@ class EmulatorChoiceTest {
         assertEquals("RetroArch", Emulation.emulatorLabel(retro, listOf(duck, retro)))
         assertEquals("RetroArch ($retro32)", Emulation.emulatorLabel(retro32, listOf(duck, retro, retro32)))
         assertEquals("com.example.emu", Emulation.emulatorLabel("com.example.emu", listOf("com.example.emu")))
+    }
+
+    @Test
+    fun aGamesRunnerIsSetAndCleared() {
+        val choices = EmulatorChoices().withRunner("gamenative:STEAM:1", "com.winlator.cmod")
+        assertEquals(mapOf("gamenative:STEAM:1" to "com.winlator.cmod"), choices.runners)
+        assertEquals(emptyMap<String, String>(), choices.withRunner("gamenative:STEAM:1", null).runners)
     }
 }

@@ -3,6 +3,7 @@ package dev.odinportal.lumen.home.screens
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.home.shell.tapAction
 import dev.odinportal.lumen.home.ui.DownloadBadge
+import dev.odinportal.lumen.home.ui.RunningGameActions
 import dev.odinportal.lumen.home.ui.StatRow
 import dev.odinportal.lumen.home.ui.LocalChrome
 import dev.odinportal.lumen.home.ui.ButtonGlyph
@@ -208,7 +209,7 @@ internal fun LibraryGridContent(
                     if (shelves != null) {
                         ShelfHeader(shelves.firstOrNull { it.systemId == shelfSelection.value } ?: shelves.firstOrNull())
                     } else {
-                        LibraryHeader(settledGame.value, controller)
+                        LibraryHeader(settledGame.value, controller, focus)
                     }
                 }
                 // the focused game's achievements at the right, as Art Book and Shelf show them (user 2026-12-07)
@@ -563,7 +564,7 @@ private const val RAIL_RING_SU = 2f
  * follows the settled selection and crossfades, so a held direction doesn't flash every game past.
  */
 @Composable
-private fun LibraryHeader(game: GameView?, controller: ShellController) {
+private fun LibraryHeader(game: GameView?, controller: ShellController, focus: ScreenFocus) {
     val type = Lumen.typography
     val scale = Lumen.scale
     val motion = Lumen.motion
@@ -580,7 +581,18 @@ private fun LibraryHeader(game: GameView?, controller: ShellController) {
                 }
             }
             Spacer(Modifier.height(LumenSpacing.S10.su))
-            StatRow(spotlightStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), null))
+            if (controller.isRunning(shown.entry)) {
+                RunningGameActions(
+                    onResume = { controller.launch(shown.entry) },
+                    onClose = { controller.closeGame(shown.entry) },
+                    horizontal = true,
+                    focus = focus,
+                    resumeKey = HomeKeys.RUN_RESUME,
+                    closeKey = HomeKeys.RUN_CLOSE,
+                )
+            } else {
+                StatRow(spotlightStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), null))
+            }
         }
     }
 }

@@ -60,6 +60,7 @@ import dev.odinportal.lumen.core.session.UsageAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -132,16 +133,26 @@ class AppGraph(private val app: Application) {
             }
         }
     }
-    val steamAccount: SteamAccountManager by lazy {
-        SteamAccountManager(
-            client = SteamClient(UrlConnectionSteamHttp(SteamMetadataRepository.userAgent(app))),
-            tokens = SteamTokenStore(AndroidKeystoreCipher(SteamTokenStore.KEY_ALIAS), DataStoreSealedStorage(app)),
-            cache = FileOwnedGamesCache(File(app.noBackupFilesDir, "steam_owned_games.json")),
+    /** The device's shared Steam account, and a profile's own one when it signed in for itself (#22). */
+    val steamAccount: dev.odinportal.lumen.core.steam.ProfileSteamAccounts by lazy {
+        val client = SteamClient(UrlConnectionSteamHttp(SteamMetadataRepository.userAgent(app)))
+        fun account(storage: dev.odinportal.lumen.core.metadata.SealedStorage, gamesFile: String) = SteamAccountManager(
+            client = client,
+            tokens = SteamTokenStore(AndroidKeystoreCipher(SteamTokenStore.KEY_ALIAS), storage),
+            cache = FileOwnedGamesCache(File(app.noBackupFilesDir, gamesFile)),
             scope = backgroundScope,
             deviceName = "Lumen (${Build.MODEL})",
             onLibraryChanged = { libraryRepository.requestRefresh() },
-            keys = dev.odinportal.lumen.core.metadata.CredentialStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)),
+            keys = dev.odinportal.lumen.core.metadata.CredentialStore(AndroidKeystoreCipher(), storage),
         )
+        dev.odinportal.lumen.core.steam.ProfileSteamAccounts(
+            shared = account(DataStoreSealedStorage(app), "steam_owned_games.json"),
+            scope = backgroundScope,
+            initialProfile = SharedPrefsProfileStore(app).read().activeId,
+            onAccountChanged = { libraryRepository.requestRefresh() },
+        ) { id ->
+            account(dev.odinportal.lumen.core.metadata.PrefixedSealedStorage(DataStoreSealedStorage(app), "profile.$id."), "steam_owned_games_$id.json")
+        }
     }
     /** RetroAchievements for ROMs: the key encrypted like the SteamGridDB key, ROM hashes and game lists cached on disk. */
     val retroAchievements: dev.odinportal.lumen.core.retro.RetroAchievementsManager by lazy {
@@ -163,8 +174,34 @@ class AppGraph(private val app: Application) {
         uiSettingsRepository.settings.stateIn(mainScope, SharingStarted.Eagerly, UiSettings())
     }
     val privilegedGateway: PrivilegedGateway by lazy { PrivilegedGateways.select(app) }
+    /** The game's art on a second screen (the AYN Thor's lower panel). */
+    val secondScreen: dev.odinportal.lumen.home.display.SecondScreen by lazy {
+        dev.odinportal.lumen.home.display.SecondScreen(app, lumenDisplay, uiSettings, mainScope)
+    }
 
     /** Double-Home pause (D-1). Each time the privileged backend connects, games an earlier run left frozen are unfrozen. */
+    /** Lumen does the device's accidental-Home protection while its game is in front, so Home held opens Quick settings in one press. */
+    val homeGuard: dev.odinportal.lumen.home.launch.HomeButtonGuard by lazy {
+        dev.odinportal.lumen.home.launch.HomeButtonGuard(mainScope, privilegedGateway, dev.odinportal.lumen.home.launch.HomeButtonGuard.Prefs(app)).also { guard ->
+            // a protection an earlier run left off goes back on, once root is there to do it
+            mainScope.launch {
+                privilegedGateway.state.first { it is PrivilegedState.Connected }
+                guard.restore()
+            }
+        }
+    }
+
+    /** The sticks' lights fade at screen off and wait, then fade in, on wake (user, 2026-12-09). */
+    val stickLightFade: dev.odinportal.lumen.home.launch.StickLightFade by lazy {
+        val power = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        dev.odinportal.lumen.home.launch.StickLightFade(
+            mainScope, privilegedGateway, uiSettings, dev.odinportal.lumen.home.launch.PrefsLightsParked(app),
+            dev.odinportal.lumen.home.launch.SysfsLedWriter,
+            readLights = dev.odinportal.lumen.home.launch.StickLightFade.androidLights(app),
+            wakeLock = { ms -> power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "lumen:stick-lights").acquire(ms) },
+        )
+    }
+
     val gamePause: GamePause by lazy {
         GamePause(mainScope, privilegedGateway, PrefsFrozenPackages(app), AndroidPauseAudio(app)).also { pause ->
             mainScope.launch {
@@ -335,6 +372,7 @@ class AppGraph(private val app: Application) {
             retro = retroAchievements,
             problemReport = dev.odinportal.lumen.home.report.AndroidProblemReportSource(app, crashGuard),
             pcHosts = pcHosts,
+            secondDisplay = secondScreen.available,
         )
     }
 

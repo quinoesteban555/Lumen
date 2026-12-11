@@ -86,6 +86,11 @@ data class SettingsBackup(
             .put("oledBlack", ui.oledBlack)
             .put("highContrast", ui.highContrast)
             .put("batteryPercent", ui.batteryPercent)
+            .put("topBarClock", ui.topBarClock)
+            .put("topBarBattery", ui.topBarBattery)
+            .put("sourceLogos", ui.sourceLogos.name)
+            .put("stickLightFade", ui.stickLightFade)
+            .put("stickLightWakeDelayMs", ui.stickLightWakeDelayMs)
             .put("parallax", ui.parallax)
             .put("parallaxStrength", ui.parallaxStrength.name)
             .put("clock24Hour", ui.clock24Hour ?: JSONObject.NULL)
@@ -127,6 +132,10 @@ data class SettingsBackup(
                 .put("systems", ui.artBook.systems))
             .put("ownedGamesSync", ui.steamAutoSync)
             .put("storeHideOwned", ui.storeHideOwned)
+            .put("hideNotInstalled", ui.hideNotInstalled)
+            .put("autoPlatforms", ui.autoPlatforms)
+            .put("secondScreen", ui.secondScreen)
+            .put("perfOverlay", ui.perfOverlay)
             .put("storeArtBackground", ui.storeArtBackground)
             .put("notifications", JSONObject()
                 .put("sessionCard", ui.notifications.sessionCard)
@@ -149,7 +158,9 @@ data class SettingsBackup(
         .put("hidden", JSONArray(hidden.sorted()))
         .put("emulators", JSONObject()
             .put("systems", JSONObject(emulators.systems.toSortedMap() as Map<*, *>))
-            .put("games", JSONObject(emulators.games.toSortedMap() as Map<*, *>)))
+            .put("games", JSONObject(emulators.games.toSortedMap() as Map<*, *>))
+            .put("custom", org.json.JSONArray(emulators.custom.map { it.encode() }))
+            .put("runners", JSONObject(emulators.runners.toSortedMap() as Map<*, *>)))
         .put("collections", GameCollection.toJson(collections))
         .put("parental", JSONObject().put("pinSet", parentalPin != null).put("pinHash", parentalPin ?: JSONObject.NULL))
         .put("retroAchievements", JSONObject().put("username", retroAchievementsUser ?: JSONObject.NULL))
@@ -208,6 +219,11 @@ data class SettingsBackup(
                     oledBlack = bool(ui, "oledBlack", current.ui.oledBlack),
                     highContrast = bool(ui, "highContrast", current.ui.highContrast),
                     batteryPercent = bool(ui, "batteryPercent", current.ui.batteryPercent),
+                    topBarClock = bool(ui, "topBarClock", current.ui.topBarClock),
+                    topBarBattery = bool(ui, "topBarBattery", current.ui.topBarBattery),
+                    stickLightFade = bool(ui, "stickLightFade", current.ui.stickLightFade),
+                    stickLightWakeDelayMs = if (ui.has("stickLightWakeDelayMs")) ui.optInt("stickLightWakeDelayMs", current.ui.stickLightWakeDelayMs).coerceIn(0, 10_000) else current.ui.stickLightWakeDelayMs,
+                    sourceLogos = ui.optString("sourceLogos").let { name -> dev.odinportal.lumen.core.settings.SourceLogos.entries.firstOrNull { it.name == name } } ?: current.ui.sourceLogos,
                     parallax = bool(ui, "parallax", current.ui.parallax),
                     parallaxStrength = ui.optString("parallaxStrength").let { name -> dev.odinportal.lumen.core.settings.ParallaxStrength.entries.firstOrNull { it.name == name } } ?: current.ui.parallaxStrength,
                     clock24Hour = if (ui.has("clock24Hour")) ui.opt("clock24Hour") as? Boolean else current.ui.clock24Hour,
@@ -263,6 +279,10 @@ data class SettingsBackup(
                     // (not "steam...": a backup never names an account)
                     steamAutoSync = bool(ui, "ownedGamesSync", current.ui.steamAutoSync),
                     storeHideOwned = bool(ui, "storeHideOwned", current.ui.storeHideOwned),
+                    hideNotInstalled = bool(ui, "hideNotInstalled", current.ui.hideNotInstalled),
+                    autoPlatforms = bool(ui, "autoPlatforms", current.ui.autoPlatforms),
+                    secondScreen = bool(ui, "secondScreen", current.ui.secondScreen),
+                    perfOverlay = ui.optInt("perfOverlay", current.ui.perfOverlay).coerceIn(0, 4),
                     storeArtBackground = bool(ui, "storeArtBackground", current.ui.storeArtBackground),
                     notifications = current.ui.notifications.let { n ->
                         NotificationSettings(
@@ -288,7 +308,12 @@ data class SettingsBackup(
                 favourites = ids("favourites", current.favourites),
                 hidden = ids("hidden", current.hidden),
                 emulators = root.optJSONObject("emulators")?.let {
-                    EmulatorChoices(systems = packages(it.optJSONObject("systems")), games = packages(it.optJSONObject("games")))
+                    EmulatorChoices(
+                        systems = packages(it.optJSONObject("systems")),
+                        games = packages(it.optJSONObject("games")),
+                        custom = it.optJSONArray("custom")?.let { list -> (0 until list.length()).mapNotNull { i -> dev.odinportal.lumen.core.library.CustomEmulator.decode(list.optString(i)) } }.orEmpty(),
+                        runners = if (it.has("runners")) packages(it.optJSONObject("runners")) else current.emulators.runners,
+                    )
                 } ?: current.emulators,
                 collections = if (root.has("collections")) GameCollection.fromJson(root.optJSONArray("collections")) else current.collections,
                 parentalPin = root.optJSONObject("parental")?.let { parental ->

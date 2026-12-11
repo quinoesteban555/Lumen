@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RevealRulesTest {
-    // Seen on the Odin (GameNative, BALL x PIT and Brotato, 2026-12-05)
+    // Seen on the device (GameNative, BALL x PIT and Brotato, 2026-12-05)
     private val syncDialog = WindowScan(fullScreen = false, progressBar = true, fullSurface = false, texts = 1, clickables = 0)
     private val library = WindowScan(fullScreen = true, progressBar = false, fullSurface = false, texts = 38, clickables = 27)
     private val splash = WindowScan(fullScreen = true, progressBar = false, fullSurface = false, texts = 3, clickables = 1)
@@ -64,7 +64,7 @@ class RevealRulesTest {
 
     @Test
     fun moonlightsStreamViewIsReadyThoughItIsNotNamedASurface() {
-        // Seen on the Odin (Moonlight 12.2, 2026-12-06): com.limelight.Game's surfaceView reads as android.view.View
+        // Seen on the device (Moonlight 12.2, 2026-12-06): com.limelight.Game's surfaceView reads as android.view.View
         val stream = WindowScan(fullScreen = true, progressBar = false, fullSurface = false, texts = 0, clickables = 0)
         val connecting = WindowScan(fullScreen = false, progressBar = true, fullSurface = false, texts = 1, clickables = 0)
         val rule = RevealRules.forRunner(GameSource.MOONLIGHT, "com.limelight")

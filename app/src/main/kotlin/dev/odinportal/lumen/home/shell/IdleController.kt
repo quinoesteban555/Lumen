@@ -52,7 +52,7 @@ class IdleController(
     private var job: Job? = null
     private var running = false
 
-    // Selene's idle screen (the screensaver) is off (user, 2026-12-05): the Odin turns its screen off after a minute
+    // Selene's idle screen (the screensaver) is off (user, 2026-12-05): the device turns its screen off after a minute
     private var idleScreenEnabled = false
     private var idleScreenMillis = policy.idleScreenMillis
 

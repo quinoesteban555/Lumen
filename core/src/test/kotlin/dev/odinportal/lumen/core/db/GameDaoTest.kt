@@ -120,6 +120,21 @@ class GameDaoTest {
         assertTrue(games.get("manual")!!.installed)
     }
 
+    /** An app unpinned from Home: its hand-added row goes; a found game's row is never deleted, nor its play history. */
+    @Test
+    fun deleteManualTakesOnlyAHandAddedRow() = runBlocking {
+        games.insert(entity("android:pinned", "Browser", source = "ANDROID_NATIVE", manual = true))
+        games.upsertDiscovered(listOf(row("android:game", "Game")))
+        session("android:pinned", start = 0, end = 60_000)
+
+        assertEquals(1, games.deleteManual("android:pinned"))
+        assertEquals(0, games.deleteManual("android:game"))
+
+        assertNull(games.get("android:pinned"))
+        assertTrue(games.get("android:game") != null)
+        assertEquals(60_000L, sessions.playStats("android:pinned")!!.totalPlayMillis)
+    }
+
     @Test
     fun discoveryNeverOverwritesAManualRowWithTheSameId() = runBlocking {
         val manualExtras = mapOf("AppId" to "7", "HDR" to "true")

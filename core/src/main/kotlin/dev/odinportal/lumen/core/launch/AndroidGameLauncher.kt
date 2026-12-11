@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import dev.odinportal.lumen.core.library.Emulation
@@ -30,22 +31,30 @@ class AndroidGameLauncher(
 
     override fun resume(game: GameEntry): LaunchResult = start(game, resume = true)
 
+    override fun resume(game: GameEntry, taskId: Int?, quiet: Boolean): LaunchResult = when {
+        taskId != null -> moveTask(game, taskId, quiet)
+        else -> start(game, resume = true, quiet = quiet)
+    }
+
     /** REORDER_TASKS, as the app in front: the task comes back as it was left, nothing is delivered to it. */
-    override fun resumeTask(game: GameEntry, taskId: Int): LaunchResult {
-        val manager = context.getSystemService(ActivityManager::class.java) ?: return resume(game)
+    override fun resumeTask(game: GameEntry, taskId: Int): LaunchResult = moveTask(game, taskId, quiet = false)
+
+    private fun moveTask(game: GameEntry, taskId: Int, quiet: Boolean): LaunchResult {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return start(game, resume = true, quiet = quiet)
         try {
-            manager.moveTaskToFront(taskId, 0)
+            val options = if (quiet) ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle() else null
+            manager.moveTaskToFront(taskId, 0, options)
         } catch (_: SecurityException) {
-            return resume(game)
+            return start(game, resume = true, quiet = quiet)
         } catch (_: IllegalArgumentException) {
-            return resume(game)
+            return start(game, resume = true, quiet = quiet)
         }
         val resumedAt = clock()
         scope.launch { sessionTracker.onGameResumed(game, resumedAt) }
         return LaunchResult.Started
     }
 
-    private fun start(game: GameEntry, resume: Boolean): LaunchResult {
+    private fun start(game: GameEntry, resume: Boolean, quiet: Boolean = false): LaunchResult {
         // another app's shortcut pinned to Lumen ([PinnedShortcuts]): Android starts it for the home app
         dev.odinportal.lumen.core.library.PinnedShortcuts.shortcutId(game.launchExtras)?.let { shortcutId ->
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
@@ -62,6 +71,7 @@ class AndroidGameLauncher(
             return LaunchResult.Failed(e.message ?: "${game.title} cannot be launched")
         }
         if (game.source == GameSource.EMULATION && !resume) romProblem(game)?.let { return LaunchResult.Failed(it, romUnreadable = true) }
+        if (quiet) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         try {
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
             context.startActivity(intent, options)

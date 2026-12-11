@@ -65,12 +65,8 @@ class ArtworkSettingsTest {
     fun savingAKeyRefetchesGamesWithoutArt() {
         openArtworkRow(SettingsKeys.STEAMGRIDDB_KEY)
         assertEquals(Destination.SteamGridDbKey, controller.navigator.current.destination)
+        // a whole key typed saves at once, no Save press (user, 2026-12-07)
         compose.onNodeWithTag(SteamGridDbKeyKeys.FIELD).performTextInput(" 0123456789abcdef0123456789ABCDEF ")
-        compose.onNodeWithTag(SteamGridDbKeyKeys.FIELD).assertTextEquals("0123456789abcdef0123456789ABCDEF")
-        compose.onNodeWithText("32 / 32").assertExists()
-        compose.onNodeWithTag(SteamGridDbKeyKeys.SAVE).performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("A SteamGridDB key is 32 characters: digits 0-9 and letters a-f.").assertDoesNotExist()
         compose.waitForIdle()
 
         assertEquals("0123456789abcdef0123456789ABCDEF", shell.artworkKeys.stored)

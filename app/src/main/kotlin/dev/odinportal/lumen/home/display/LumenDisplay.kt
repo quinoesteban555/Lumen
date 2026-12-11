@@ -20,7 +20,7 @@ class LumenDisplay {
         presentation = display.flags and Display.FLAG_PRESENTATION != 0
     }
 
-    fun gameDisplayId(): Int? = GameDisplay.launchDisplay(displayId, presentation)
+    fun gameDisplayId(): Int? = GameDisplay.launchDisplay(displayId, presentation, MainDisplayLaunch.pinned)
 
     fun gameOnMainDisplay(): Boolean = GameDisplay.gameOnMainDisplay(displayId, presentation)
 }

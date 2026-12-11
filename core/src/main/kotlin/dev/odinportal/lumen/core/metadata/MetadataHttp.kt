@@ -1,9 +1,11 @@
 package dev.odinportal.lumen.core.metadata
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,7 +40,8 @@ internal fun redactUrl(url: String): String = url.substringBefore('?')
 /**
  * Platform [HttpURLConnection] client (ADR-0008): HTTPS only, a host allowlist, no cookies, size caps, per-host minimum
  * spacing between requests, and backoff on 429/503 honouring `Retry-After` (other failures, 5xx included, back off
- * exponentially).
+ * exponentially). The connection itself always runs on [Dispatchers.IO], whatever the caller's dispatcher: Android
+ * throws `NetworkOnMainThreadException` for a connection made on the main thread (issue 3: RetroAchievements sign-in).
  */
 class UrlConnectionHttp(
     private val userAgent: String,
@@ -46,6 +49,7 @@ class UrlConnectionHttp(
     private val sleep: suspend (Long) -> Unit = { delay(it) },
     /** Hosts allowed besides [ALLOWED_HOSTS]: the artwork server ([ArtServer]) and the game-info relay ([GameInfoRelay]). */
     private val extraHosts: () -> Set<String> = { emptySet() },
+    private val openConnection: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
 ) : MetadataHttp {
     private val lastRequestAt = mutableMapOf<String, Long>()
     private val spacingLock = Mutex()
@@ -67,7 +71,7 @@ class UrlConnectionHttp(
         while (true) {
             awaitSpacing(host)
             val result = try {
-                fetchOnce(parsed, body, headers, maxBytes)
+                withContext(Dispatchers.IO) { fetchOnce(parsed, body, headers, maxBytes) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HttpNotFoundException) {
@@ -93,7 +97,7 @@ class UrlConnectionHttp(
     }
 
     private fun fetchOnce(url: URL, body: ByteArray?, headers: Map<String, String>, maxBytes: Int): FetchResult {
-        val connection = url.openConnection() as HttpURLConnection
+        val connection = openConnection(url)
         try {
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = READ_TIMEOUT_MS

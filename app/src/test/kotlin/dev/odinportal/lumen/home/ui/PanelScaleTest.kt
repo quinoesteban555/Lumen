@@ -9,7 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * The UI size follows the panel's physical size: the Odin (and any 6" 1080p panel) keeps exactly the sizes it had,
+ * The UI size follows the panel's physical size: the device (and any 6" 1080p panel) keeps exactly the sizes it had,
  * smaller handhelds grow it so letters keep about the same physical size, never past the largest canvas designed for.
  */
 class PanelScaleTest {
@@ -19,7 +19,7 @@ class PanelScaleTest {
     private fun suMm(panel: Panel, size: UiSize = UiSize.DEFAULT) = scaleOn(panel, size) * panel.heightPx / 1080f / panel.ppi * 25.4f
 
     @Test
-    fun theOdinAndSixInchPanelsKeepEveryUiSize() {
+    fun theDeviceAndSixInchPanelsKeepEveryUiSize() {
         for (panel in listOf(Panel.ODIN_3_PORTAL, Panel.SIX_INCH_1080)) {
             for (size in UiSize.entries) assertEquals("${panel.label} $size", size.scale, scaleOn(panel, size), 0f)
         }
@@ -65,7 +65,7 @@ class PanelScaleTest {
 
     @Test
     fun thePhysicalHeightComesFromTheRealPixelDensity() {
-        // the Odin: 1080 px tall (468.3 dp at 369 dpi), 319 x 321 real dpi: 3.37"
+        // the device: 1080 px tall (468.3 dp at 369 dpi), 319 x 321 real dpi: 3.37"
         assertEquals(3.375f, LumenScale.physicalHeightInches(468, 369, 318.98f, 320.84f)!!, 0.01f)
         // a display that reports no density, or one far off its logical density, tells nothing
         assertNull(LumenScale.physicalHeightInches(468, 369, 0f, 0f))

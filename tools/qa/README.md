@@ -1,6 +1,6 @@
 # tools/qa: Lumen device QA framework
 
-Drives the Odin 3 Portal over ADB like a player, captures screenshots and screen recordings, analyses motion frame by
+Drives an Android handheld over ADB like a player, captures screenshots and screen recordings, analyses motion frame by
 frame, scans logcat for crashes and ANRs, measures frame pacing, memory and start time, and compares every major screen
 against the baselines in `docs/qa/baselines/`. Device procedures with pass/fail criteria: `docs/qa/DEVICE_PROCEDURES.md`.
 

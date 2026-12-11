@@ -66,6 +66,7 @@ class AndroidCaptureStore(private val context: Context) : CaptureStore {
         context.startActivity(
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            dev.odinportal.lumen.home.display.MainDisplayLaunch.options(),
         )
         true
     } catch (_: ActivityNotFoundException) {

@@ -33,7 +33,7 @@ import org.robolectric.annotation.Config
 
 /**
  * The Library layout (user, 2026-12-07, after the PS5's Game Library): a grid of square tiles walked with the D-pad, the
- * count of the filter shown, a round sort button left of the grid. On the Odin's 16:9 screen the grid is 5 tiles wide.
+ * count of the filter shown, a round sort button left of the grid. On the device's 16:9 screen the grid is 5 tiles wide.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w832dp-h468dp-land-xhdpi")

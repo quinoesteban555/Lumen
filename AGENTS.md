@@ -4,8 +4,8 @@ Notes for coding agents (and people) changing Lumen. Read [CONTRIBUTING.md](CONT
 
 ## What Lumen is
 
-A controller-first home screen for the AYN Odin 3, in Kotlin and Jetpack Compose, styled after the Playnite theme
-Selene. It must work on a stock, unrooted Odin: no feature may need root, an unlocked bootloader, flashing, or PC/ADB
+A controller-first home screen for Android handhelds, in Kotlin and Jetpack Compose, styled after the Playnite theme
+Selene. It must work on a stock, unrooted device: no feature may need root, an unlocked bootloader, flashing, or PC/ADB
 commands. Shizuku and the accessibility service are optional extras, and everything degrades cleanly without them.
 
 Modules: `:app` (UI and Android glue), `:core` (library, launch, settings, database, metadata), `:privileged`
@@ -30,5 +30,5 @@ Modules: `:app` (UI and Android glue), `:core` (library, launch, settings, datab
 
 ## Testing on a device
 
-`tools/qa/` drives a connected Odin over adb (keys, screenshots, recordings, scripted scenarios). See its README.
+`tools/qa/` drives a connected device over adb (keys, screenshots, recordings, scripted scenarios). See its README.
 Anything visible or interactive should be checked on a real device, not just in tests.

@@ -86,7 +86,7 @@ class SteamGridDbKeyScreenTest {
     }
 
     @Test
-    fun pasteFillsTheKeyAndMovesToSave() {
+    fun pasteSavesAWholeKeyAtOnce() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         compose.runOnUiThread {
             context.getSystemService(ClipboardManager::class.java)
@@ -94,9 +94,7 @@ class SteamGridDbKeyScreenTest {
         }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag(SteamGridDbKeyKeys.PASTE).assertIsFocused()
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithTag(SteamGridDbKeyKeys.FIELD).assertTextEquals("0123456789abcdef0123456789abcdef")
-        compose.onNodeWithTag(SteamGridDbKeyKeys.SAVE).assertIsFocused()
+        // a whole key pasted saves at once, no Save press (user, 2026-12-07)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("0123456789abcdef0123456789abcdef", shell.artworkKeys.stored)
         assertNotEquals("saved, the screen closes", Destination.SteamGridDbKey, controller.navigator.current.destination)

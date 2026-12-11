@@ -1,1 +1,1 @@
-A controller-first home screen and game frontend for the AYN Odin 3
+A controller-first home screen and game frontend for Android handhelds

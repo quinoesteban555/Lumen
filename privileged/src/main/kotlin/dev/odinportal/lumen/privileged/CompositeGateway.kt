@@ -122,9 +122,85 @@ class CompositeGateway internal constructor(
         synchronized(lock) { freezeBackendLocked() }?.requestPermission()
     }
 
-    override suspend fun freezeApp(packageName: String): FreezeResult = freezeVia { it.freezeApp(packageName) }
+    override suspend fun odinHomeProtection(): Boolean? = rootOrNull()?.odinHomeProtection()
 
-    override suspend fun unfreezeApp(packageName: String): FreezeResult = freezeVia { it.unfreezeApp(packageName) }
+    override suspend fun setHomeButtonProtection(on: Boolean): Boolean? = rootOrNull()?.setHomeButtonProtection(on)
+
+    override suspend fun setRadio(radio: QuickRadio, on: Boolean): Boolean = rootOrNull()?.setRadio(radio, on) == true
+
+    override suspend fun deviceTuning(): DeviceTuningValues? = rootOrNull()?.deviceTuning()
+
+    override suspend fun setPerformanceMode(mode: Int): Boolean = rootOrNull()?.setPerformanceMode(mode) == true
+
+    override suspend fun setRefreshRate(hz: Int): Boolean = rootOrNull()?.setRefreshRate(hz) == true
+
+    override suspend fun setDeviceSwitch(switch: DeviceSwitch, on: Boolean): Boolean = rootOrNull()?.setDeviceSwitch(switch, on) == true
+
+    override suspend fun setLightBrightness(tenths: Int): Boolean = rootOrNull()?.setLightBrightness(tenths) == true
+
+    override suspend fun stickLights(): DeviceTuningValues? = rootOrNull()?.stickLights()
+
+    override suspend fun playStickLightFrames(frames: IntArray, enableFirst: Boolean, disableAfter: Boolean): Boolean =
+        rootOrNull()?.playStickLightFrames(frames, enableFirst, disableAfter) == true
+
+    override suspend fun setDeviceChoice(choice: DeviceChoice, value: Int): Boolean = rootOrNull()?.setDeviceChoice(choice, value) == true
+
+    override suspend fun deviceVitals(): DeviceVitals? = rootOrNull()?.deviceVitals()
+
+    override suspend fun perfSample(): PerfSample? = rootOrNull()?.perfSample()
+
+    override suspend fun setAirplaneMode(on: Boolean): Boolean = rootOrNull()?.setAirplaneMode(on) == true
+
+    override suspend fun airplaneMode(): Boolean? = rootOrNull()?.airplaneMode()
+
+    override suspend fun setBatterySaver(on: Boolean): Boolean = rootOrNull()?.setBatterySaver(on) == true
+
+    override suspend fun batterySaver(): Boolean? = rootOrNull()?.batterySaver()
+
+    override suspend fun wifiNetworkName(): String? = rootOrNull()?.wifiNetworkName()
+
+    override suspend fun reboot(): Boolean = rootOrNull()?.reboot() == true
+
+    override suspend fun shutdown(): Boolean = rootOrNull()?.shutdown() == true
+
+    override suspend fun takeScreenshot(): Boolean = rootOrNull()?.takeScreenshot() == true
+
+    override suspend fun setFanMode(mode: Int): Boolean = rootOrNull()?.setFanMode(mode) == true
+
+    override suspend fun setVibration(tenths: Int): Boolean = rootOrNull()?.setVibration(tenths) == true
+
+    override suspend fun grantQuickSettings(): Boolean = rootOrNull()?.grantQuickSettings() == true
+
+    /** PServer when it is the active, connected backend (the only one that may write a non-public setting). */
+    private suspend fun rootOrNull(): PrivilegedGateway? {
+        if (!synchronized(lock) { started && active === primary }) return null
+        awaitConnected(primary)
+        return primary.takeIf { it.state.value is PrivilegedState.Connected }
+    }
+
+    override suspend fun freezeApp(packageName: String): FreezeResult = freezeRouted { it.freezeApp(packageName) }
+
+    override suspend fun unfreezeApp(packageName: String): FreezeResult = freezeRouted { it.unfreezeApp(packageName) }
+
+    /** True only while PServer (root cgroup freezer, ADR-0021) is the active backend: then native children are stopped too. */
+    override val freezesNativeChildren: Boolean
+        get() = synchronized(lock) { started && active === primary && primary.state.value is PrivilegedState.Connected }
+
+    /**
+     * PServer's cgroup freeze stops a game's native children too, so it is preferred whenever it is the active backend; a
+     * PServer that can't (not connected) says so and Shizuku's `am freeze` is used instead.
+     */
+    private suspend fun freezeRouted(call: suspend (PrivilegedGateway) -> FreezeResult): FreezeResult {
+        val usePrimary = synchronized(lock) { started && active === primary }
+        if (usePrimary) {
+            awaitConnected(primary)
+            if (primary.state.value is PrivilegedState.Connected) {
+                val result = call(primary)
+                if (result !is FreezeResult.Unavailable) return result
+            }
+        }
+        return freezeVia(call)
+    }
 
     /**
      * Through the same Shizuku that freezes: a PServer command may not carry a package name either. A read isn't worth
@@ -138,13 +214,33 @@ class CompositeGateway internal constructor(
         return backend.readRunState(packageName)
     }
 
-    /** Like [readRunState]: the backend that freezes apps reads the task list. */
+    /**
+     * Like [readRunState]: the backend that freezes apps reads the task list; with no answer from it (Shizuku not running
+     * or not allowed), PServer reads it as root. Without a task, Resume sends GameNative a new launch, which restarts
+     * "Launching game..." over the running game (2026-12-10).
+     */
     override suspend fun taskIdOf(packageName: String): Int? {
-        val backend = synchronized(lock) { freezeBackendLocked() } ?: return null
-        if (backend.state.value == PrivilegedState.Connecting) {
-            withTimeoutOrNull(RUN_STATE_CONNECT_WAIT_MILLIS) { backend.state.first { it != PrivilegedState.Connecting } }
+        val backend = synchronized(lock) { freezeBackendLocked() }
+        if (backend != null) {
+            if (backend.state.value == PrivilegedState.Connecting) {
+                withTimeoutOrNull(RUN_STATE_CONNECT_WAIT_MILLIS) { backend.state.first { it != PrivilegedState.Connecting } }
+            }
+            backend.taskIdOf(packageName)?.let { return it }
         }
-        return backend.taskIdOf(packageName)
+        val root = synchronized(lock) { primary.takeIf { started && backend !== primary } } ?: return null
+        if (root.state.value == PrivilegedState.Connecting) {
+            withTimeoutOrNull(RUN_STATE_CONNECT_WAIT_MILLIS) { root.state.first { it != PrivilegedState.Connecting } }
+        }
+        return root.taskIdOf(packageName)
+    }
+
+    /** Only PServer can read it: GameNative's files are its own, out of Shizuku's (the shell uid's) reach. */
+    override suspend fun gameNativeContainer(): String? {
+        val root = synchronized(lock) { primary.takeIf { started } } ?: return null
+        if (root.state.value == PrivilegedState.Connecting) {
+            withTimeoutOrNull(RUN_STATE_CONNECT_WAIT_MILLIS) { root.state.first { it != PrivilegedState.Connecting } }
+        }
+        return root.gameNativeContainer()
     }
 
     /**

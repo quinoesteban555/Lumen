@@ -30,7 +30,7 @@ class FramePictureTest {
 
     @Test
     fun aDarkDesktopStreamedByMoonlightIsAPicture() {
-        // seen on the Odin (2026-12-06): a dark-themed Windows desktop had 32 of 576 samples lit, and the cover stayed 45 s
+        // seen on the device (2026-12-06): a dark-themed Windows desktop had 32 of 576 samples lit, and the cover stayed 45 s
         val darkDesktop = frame(columns = 16, rows = 2)
         val moonlight = RevealRules.forRunner(GameSource.MOONLIGHT, "com.limelight").litShare
         assertTrue(GameScreenService.showsPicture(darkDesktop, moonlight))

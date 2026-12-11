@@ -13,7 +13,9 @@ import androidx.compose.runtime.setValue
 import dev.odinportal.lumen.core.capability.CapabilityProbe
 import dev.odinportal.lumen.core.launch.GameLauncher
 import dev.odinportal.lumen.core.launch.LaunchResult
+import dev.odinportal.lumen.core.library.GameIds
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.library.GameCopies
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.session.EndedSession
 import dev.odinportal.lumen.core.library.InstallState
@@ -161,6 +163,8 @@ class ShellDependencies(
     val problemReport: dev.odinportal.lumen.home.report.ProblemReportSource = dev.odinportal.lumen.home.report.NoProblemReportSource,
     /** PC streaming (Sunshine, Apollo): the host's games imported and launched through Moonlight. */
     val pcHosts: dev.odinportal.lumen.core.pchost.PcHosts = dev.odinportal.lumen.core.pchost.NoPcHosts,
+    /** A second screen is there (the AYN Thor's lower panel, or one plugged in): Settings offers Second screen. */
+    val secondDisplay: StateFlow<Boolean> = MutableStateFlow(false),
 )
 
 /** The Steam sign-in reminder's line: "Sign in by 3 Jun". */
@@ -216,6 +220,20 @@ fun interface ScreenInputHandler {
     /** Returns true when the action was handled by the screen. */
     fun handle(action: InputAction, isRepeat: Boolean): Boolean
 }
+
+/**
+ * A game Lumen started and kept frozen in the background while another plays in front (multi-slot Quick Resume). The
+ * switcher resumes it: its task is still alive, so unfreezing it and bringing it to front is instant, no reload.
+ * [taskId] (when a privileged look had one) moves its task to front without a fresh LAUNCH_GAME intent.
+ */
+data class SuspendedSlot(
+    val gameId: String,
+    val packageName: String,
+    val title: String,
+    val source: GameSource,
+    val taskId: Int?,
+    val suspendedAt: Long,
+)
 
 @Stable
 class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean) : InputSink {
@@ -312,13 +330,17 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
     }
 
-    /** Puts [gameId] in platform [platformId] (null: in none), out of any other. */
+    /**
+     * Puts [gameId] in platform [platformId] (null: in none), out of any other; the one it left goes when no game is left
+     * in it. A platform made empty in Settings > Platforms stays until it's deleted there.
+     */
     fun setPlatform(gameId: String, platformId: String?) {
+        val left = platforms.all.value.filter { it.id != platformId && it.holds(gameId) }.map { it.id }.toSet()
         platforms.all.value.forEach { platform -> platforms.setMember(platform.id, gameId, platform.id == platformId) }
-        platforms.all.value.filter { it.gameIds.isEmpty() }.forEach { platforms.delete(it.id) }
+        platforms.all.value.filter { it.id in left && it.gameIds.isEmpty() }.forEach { platforms.delete(it.id) }
     }
 
-    /** Selene's profiles: who's playing on this Odin. */
+    /** Selene's profiles: who's playing on this device. */
     val profiles = ProfileManager(deps, collections = { collections.all.value }) { profile ->
         val wallpaper = shuffledWallpaper(profile.id, profile.wallpaper) ?: profile.wallpaper
         deps.uiSettingsRepository.update { it.copy(themeId = profile.themeId, wallpaper = wallpaper, homeBackground = profile.homeBackground) }
@@ -368,6 +390,18 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         deps.gamePause.onResumeRequested = ::resumeRunningGame
         // the in-game quick panel's Close game: the same Close game, once a restored session is known
         deps.gamePause.onCloseRequested = { deps.scope.launch { restore.join(); closeRunningGame() } }
+        // the in-game quick panel's Switch to: the games kept suspended, and bringing one back
+        deps.gamePause.openGames = {
+            suspendedGames.map { slot ->
+                val view = deps.library.game(slot.gameId)?.let { GameView(it, deps.metadata.all.value[it.id]) }
+                SwitchTarget(slot.gameId, slot.title, view?.let { it.heroArt ?: it.tileArt })
+            }
+        }
+        deps.gamePause.runningGameId = { runningGameId }
+        deps.gamePause.runningArt = {
+            runningGameId?.let { id -> deps.library.game(id)?.let { GameView(it, deps.metadata.all.value[it.id]) } }?.let { it.heroArt ?: it.tileArt }
+        }
+        deps.gamePause.onSwitchRequested = { id -> deps.scope.launch { restore.join(); switchFromPanel(id) } }
         deps.frontSignals.onGameWindowChanged = ::onGameWindowChanged
         // back in the game some other way than Lumen (recents, a notification): Lumen's next return may be its quitting
         deps.frontSignals.onGameShown = { if (!lumenInFront && runningGameId != null) awayInGame = true }
@@ -377,6 +411,16 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             val soon = deps.steam.state.first { (it as? dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn)?.signInByMillis != null }
             val at = (soon as dev.odinportal.lumen.core.steam.SteamAccountState.SignedIn).signInByMillis ?: return@launch
             showNotice("Steam", steamSignInByNotice(at), NoticeKind.INFO)
+        }
+        // #22: the signed-in profile's own Steam account, if it has one; a removed profile's sign-in goes with it
+        deps.scope.launch {
+            var known: Set<String>? = null
+            snapshotFlow { profiles.book }.collect { book ->
+                deps.steam.useProfile(book.activeId)
+                val ids = book.profiles.map { it.id }.toSet()
+                known?.minus(ids)?.forEach { deps.steam.forgetProfile(it) }
+                known = ids
+            }
         }
         deps.scope.launch {
             val current = deps.uiSettingsRepository.settings.first().wallpaper
@@ -401,7 +445,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         deps.scope.launch { deps.uiSettings.map { it.spotlight.idleScreen }.distinctUntilChanged().collect(deps.idle::setIdleScreenAfter) }
         deps.scope.launch { deps.uiSettings.map { it.buttonGuide }.distinctUntilChanged().collect(deps.idle::setButtonGuide) }
         deps.scope.launch {
-            val ids = deps.library.games.map { games -> games.map { it.id } }.distinctUntilChanged()
+            // an app pinned to Home isn't a game: its own icon, no game art looked up for its name
+            val ids = combine(deps.library.games, deps.preferences.pinnedApps) { games, pinned -> games.map { it.id }.filterNot { it in pinned } }.distinctUntilChanged()
             val allowed = deps.mediaStorage.downloads.map { it?.allowed == true }.distinctUntilChanged()
             combine(ids, allowed) { gameIds, downloadsAllowed -> if (downloadsAllowed) gameIds else emptyList() }
                 .collect { gameIds -> if (gameIds.isNotEmpty()) deps.metadata.requestIngest(gameIds) }
@@ -409,7 +454,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         deps.scope.launch {
             deps.metadata.ingestState.collect { state ->
                 showDownloadProgress(state)
-                // asleep, downloads starting up again (after the screen went off between batches) keep the Odin awake too
+                // asleep, downloads starting up again (after the screen went off between batches) keep the device awake too
                 if (!lumenInFront && asleep && state is IngestState.Running && !keptAwake) applyMetadataPause()
             }
         }
@@ -433,7 +478,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 // a card trailer on its way (its delay, or loading): the song starts silent now, to begin with its picture
                 val request = (trailers.state as? TrailerState.Waiting)?.request ?: playing?.request
                 val coming = request != null && request.slot != TrailerSlot.VIEWER
-                Triple(card, card && trailers.soundOn, coming)
+                // a trailer with sound gets no song from the moment it is on its way (the song would take its audio focus)
+                Triple(card, request != null && trailers.withSound, coming)
             }.collect { (card, sound, coming) -> music.setTrailer(card, sound, coming) }
         }
         // the trailer's picture waits for the game's song to start, so the two begin together (user, 2026-12-07)
@@ -455,8 +501,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
         deps.scope.launch {
             snapshotFlow {
-                // any trailer heard (a card, the viewer, a Store page): Selene's music pauses under a trailer's sound
-                val heard = (trailers.state as? TrailerState.Playing)?.showingFrames == true && trailers.soundOn
+                // any trailer heard (a card, the viewer, a Store page): Selene's music pauses under a trailer's sound, from
+                // its first sound on (its picture may still wait), so it never takes the trailer's audio focus
+                val heard = trailers.state is TrailerState.Playing && trailers.soundOn
                 AmbientInputs(
                     inFront = lumenInFront, launching = holdMusicForLaunch, gameSong = music.songPlaying, trailerSound = heard,
                     batterySaving = batterySaving,
@@ -819,6 +866,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
      */
     var runningGameId by mutableStateOf<String?>(null)
         private set
+
+    /** The game the home has selected, shown on a second screen ([dev.odinportal.lumen.home.display.SecondScreen]). */
+    var homeGame by mutableStateOf<GameView?>(null)
     private var runningPackage: String? = null
     private var runningSince = 0L
 
@@ -830,6 +880,14 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
     /** What the last privileged look saw of the running game (null: none could look). */
     private var lastRunState: PackageRunState? = null
+
+    /**
+     * Games Lumen started and kept frozen in the background while another plays in front (multi-slot Quick Resume): the
+     * switcher lists them, A on one brings it back. Newest last. Only games that can truly be suspended go here
+     * ([dev.odinportal.lumen.home.launch.SuspendCapability]); at most [MAX_SUSPENDED].
+     */
+    var suspendedGames by mutableStateOf<List<SuspendedSlot>>(emptyList())
+        private set
 
     /** Since when privileged looks have seen the hosted game's runner open with none of the game's processes. */
     private var hostedIdleSince: Long? = null
@@ -877,13 +935,13 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
 
-    /** Lumen left the screen because the screen went off (the Odin is asleep), not for a game or another app. */
+    /** Lumen left the screen because the screen went off (the device is asleep), not for a game or another app. */
     private var asleep = false
     private var keptAwake = false
 
     /**
      * Downloads wait while a game runs, and on battery saver away from the charger. Asleep they carry on (user,
-     * 2026-12-07), with the Odin kept awake for them while they run.
+     * 2026-12-07), with the device kept awake for them while they run.
      */
     private fun applyMetadataPause() {
         val battery = batterySaving && !batteryCharging
@@ -903,6 +961,17 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     var closingGame by mutableStateOf<GameView?>(null)
         private set
 
+    /**
+     * Whether [game] can start from more than one source now (a copy installed, a PC that is on): then Play asks where. Not
+     * from a source's own tab: the player chose that source already.
+     */
+    private fun hasSeveralPlaces(game: GameEntry): Boolean {
+        val tab = dev.odinportal.lumen.home.screens.SourceTab.entries.firstOrNull { it.name == deps.preferences.lastHomeTab.value }
+        if (tab?.source != null && tab.source == game.source) return false
+        return GameCopies.copiesOf(game, deps.library.games.value)
+            .count { it.installState != InstallState.NOT_INSTALLED && !it.hostOffline && profiles.activeKids?.allows(it.id) != false } > 1
+    }
+
     var launchingGame by mutableStateOf<GameView?>(null)
         private set
 
@@ -913,10 +982,22 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
      * Selene's Play: the loading screen fades in, the game starts behind it, and it stays over the game until the game
      * is there ([LaunchCoverPort]). An owned Steam game GameNative hasn't installed opens the install prompt instead.
      */
-    fun launch(game: GameEntry) {
+    fun launch(game: GameEntry, askSource: Boolean = true) {
+        if (askSource) {
+            // Play with chose a PC runner for this game: its shortcut there starts without asking (issue 18)
+            runnerCopy(game)?.let { copy ->
+                launch(copy, askSource = false)
+                return
+            }
+        }
         if (game.id == runningGameId) {
             // back to a game already running: a limit only stops new launches
             resume(game)
+            return
+        }
+        if (askSource && suspendedGames.none { it.gameId == game.id } && hasSeveralPlaces(game)) {
+            // the game is in more than one source: the player picks where it starts (issue 4)
+            navigate(Destination.GameOptions(game.id, playOn = true))
             return
         }
         val kids = profiles.activeKids
@@ -1027,23 +1108,114 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             return
         }
         if (serviceRestore?.isActive == true) return
-        if (keepServiceOn(thenLaunch = { launch(game) })) return
+        if (keepServiceOn(thenLaunch = { launch(game, askSource = false) })) return
+        otherGameInHostedRunner(game)?.let { open ->
+            askToCloseForRunner(open, game)
+            return
+        }
         // taken for ended only on Lumen's return: if it was still open, its task comes back as it was (no reload)
         val resumeIntent = game.id == inferredEnd
         inferredEnd = null
         val pausedPackage = runningPackage?.takeIf { deps.gamePause.paused.value }
-        if (pausedPackage == null) {
+        val targetSlot = suspendedGames.firstOrNull { it.gameId == game.id }
+        // a different game is running but not paused (the player went Home without a double-Home): keep it as a slot on the
+        // switch instead of dropping it, so "leave a game, open another, come back" preserves the first (Xbox-style)
+        val switchOutgoing = runningGameId
+            ?.takeIf { it != game.id && pausedPackage == null }
+            ?.let { deps.library.game(it) }
+            ?.takeIf { it.packageName != game.packageName }
+        if (pausedPackage == null && targetSlot == null && switchOutgoing == null) {
+            if (game.source == GameSource.EMULATION && runningPackage != game.packageName) playOverOpenEmulator(game, resumeIntent) else playFromLibrary(game, resumeIntent)
+            return
+        }
+        // another game is paused or running behind Lumen, and/or the one being launched is already suspended in the background
+        deps.scope.launch {
+            // the paused game is kept suspended as a slot if it can be, otherwise ended (a frozen app can't take a launch)
+            if (pausedPackage != null) {
+                if (!parkOrEndPaused(pausedPackage, game.packageName)) {
+                    showNotice(game.title, "Couldn't start", art = tileArtOf(game))
+                    return@launch
+                }
+            } else if (switchOutgoing != null) {
+                suspendOutgoingForSwitch(switchOutgoing, game.packageName)
+            }
+            // the game being launched is itself a suspended slot: bring its live task back instead of a fresh launch
+            if (targetSlot != null) resumeSlotNow(game, targetSlot) else playFromLibrary(game, resumeIntent)
+        }
+    }
+
+    /**
+     * On a straight switch from a running (un-paused) game to another: freeze the outgoing game and keep it as a background
+     * slot if it can be ([suspendCapable]); otherwise stop tracking it as before. Call from a coroutine.
+     */
+    private suspend fun suspendOutgoingForSwitch(outgoing: GameEntry, launchingPackage: String) {
+        if (outgoing.packageName == launchingPackage) return
+        if (suspendCapable(outgoing)) {
+            val detached = deps.gamePause.suspendForSwitch()
+            if (detached != null) {
+                val taskId = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.taskId(outgoing.packageName) }
+                addSuspendedSlot(SuspendedSlot(outgoing.id, outgoing.packageName, outgoing.title, outgoing.source, taskId, deps.processes.now()))
+                parkRunningGameState()
+                return
+            }
+        }
+        // not suspendable, or the freeze was refused: let it go as a launch over it does today
+        deps.gamePause.end()
+        if (runningPackage == outgoing.packageName) {
+            runningGameId = null
+            runningPackage = null
+        }
+    }
+
+    /**
+     * A launch from a library tile. A hosted game (GameNative) keeps its process alive even after its pause is ended (its
+     * foreground service and native children outlive an unfreeze), so a fresh LAUNCH_GAME intent collides with the live
+     * game and hangs it on "Launching game...". If its task is still there, its task is moved instead (an instant return,
+     * no reload); only a genuinely gone game is launched fresh. Everything else plays as before.
+     */
+    private fun playFromLibrary(game: GameEntry, resumeIntent: Boolean) {
+        if (!GameExit.isHosted(game.source, game.packageName)) {
             play(game, resume = resumeIntent)
             return
         }
-        // another game is paused behind Lumen: it is unfrozen first, as a frozen app can't take a launch
         deps.scope.launch {
-            if (!deps.gamePause.end() && pausedPackage == game.packageName) {
-                showNotice(game.title, "Couldn't start", art = tileArtOf(game))
-                return@launch
+            val taskId = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.taskId(game.packageName) }
+            if (taskId != null) {
+                // the task holds whichever game was started in it last: moving it for another game brought that one back
+                // (Hades running, Play on Persona 5 resumed Hades; user, 2026-12-10)
+                val holder = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { gameHoldingRunner(game.packageName) }
+                if (holder != null && holder.id != game.id) {
+                    askToCloseForRunner(holder, game) { closeGame(holder, holder.packageName) { play(game, resume = false) } }
+                    return@launch
+                }
+                if (startGame(game, resume = true, taskId = taskId)) return@launch
             }
-            play(game, resume = false)
+            play(game, resume = resumeIntent)
         }
+    }
+
+    /**
+     * The game open in hosted runner [packageName]'s task: for GameNative the one its open container names (read as root),
+     * else the one Lumen has running in it, or else (Lumen restarted and lost track) the last one played in it. Null when
+     * none is known.
+     */
+    private suspend fun gameHoldingRunner(packageName: String): GameEntry? {
+        if (packageName == Integrations.GAMENATIVE_PACKAGE) {
+            deps.processes.gameNativeContainer()?.let { container ->
+                deps.library.games.value.firstOrNull { it.packageName == packageName && gameNativeContainerOf(it) == container }?.let { return it }
+            }
+        }
+        runningGameId?.let { deps.library.game(it) }?.takeIf { it.packageName == packageName }?.let { return it }
+        return deps.library.games.value
+            .filter { it.packageName == packageName && it.lastPlayedAtMillis != null }
+            .maxByOrNull { it.lastPlayedAtMillis ?: 0L }
+    }
+
+    /** GameNative's name for [game]'s container (`STEAM_1145360`). */
+    private fun gameNativeContainerOf(game: GameEntry): String? {
+        val source = game.launchExtras[Integrations.GAMENATIVE_EXTRA_GAME_SOURCE] ?: return null
+        val appId = game.launchExtras[Integrations.GAMENATIVE_EXTRA_APP_ID] ?: return null
+        return "${source.uppercase()}_$appId"
     }
 
     /** The loading-screen service being turned on (D-4); a launch waits for it. */
@@ -1247,7 +1419,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         chimeWhenStopped = false
         val hosted = GameExit.isHosted(game.source, runningPackage ?: game.packageName)
         if (!deps.gamePause.paused.value && !hosted) {
-            if (!startGame(game, resume = true)) endRunningGame()
+            dissolveBack(game, taskId = null)
             return
         }
         deps.scope.launch {
@@ -1268,7 +1440,14 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             if (runningGameId != game.id) return@launch
             // GameNative restarts its launch ("Launching game...") on a new LAUNCH_GAME intent: its task is moved instead
             val taskId = if (hosted) withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.taskId(runningPackage ?: game.packageName) } else null
-            if (runningGameId == game.id && !startGame(game, resume = true, taskId = taskId)) endRunningGame()
+            if (runningGameId == game.id) dissolveBack(game, taskId)
+        }
+    }
+
+    /** The game back to the front through the soft dissolve leaving it has (user, 2026-12-10: "the same animation"). */
+    private fun dissolveBack(game: GameEntry, taskId: Int?) {
+        deps.gamePause.dissolveIntoGame(runningPackage ?: game.packageName) { quiet ->
+            if (runningGameId == game.id && !startGame(game, resume = true, taskId = taskId, quiet = quiet)) endRunningGame()
         }
     }
 
@@ -1294,8 +1473,112 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         if (game != null) resume(game) else deps.scope.launch { deps.gamePause.resume() }
     }
 
+    // --- Multi-slot Quick Resume (keep more than one game open at once) ---
+
+    /** Whether [game] can be kept suspended in the background now: its source rule, and what the last look saw of it. */
+    private fun suspendCapable(game: GameEntry): Boolean {
+        val runState = lastRunState.takeIf { game.id == runningGameId }
+        return dev.odinportal.lumen.home.launch.SuspendCapability.canSuspend(
+            game.source,
+            runState,
+            nativeChildFreeze = deps.gamePause.freezesNativeChildren,
+        )
+    }
+
+    /** Clears the active running-game state without ending its session or unfreezing it: it has become a background slot. */
+    private fun parkRunningGameState() {
+        backBeforeShownAt = null
+        runningGameId = null
+        runningPackage = null
+        awayInGame = false
+        windowLook?.cancel()
+        // deliberately not gamePause.end(): the game stays frozen as a slot, now owned by suspendedGames
+    }
+
+    /** Adds [slot] (newest last); any beyond the cap are the oldest, released (unfrozen, not force-closed). */
+    private fun addSuspendedSlot(slot: SuspendedSlot) {
+        val kept = suspendedGames.filterNot { it.gameId == slot.gameId } + slot
+        val overflow = kept.size - MAX_SUSPENDED
+        if (overflow > 0) {
+            suspendedGames = kept.drop(overflow)
+            kept.take(overflow).forEach { evicted ->
+                deps.scope.launch { deps.gamePause.releaseSlot(evicted.packageName) }
+            }
+        } else {
+            suspendedGames = kept
+        }
+    }
+
+    /**
+     * The paused outgoing game is kept suspended as a background slot if it can be ([suspendCapable]); otherwise it ends
+     * as a launch over it does today. Returns false only when a non-suspendable game couldn't be ended and it is the one
+     * being launched (the caller then shows "Couldn't start"). Call from a coroutine.
+     */
+    private suspend fun parkOrEndPaused(pausedPackage: String, launchingPackage: String): Boolean {
+        val outgoing = runningGameId?.let { deps.library.game(it) }
+        // not when the new game is the same app: a frozen package can't take a launch, so that one is ended (unfrozen) first
+        if (outgoing != null && outgoing.packageName == pausedPackage && pausedPackage != launchingPackage && suspendCapable(outgoing)) {
+            // not frozen yet (Lumen came forward a moment ago): frozen now, as it is behind Lumen
+            val detached = deps.gamePause.detach() ?: deps.gamePause.suspendForSwitch()
+            if (detached != null) {
+                val taskId = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.taskId(pausedPackage) }
+                addSuspendedSlot(SuspendedSlot(outgoing.id, pausedPackage, outgoing.title, outgoing.source, taskId, deps.processes.now()))
+                parkRunningGameState()
+                return true
+            }
+        }
+        val ended = deps.gamePause.end()
+        if (!ended && pausedPackage == launchingPackage) return false
+        if (runningPackage == pausedPackage) {
+            runningGameId = null
+            runningPackage = null
+        }
+        return true
+    }
+
+    /** Brings a suspended slot's still-alive frozen task back to the front: unfreeze, then move its task up (no reload). */
+    private suspend fun resumeSlotNow(game: GameEntry, slot: SuspendedSlot) {
+        suspendedGames = suspendedGames.filterNot { it.gameId == slot.gameId }
+        deps.gamePause.releaseSlot(slot.packageName)
+        runningGameId = null
+        runningPackage = null
+        if (!startGame(game, resume = true, taskId = slot.taskId)) endRunningGame()
+    }
+
+    /**
+     * The in-game quick panel's Switch to: the panel has already taken the player to Lumen (as its Home does), so the game
+     * left behind is frozen only once it is behind Lumen; then the normal launch parks it and brings [gameId] back.
+     */
+    private suspend fun switchFromPanel(gameId: String) {
+        val slot = suspendedGames.firstOrNull { it.gameId == gameId } ?: return
+        withTimeoutOrNull(PANEL_SWITCH_FRONT_WAIT_MILLIS) { snapshotFlow { lumenInFront }.first { it } }
+        switchToSuspended(slot)
+    }
+
+    /** The switcher's A on a suspended game: route through the normal launch, which parks the paused game and resumes this one. */
+    fun switchToSuspended(slot: SuspendedSlot) {
+        val game = deps.library.game(slot.gameId)
+        if (game == null) {
+            suspendedGames = suspendedGames.filterNot { it.gameId == slot.gameId }
+            deps.scope.launch { deps.gamePause.releaseSlot(slot.packageName) }
+            return
+        }
+        launch(game, askSource = false)
+    }
+
+    /** Stops keeping a suspended game frozen (the switcher's X / Close): unfreezes it, drops the slot, ends its session. */
+    fun closeSuspended(slot: SuspendedSlot, then: (() -> Unit)? = null) {
+        suspendedGames = suspendedGames.filterNot { it.gameId == slot.gameId }
+        deps.scope.launch {
+            deps.gamePause.releaseSlot(slot.packageName)
+            val entry = deps.library.game(slot.gameId)
+            if (entry != null) closeGame(entry, slot.packageName, then)
+            deps.sessionTracker.onGameEnded(slot.gameId, deps.processes.now())
+        }
+    }
+
     /** Selene's Close game: the closing screen over the home while the game's process is ended. */
-    fun closeRunningGame() {
+    fun closeRunningGame(then: (() -> Unit)? = null) {
         val id = runningGameId ?: return
         val entry = deps.library.game(id)
         val pkg = runningPackage
@@ -1311,15 +1594,16 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 return@launch
             }
             deps.gamePause.end()
-            closeGame(entry, pkg)
+            closeGame(entry, pkg, then)
         }
     }
 
-    private fun closeGame(entry: GameEntry, pkg: String) {
+    private fun closeGame(entry: GameEntry, pkg: String, then: (() -> Unit)? = null) {
         val view = GameView(entry, deps.metadata.all.value[entry.id])
         val closed = { ok: Boolean ->
             if (ok) {
                 if (runningGameId == entry.id) endRunningGame()
+                then?.invoke()
             } else {
                 showNotice(entry.title, "Close it from Recents", art = view.tileArt)
             }
@@ -1397,12 +1681,86 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
     /** Whether [game] is the one still running in the background. */
-    fun isRunning(game: GameEntry): Boolean = game.id == runningGameId
+    /** The game is open: in front/paused ([runningGameId]) or kept suspended in the background ([suspendedGames]). */
+    fun isRunning(game: GameEntry): Boolean = game.id == runningGameId || suspendedGames.any { it.gameId == game.id }
+
+    /** Close game on [game]'s tile: a suspended background game is closed as a slot, otherwise the running game. */
+    fun closeGame(game: GameEntry, then: (() -> Unit)? = null) {
+        val slot = suspendedGames.firstOrNull { it.gameId == game.id }
+        if (slot != null && game.id != runningGameId) closeSuspended(slot, then) else closeRunningGame(then)
+    }
+
+    /**
+     * Another game open in the same hosted runner as [game] (GameNative runs one game at a time): the game in front or a
+     * suspended one. Starting [game] would either bring that other game back (its live task) or hang the runner on a second
+     * launch, so the player is asked to close it first.
+     */
+    private fun otherGameInHostedRunner(game: GameEntry): GameEntry? {
+        if (!GameExit.isHosted(game.source, game.packageName)) return null
+        val open = listOfNotNull(runningGameId) + suspendedGames.map { it.gameId }
+        return open.asSequence()
+            .filter { it != game.id }
+            .mapNotNull { deps.library.game(it) }
+            .firstOrNull { it.packageName == game.packageName }
+    }
+
+    /**
+     * An emulator still open from before Lumen lost track of it (Lumen restarted, say) ignores a fresh launch, so Play did
+     * nothing until the player closed it from Recents (user, 2026-12-10). The last game played in it comes back as it was
+     * left; another game asks to close the open one first. Without a privileged look it plays as before.
+     */
+    private fun playOverOpenEmulator(game: GameEntry, resumeIntent: Boolean) {
+        deps.scope.launch {
+            val open = withTimeoutOrNull(PRIVILEGED_LOOK_MILLIS) { deps.processes.runState(game.packageName) }
+            if (open == null || !open.hasTask || !open.hasAppProcess) return@launch playFromLibrary(game, resumeIntent)
+            val last = deps.library.games.value
+                .filter { it.packageName == game.packageName && it.lastPlayedAtMillis != null }
+                .maxByOrNull { it.lastPlayedAtMillis ?: 0L }
+            if (last == null || last.id == game.id) {
+                playFromLibrary(game, resumeIntent = true)
+                return@launch
+            }
+            openDialog(
+                ShellDialog(
+                    icon = LumenIcon.CLOSE,
+                    title = "Close ${last.title}?",
+                    body = "It may still be open in the same emulator. Unsaved progress is lost.",
+                    yesLabel = "Close and play",
+                    noLabel = "Cancel",
+                    warning = true,
+                    widthSu = ShellDialog.WIDTH,
+                    onYes = { closeGame(last, last.packageName) { playFromLibrary(game, resumeIntent) } },
+                    onNo = { sounds.play(UiSound.BACK) },
+                ),
+            )
+        }
+    }
+
+    private fun askToCloseForRunner(
+        open: GameEntry,
+        game: GameEntry,
+        closeAndPlay: () -> Unit = { closeGame(open) { launch(game, askSource = false) } },
+    ) {
+        openDialog(
+            ShellDialog(
+                icon = LumenIcon.CLOSE,
+                title = "Close ${open.title}?",
+                body = "GameNative runs one game at a time. Unsaved progress in ${open.title} is lost.",
+                yesLabel = "Close and play",
+                noLabel = "Cancel",
+                warning = true,
+                widthSu = ShellDialog.WIDTH,
+                onYes = { closeAndPlay() },
+                onNo = { sounds.play(UiSound.BACK) },
+            ),
+        )
+    }
 
     /** [resume] brings the running game's task forward as it was left instead of starting it (no reload, no cover). */
-    private fun startGame(game: GameEntry, resume: Boolean = false, taskId: Int? = null): Boolean =
+    private fun startGame(game: GameEntry, resume: Boolean = false, taskId: Int? = null, quiet: Boolean = false): Boolean =
         when (
             val result = when {
+                resume && quiet -> deps.launcher.resume(game, taskId, quiet = true)
                 resume && taskId != null -> deps.launcher.resumeTask(game, taskId)
                 resume -> deps.launcher.resume(game)
                 else -> deps.launcher.launch(game)
@@ -1710,6 +2068,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     /** Lumen is out of sight: ExoPlayer, the trailer WebView and the song WebView go; the next trailer or song makes new ones. */
     private fun releaseMediaPlayers() {
         trailers.releasePlayer()
+        // out of sight at once: the browsing flow that turns the music off arrives a moment later, and in between the
+        // release would start the song again in a new player
+        if (!lumenInFront) music.setActive(false)
         music.release()
     }
 
@@ -1948,9 +2309,40 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             if (id == null) {
                 showNotice(label, "Can't be opened", packageName = packageName)
             } else {
+                // a pinned app made a game is a game from now on
+                deps.preferences.pinnedApps.value.let { pinned -> if (id in pinned) deps.preferences.setPinnedApps(pinned - id) }
                 sounds.play(UiSound.CONFIRM)
                 showNotice(label, "Added to games", NoticeKind.DONE, packageName = packageName)
             }
+        }
+    }
+
+    /**
+     * Apps' Pin to home (a player on Reddit, #19): the app shows in Home's All, as a game's tile, without being a game (no
+     * source tab, platform or game count has it). Its row is the one [addAppAsGame] makes, marked pinned first.
+     */
+    fun pinAppToHome(packageName: String, label: String) {
+        val id = GameIds.android(packageName)
+        val before = deps.preferences.pinnedApps.value
+        if (id !in before) deps.preferences.setPinnedApps(before + id)
+        deps.scope.launch {
+            if (deps.libraryActions.addAppAsGame(packageName) == null) {
+                deps.preferences.setPinnedApps(deps.preferences.pinnedApps.value - id)
+                showNotice(label, "Can't be opened", packageName = packageName)
+            } else {
+                sounds.play(UiSound.CONFIRM)
+                showNotice(label, "Pinned to home", NoticeKind.DONE, packageName = packageName)
+            }
+        }
+    }
+
+    /** Apps' (or the pinned tile's Game options') Unpin from home: the app leaves Home; play history is kept. */
+    fun unpinAppFromHome(id: String, label: String, packageName: String? = null) {
+        deps.scope.launch {
+            deps.libraryActions.unpinApp(id)
+            deps.preferences.setPinnedApps(deps.preferences.pinnedApps.value - id)
+            sounds.play(UiSound.CONFIRM)
+            showNotice(label, "Unpinned from home", NoticeKind.DONE, packageName = packageName)
         }
     }
 
@@ -2094,7 +2486,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
     }
 
-    /** PULSE, which owns per-game CPU, GPU and fan profiles on the Odin. */
+    /** PULSE, which owns per-game CPU, GPU and fan profiles on the device. */
     fun openPulse() {
         sounds.play(UiSound.CONFIRM)
         if (!deps.systemActions.openApp(dev.odinportal.lumen.core.library.Integrations.PULSE_PACKAGE)) {
@@ -2125,6 +2517,13 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 throw cancelled
             } catch (e: IllegalArgumentException) {
                 e.message ?: "Check the username and key."
+            } catch (e: java.security.GeneralSecurityException) {
+                dev.odinportal.lumen.core.diagnostics.LumenLog.e("RetroAchievements", "Couldn't keep the key", error = e)
+                "Lumen couldn't keep the key safely on this device."
+            } catch (e: java.security.ProviderException) {
+                // some firmware's Keystore fails unchecked
+                dev.odinportal.lumen.core.diagnostics.LumenLog.e("RetroAchievements", "Couldn't keep the key", error = e)
+                "Lumen couldn't keep the key safely on this device."
             } catch (e: java.io.IOException) {
                 e.message ?: dev.odinportal.lumen.core.retro.RetroAchievementsApi.UNREACHABLE
             }
@@ -2224,6 +2623,22 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         runLibraryAction("Couldn't update ${game.title}") { deps.libraryActions.setFavourite(game.id, favourite) }
     }
 
+    /**
+     * Game options > Show on home: a game left off the home stays in the library, Search and collections. It goes with its
+     * other copies (one tile in All), and comes back with them.
+     */
+    fun setShownOnHome(game: GameEntry, shown: Boolean) {
+        val current = deps.preferences.offHomeGames.value
+        val copies = GameCopies.copiesOf(game, deps.library.games.value).mapTo(HashSet()) { it.id }
+        deps.preferences.setOffHomeGames(
+            when {
+                shown -> current.filterNot { it in copies }
+                current.any { it in copies } -> current
+                else -> current + game.id
+            },
+        )
+    }
+
     fun setHidden(game: GameEntry, hidden: Boolean, sound: UiSound? = UiSound.CONFIRM) {
         sound?.let(sounds::play)
         runLibraryAction("Couldn't update ${game.title}") { deps.libraryActions.setHidden(game.id, hidden) }
@@ -2304,6 +2719,19 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
     /** The emulator for every ROM of the system [systemId]; null: the first installed. The library follows. */
+    /** Settings > Games > Custom emulators: [emulator] added to its system. Rescans, so each ROM's emulator follows. */
+    fun addCustomEmulator(emulator: dev.odinportal.lumen.core.library.CustomEmulator) {
+        runLibraryAction("Couldn't add the emulator") {
+            deps.libraryActions.setEmulatorChoices(deps.libraryActions.emulatorChoices.value.withCustom(emulator))
+        }
+    }
+
+    fun removeCustomEmulator(emulator: dev.odinportal.lumen.core.library.CustomEmulator) {
+        runLibraryAction("Couldn't remove the emulator") {
+            deps.libraryActions.setEmulatorChoices(deps.libraryActions.emulatorChoices.value.withoutCustom(emulator))
+        }
+    }
+
     fun setSystemEmulator(systemId: String, packageName: String?) {
         runLibraryAction("Couldn't change the emulator") { deps.libraryActions.setSystemEmulator(systemId, packageName) }
     }
@@ -2315,9 +2743,33 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         runLibraryAction("Couldn't change the emulator") { deps.libraryActions.setEmulatorChoices(choices.copy(systems = emptyMap())) }
     }
 
+    /** The copy of [game] in the runner Play with chose for it (any of its copies' choice); null when none is there. */
+    fun runnerCopy(game: GameEntry): GameEntry? {
+        val copies = GameCopies.copiesOf(game, deps.library.games.value)
+        val runners = deps.libraryActions.emulatorChoices.value.runners
+        val chosen = copies.firstNotNullOfOrNull { runners[it.id] } ?: return null
+        return copies.firstOrNull { dev.odinportal.lumen.core.library.PcRunners.runnerOf(it) == chosen }
+    }
+
+    /** Game options > Play with: [game] plays in the runner [packageName]; null: Play asks where again. */
+    fun setGameRunner(game: GameEntry, packageName: String?) {
+        val ids = GameCopies.copiesOf(game, deps.library.games.value).map { it.id }
+        runLibraryAction("Couldn't change the runner") {
+            deps.libraryActions.setEmulatorChoices(ids.fold(deps.libraryActions.emulatorChoices.value) { choices, id -> choices.withRunner(id, null) }.withRunner(game.id, packageName))
+        }
+    }
+
     /** [game]'s own emulator (Game options > Play with); null: its system's default. The library follows. */
     fun setGameEmulator(game: GameEntry, packageName: String?) {
         runLibraryAction("Couldn't change the emulator") { deps.libraryActions.setGameEmulator(game.id, packageName) }
+    }
+
+    /** Game options > Play with… > Use for all: [game]'s emulator becomes its system's default, and the game follows it. */
+    fun useGameEmulatorForSystem(game: GameEntry, packageName: String) {
+        val system = game.launchExtras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM] ?: return
+        runLibraryAction("Couldn't change the emulator") {
+            deps.libraryActions.setEmulatorChoices(deps.libraryActions.emulatorChoices.value.withSystemFromGame(game.id, system, packageName))
+        }
     }
 
     /**
@@ -2347,9 +2799,35 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
     }
 
+    /** Another folder read for ROMs beside the ROMs folder (Game sources > ROMs > Add another folder). */
+    fun addRomsFolder() {
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch {
+            val initial = deps.libraryActions.romsFolder.value?.let(::pickerStart)
+            pickFolder(initial, sound = false) { treeUri -> deps.libraryActions.addRomsFolder(treeUri) }
+        }
+    }
+
+    fun removeRomsFolder(treeUri: String) {
+        sounds.play(UiSound.CONFIRM)
+        runLibraryAction("Couldn't remove the folder") { deps.libraryActions.removeRomsFolder(treeUri) }
+    }
+
+    /**
+     * The picker opens on the source's folder, else the library folder, else the one Lumen suggests (`Documents/Lumen`,
+     * holding a folder per source app): Reddit, 2026-12-08, players lost between DroidDeck's folder and Lumen's.
+     */
     private fun pickSourceFolder(current: String?, store: suspend (String) -> Unit) {
-        val initial = (current ?: deps.libraryActions.libraryFolder.value)?.let(::pickerStart)
-        pickFolder(initial, store = store)
+        val stored = (current ?: deps.libraryActions.libraryFolder.value)?.let(::pickerStart)
+        if (stored != null) {
+            pickFolder(stored, store = store)
+            return
+        }
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch {
+            val suggested = runCatching { deps.libraryActions.suggestedLibraryFolder() }.getOrNull()
+            pickFolder(suggested, sound = false, store = store)
+        }
     }
 
     /** Where the picker opens to show a stored folder; null for one it can't name. */
@@ -2369,6 +2847,51 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     fun clearGameNativeFolder() {
         sounds.play(UiSound.CONFIRM)
         runLibraryAction("Couldn't clear the folder") { deps.libraryActions.clearGameNativeSyncFolder() }
+    }
+
+    /** Game options > Artwork: [kind] of [game] from a picture the player picks on the device. */
+    fun chooseGameArt(game: GameEntry, kind: dev.odinportal.lumen.core.metadata.ArtKind) {
+        sounds.play(UiSound.CONFIRM)
+        val opened = deps.picturePicker.pickPicture { uri ->
+            deps.scope.launch {
+                if (deps.metadata.setUserArt(game.id, kind, uri)) {
+                    showNotice(game.title, "${kind.label} set", NoticeKind.DONE, art = tileArtOf(game))
+                } else {
+                    showNotice(game.title, "Couldn't use the picture", NoticeKind.INFO, art = tileArtOf(game))
+                }
+            }
+        }
+        if (!opened) showNotice("No picture picker", "")
+    }
+
+    /** Game options > Artwork > Next ... from SteamGridDB: the next of its pictures for [kind], kept as the player's. */
+    fun nextProviderArt(game: GameEntry, kind: dev.odinportal.lumen.core.metadata.ArtKind) {
+        showNotice(game.title, "Getting ${kind.label.lowercase()}", NoticeKind.INFO, art = tileArtOf(game))
+        deps.scope.launch {
+            if (deps.metadata.nextProviderArt(game.id, kind)) {
+                showNotice(game.title, "${kind.label} set", NoticeKind.DONE, art = tileArtOf(game))
+            } else {
+                showNotice(game.title, "No ${kind.label.lowercase()} found", NoticeKind.INFO, art = tileArtOf(game))
+            }
+        }
+    }
+
+    /** Game options > Artwork > Choose ... from SteamGridDB: [choice] kept as the player's [kind], as Next art keeps one. */
+    fun useProviderArt(game: GameEntry, kind: dev.odinportal.lumen.core.metadata.ArtKind, choice: dev.odinportal.lumen.core.metadata.ArtChoice) {
+        showNotice(game.title, "Getting ${kind.label.lowercase()}", NoticeKind.INFO, art = tileArtOf(game))
+        deps.scope.launch {
+            if (deps.metadata.useProviderArt(game.id, kind, choice)) {
+                showNotice(game.title, "${kind.label} set", NoticeKind.DONE, art = tileArtOf(game))
+            } else {
+                showNotice(game.title, "Couldn't use the picture", NoticeKind.INFO, art = tileArtOf(game))
+            }
+        }
+    }
+
+    /** Game options > Artwork > Use automatic art. */
+    fun useAutomaticArt(game: GameEntry) {
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch { deps.metadata.clearUserArt(game.id) }
     }
 
     /** Selene's "Your wallpapers" folder: its pictures join the background picker. */
@@ -2536,6 +3059,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     }
 
     companion object {
+        /** Games kept suspended in the background at once (Xbox-style Quick Resume); the oldest beyond this is released. */
+        const val MAX_SUSPENDED = 2
+
         /** After asking Shizuku to allow Lumen, Lumen looks this often, this many times, to turn its service on. */
         private const val SHIZUKU_ALLOW_LOOK_MILLIS = 1_500L
         private const val SHIZUKU_ALLOW_LOOKS = 20
@@ -2555,6 +3081,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
         /** A privileged look slower than this tells nothing (Shizuku still connecting, a busy system). */
         private const val PRIVILEGED_LOOK_MILLIS = 1_500L
+
+        /** How long Switch to waits for Lumen to come forward before it goes ahead anyway. */
+        private const val PANEL_SWITCH_FRONT_WAIT_MILLIS = 3_000L
 
         /** Lumen settles in front this long before GameNative's list is read for the first time. */
         private const val GAMENATIVE_SCAN_DELAY_MILLIS = 2_500L

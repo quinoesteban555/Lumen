@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.steam.SteamAccountState
 import dev.odinportal.lumen.home.fakes.FakeShell
 import dev.odinportal.lumen.home.fakes.FakeSourceApps
 import dev.odinportal.lumen.home.fakes.fakeGame
@@ -64,12 +65,15 @@ class GameSourcesScreenTest {
         scope.cancel()
     }
 
+    /** [steamSignedIn]: Lumen finds GameNative's installed games itself from the owned Steam games. */
     private fun start(
         installed: Set<GameSource> = setOf(GameSource.GAMENATIVE),
         destination: Destination = Destination.GameSources,
+        steamSignedIn: Boolean = true,
         prepare: FakeShell.() -> Unit = {},
     ) {
         shell = FakeShell(games = listOf(fakeGame(1)), scope = scope, sourceApps = FakeSourceApps(installed))
+        if (steamSignedIn) shell.steam.state.value = SteamAccountState.SignedIn("gaben", "76561198000000001", gameCount = 0)
         shell.prepare()
         controller = ShellController(shell.deps, startWithOnboarding = false)
         router = InputRouter(scope, swapConfirmBack = { false }).also { it.sink = controller }
@@ -145,7 +149,9 @@ class GameSourcesScreenTest {
         // A rescans GameNative; without Lumen's accessibility service it says why it can't
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("GameNative", controller.notice?.title)
-        // emulators: ROMs then the RomM server; streaming last
+        // other apps' home screen shortcuts, then emulators: ROMs then the RomM server; streaming last
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.SHORTCUTS).assertIsSelected()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.ROMS).assertIsSelected()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
@@ -193,7 +199,7 @@ class GameSourcesScreenTest {
         compose.onNodeWithText(GAMENATIVE_SYNC_OPTIONAL).assertExists()
 
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithText("In DroidDeck, press Frontend files at the top of the Games page and choose droiddeck.").assertExists()
+        compose.onNodeWithText(droidDeckExportStep(shell.library.droidDeck.value!!)).assertExists()
         press(KeyEvent.KEYCODE_DPAD_UP)
 
         // the player turns Frontend Sync on in GameNative and comes back: Lumen rescans and the card flips
@@ -231,6 +237,8 @@ class GameSourcesScreenTest {
         val roms = "content://com.android.externalstorage.documents/tree/primary%3AROMs"
         start(installed = emptySet(), prepare = { library.suggestedRoms = found })
         shell.folderPicker.result = roms
+        // past Shortcuts, the one app card shown whatever is installed
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         card(GameSourcesKeys.ROMS).assertIsSelected()
         shown("FOUND")
@@ -250,6 +258,34 @@ class GameSourcesScreenTest {
         }
         compose.waitForIdle()
         compose.onNodeWithText("2 SYSTEMS · 3 GAMES").assertExists()
+    }
+
+    /** Reddit, 2.0.0: more than one ROM folder, added from the ROMs panel and removed from its own card. */
+    @Test
+    fun anotherRomsFolderIsAddedFromTheRomsPanelAndRemovedFromItsCard() {
+        val roms = "content://com.android.externalstorage.documents/tree/primary%3AROMs"
+        val switch = "content://com.android.externalstorage.documents/tree/primary%3AGames%2FSwitch"
+        start(installed = emptySet(), prepare = { library.roms.value = roms })
+        // past Shortcuts, the one app card shown whatever is installed
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.ROMS).assertIsSelected()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithTag(GameSourcesKeys.button(GameSourcesKeys.ADD_ROMS)).assertIsSelected()
+        shell.folderPicker.result = switch
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf(switch), shell.library.extraRoms.value)
+        assertEquals(roms, shell.library.roms.value)
+
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.extraRoms(switch)).assertIsSelected()
+        shown("Games/Switch")
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(emptyList<String>(), shell.library.extraRoms.value)
+        card(GameSourcesKeys.extraRoms(switch)).assertDoesNotExist()
     }
 
     /** Each source's folder by hand, from its panel: Right goes to the buttons, Left back to the list. */
@@ -289,6 +325,50 @@ class GameSourcesScreenTest {
         card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
         press(KeyEvent.KEYCODE_DPAD_UP)
         card(GameSourcesKeys.ACCESS).assertIsSelected()
+    }
+
+    /** Reddit, 2026-12-08: "Can't manage to connect GameNative. No front end sync option shows up." */
+    @Test
+    fun gameNativeSignedOutOfSteamLeadsToItsFrontendSyncFolder() {
+        start(steamSignedIn = false)
+        shell.folderPicker.result = lumen
+        card(GameSourcesKeys.ACCESS).assertIsSelected()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.GAMENATIVE).assertIsSelected()
+        shown("NEEDS FOLDER ACCESS")
+        compose.onNodeWithText(GAMENATIVE_NEEDS_SYNC).assertExists()
+        // the folder by hand is named as GameNative names it
+        compose.onNodeWithText("Choose Frontend Sync folder").assertExists()
+
+        // A makes the library folder, GameNative's sync folder in it; the card then says where to point Frontend Sync
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.waitForIdle()
+        shown("NOT EXPORTING YET")
+        compose.onNodeWithText(gameNativeExportStep(shell.library.folder.value!!)).assertExists()
+    }
+
+    /** Reddit, 2026-12-08: Winlator and GameHub shortcuts made while another launcher was home never reach Lumen. */
+    @Test
+    fun shortcutsSayLumenMustBeHomeAndAMakesItHome() {
+        start()
+        val alias = shell.deps.homeAlias
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        card(GameSourcesKeys.SHORTCUTS).assertIsSelected()
+        shown("LUMEN ISN'T HOME")
+        compose.onNodeWithText(SHORTCUTS_NEED_HOME).assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertTrue("A lists Lumen among the home apps", alias.isEnabled())
+
+        // back from Android's home settings with Lumen as home: shortcuts arrive, and they count
+        compose.runOnUiThread {
+            shell.library.replaceAll(
+                listOf(fakeGame(1), fakeGame(2).copy(launchExtras = mapOf(dev.odinportal.lumen.core.library.PinnedShortcuts.EXTRA_SHORTCUT_ID to "uuid-2"))),
+            )
+        }
+        leaveAndComeBack()
+        shown("1 GAME")
+        compose.onNodeWithText(SHORTCUTS_READY).assertExists()
     }
 
     @Test

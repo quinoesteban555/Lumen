@@ -162,6 +162,15 @@ class LaunchIntentsTest {
         assertFalse(GameDisplay.gameOnMainDisplay(3, true))
     }
 
+    /** With Lumen's second screen up, a game from the main display names it: Android could pick the second screen. */
+    @Test
+    fun theSecondScreenKeepsGamesOnTheMainDisplay() {
+        assertEquals(android.view.Display.DEFAULT_DISPLAY, GameDisplay.launchDisplay(android.view.Display.DEFAULT_DISPLAY, false, secondScreenShown = true))
+        assertEquals(null, GameDisplay.launchDisplay(android.view.Display.DEFAULT_DISPLAY, false, secondScreenShown = false))
+        assertEquals(android.view.Display.DEFAULT_DISPLAY, GameDisplay.launchDisplay(2, false, secondScreenShown = true))
+        assertEquals(null, GameDisplay.launchDisplay(3, true, secondScreenShown = true))
+    }
+
     @Test
     fun launcherTurnsMalformedEntryIntoFailure() {
         val tracker = RecordingTracker()

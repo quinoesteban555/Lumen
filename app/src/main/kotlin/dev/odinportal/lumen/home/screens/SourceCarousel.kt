@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.em
 import dev.odinportal.lumen.home.images.rememberDrawnLogo
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import dev.odinportal.lumen.core.settings.SourceLogos
 import dev.odinportal.lumen.home.ui.GlyphIcon
 import dev.odinportal.lumen.home.ui.drawSystem
 import androidx.compose.ui.semantics.contentDescription
@@ -134,6 +135,8 @@ internal fun SourceCarousel(
     filterLabel: String? = null,
     /** A tap on the filter's name under the logo (touch): the next filter. */
     onFilterTap: () -> Unit = {},
+    /** Settings > Top bar > Source logos: always, only while the name shows, or never (the name still shows). */
+    logos: SourceLogos = SourceLogos.ALWAYS,
 ) {
     val scale = Lumen.scale
     val motion = Lumen.motion
@@ -180,7 +183,11 @@ internal fun SourceCarousel(
         Box(
             Modifier
                 .matchParentSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .graphicsLayer {
+                    compositingStrategy = CompositingStrategy.Offscreen
+                    alpha = sourceLogosAlpha(logos, nameShown = maxOf(flash.value, focusProgress.value))
+                }
+                .testTag(SOURCE_LOGOS_TAG)
                 .drawWithContent {
                     drawContent()
                     drawRect(edgeMask, blendMode = BlendMode.DstIn)
@@ -230,6 +237,14 @@ internal fun SourceCarousel(
 }
 
 internal const val FILTER_LABEL_TAG = "home:filterLabel"
+internal const val SOURCE_LOGOS_TAG = "home:sourceLogos"
+
+/** The logos' strength for the Source logos setting, given how much the source's name shows now (0 to 1). */
+internal fun sourceLogosAlpha(logos: SourceLogos, nameShown: Float): Float = when (logos) {
+    SourceLogos.ALWAYS -> 1f
+    SourceLogos.WITH_NAME -> nameShown
+    SourceLogos.HIDDEN -> 0f
+}
 
 /** Letter spacing of the all-caps caption. */
 private const val CAPTION_TRACKING = 0.12f

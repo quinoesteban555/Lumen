@@ -13,8 +13,14 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.os.BatteryManager
+import android.os.VibrationEffect
+import android.os.VibratorManager
+import dev.odinportal.lumen.privileged.DeviceChoice
+import dev.odinportal.lumen.privileged.DeviceSwitch
+import dev.odinportal.lumen.privileged.QuickRadio
+import kotlin.math.abs
 import android.provider.Settings
-import dev.odinportal.lumen.core.library.Integrations
 
 /**
  * The quick panel's controls on Android (ADR-0020): the media volume through [AudioManager] (no permission, no system
@@ -27,6 +33,8 @@ class AndroidQuickControls(
     private val context: Context,
     /** "Modify system settings" granted (tests stand in for Android's own check). */
     private val canWrite: () -> Boolean = { Settings.System.canWrite(context) },
+    /** Root (the device's PServer), for Wi-Fi, Bluetooth and the device's tuning; null without it. */
+    private val root: QuickRoot? = null,
 ) : QuickControls {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val notifications = context.getSystemService(NotificationManager::class.java)
@@ -42,6 +50,36 @@ class AndroidQuickControls(
 
     override fun canSetBrightness(): Boolean = canWrite()
 
+    override fun screenTimeoutMs(): Int? =
+        if (canWrite()) runCatching { Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT) }.getOrNull() else null
+
+    override fun setScreenTimeoutMs(ms: Int) {
+        if (canWrite()) runCatching { Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_OFF_TIMEOUT, ms) }
+    }
+
+    override fun hapticFeedback(): Boolean? =
+        if (canWrite()) runCatching { Settings.System.getInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED) != 0 }.getOrNull() else null
+
+    override fun setHapticFeedback(on: Boolean) {
+        if (canWrite()) runCatching { Settings.System.putInt(context.contentResolver, Settings.System.HAPTIC_FEEDBACK_ENABLED, if (on) 1 else 0) }
+    }
+
+    override fun chargeMinutesLeft(): Int? {
+        val battery = context.getSystemService(BatteryManager::class.java) ?: return null
+        if (!battery.isCharging) return null
+        return battery.computeChargeTimeRemaining().takeIf { it > 0 }?.let { (it / 60_000L).toInt() }
+    }
+
+    override fun batteryMilliwatts(): Int? {
+        val battery = context.getSystemService(BatteryManager::class.java) ?: return null
+        val microAmps = battery.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW).takeIf { it != 0L && it != Long.MIN_VALUE } ?: return null
+        val sticky = context.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)) ?: return null
+        val milliVolts = sticky.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0).takeIf { it > 0 } ?: return null
+        // the current's sign differs between devices: charging decides it
+        val magnitude = (kotlin.math.abs(microAmps) * milliVolts / 1_000_000L).toInt()
+        return if (battery.isCharging) magnitude else -magnitude
+    }
+
     override fun setBrightnessPercent(percent: Int) {
         if (!canSetBrightness()) return
         runCatching { Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS, BrightnessCurve.settingOf(percent)) }
@@ -50,7 +88,7 @@ class AndroidQuickControls(
     override fun openBrightnessAccess(): Boolean {
         val intent = Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.fromParts("package", context.packageName, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { context.startActivity(intent) }.isSuccess
+        return runCatching { context.startActivity(intent, dev.odinportal.lumen.home.display.MainDisplayLaunch.options()) }.isSuccess
     }
 
     override fun hasAutoBrightness(): Boolean =
@@ -64,6 +102,22 @@ class AndroidQuickControls(
         if (!canSetBrightness()) return
         val mode = if (on) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
         runCatching { Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE, mode) }
+    }
+
+    override fun isAutoRotate(): Boolean = Settings.System.getInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+
+    override fun setAutoRotate(on: Boolean) {
+        if (!canSetBrightness()) return
+        if (!on) {
+            // locked where it is now: Android holds a locked screen at the user rotation, and the device's panel is
+            // portrait by nature, so a stale 0 would turn apps that follow it on their side
+            runCatching {
+                val display = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+                    ?.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+                display?.rotation?.let { Settings.System.putInt(resolver, Settings.System.USER_ROTATION, it) }
+            }
+        }
+        runCatching { Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, if (on) 1 else 0) }
     }
 
     override fun volumeSteps(): Int {
@@ -115,8 +169,6 @@ class AndroidQuickControls(
         return wifiStatus(runCatching { wifi.isWifiEnabled }.getOrDefault(false), onWifi)
     }
 
-    override fun openWifi(): Boolean = start(Intent(Settings.Panel.ACTION_WIFI))
-
     override fun bluetooth(): BluetoothStatus? {
         if (!context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH)) return null
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return null
@@ -126,24 +178,116 @@ class AndroidQuickControls(
         return bluetoothStatus(on, outputs)
     }
 
-    override fun openBluetooth(): Boolean = start(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+    override fun hasRoot(): Boolean = root?.available == true
 
-    private fun start(intent: Intent): Boolean = runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
-
-    override fun tuner(): Tuner? = Tuner.entries.firstOrNull { launchIntent(it) != null }
-
-    override fun openTuner(tuner: Tuner): Boolean {
-        val intent = launchIntent(tuner)?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
-        return runCatching { context.startActivity(intent) }.isSuccess
+    override fun setWifiOn(on: Boolean) {
+        root?.setRadio(QuickRadio.WIFI, on)
     }
 
-    private fun launchIntent(tuner: Tuner): Intent? = context.packageManager.getLaunchIntentForPackage(
-        when (tuner) {
-            Tuner.PULSE -> Integrations.PULSE_PACKAGE
-            Tuner.CLUSTERTUNE -> Integrations.CLUSTERTUNE_PACKAGE
-        },
-    )
+    override fun setBluetoothOn(on: Boolean) {
+        root?.setRadio(QuickRadio.BLUETOOTH, on)
+    }
+
+    override fun tuning(): DeviceTuning? = root?.tuning
+
+    override fun setPerformanceMode(mode: Int) {
+        root?.setPerformanceMode(mode)
+    }
+
+    override fun setRefreshRate(hz: Int) {
+        root?.setRefreshRate(hz)
+    }
+
+    override fun setFanMode(mode: Int) {
+        root?.setFanMode(mode)
+    }
+
+    override fun setVibration(tenths: Int) {
+        root?.setVibration(tenths) { buzz(tenths) }
+    }
+
+    override fun setDeviceSwitch(switch: DeviceSwitch, on: Boolean) {
+        root?.setDeviceSwitch(switch, on)
+    }
+
+    override fun setLightBrightness(tenths: Int) {
+        root?.setLightBrightness(tenths)
+    }
+
+    override fun setDeviceChoice(choice: DeviceChoice, value: Int) {
+        root?.setDeviceChoice(choice, value)
+    }
+
+    override fun vitals(): DeviceVitals? = root?.vitals
+
+    override fun airplaneMode(): Boolean? = root?.airplane?.takeIf { root.available }
+    override fun setAirplaneMode(on: Boolean, onDone: () -> Unit) {
+        root?.setAirplaneMode(on, onDone)
+    }
+
+    override fun batterySaver(): Boolean? = root?.batterySaver?.takeIf { root.available }
+    override fun setBatterySaver(on: Boolean, onDone: () -> Unit) {
+        root?.setBatterySaver(on, onDone)
+    }
+
+    override fun wifiName(): String? = root?.wifiName
+    override fun perf(): PerfStats? = root?.perf
+    override fun readPerf(onRead: () -> Unit) {
+        root?.readPerf(onRead)
+    }
+
+    override fun readVitals(onRead: () -> Unit) {
+        root?.readVitals(onRead)
+    }
+
+    override fun takeScreenshot() {
+        root?.takeScreenshot()
+    }
+
+    /**
+     * A short buzz at the vibration strength just set. The device sets the strength as its motor's voltage, so this goes at
+     * full amplitude and the motor makes it as strong as games' rumble will be.
+     */
+    private fun buzz(tenths: Int) {
+        if (tenths <= 0) return
+        val vibrator = context.getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+        runCatching { vibrator.vibrate(VibrationEffect.createOneShot(BUZZ_MS, VibrationEffect.DEFAULT_AMPLITUDE)) }
+    }
+
+    /** Reads root again ([onChanged] when it answers), allowing Lumen's brightness and Do Not Disturb if not yet allowed. */
+    fun prepareRoot(onChanged: () -> Unit) {
+        root?.prepare(needsGrant = !canSetBrightness() || !canSetDoNotDisturb(), onChanged = onChanged)
+    }
+
+    private var drawEstimate: Float? = null
+
+    override fun batteryMinutesLeft(): Int? {
+        val battery = context.getSystemService(BatteryManager::class.java) ?: return null
+        if (battery.isCharging) return null
+        val charge = battery.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        val current = battery.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        // smoothed, so the time left doesn't jump with each frame's draw
+        val draw = abs(current).toFloat().takeIf { it > 0f } ?: return null
+        val smoothed = drawEstimate?.let { it + (draw - it) * DRAW_SMOOTHING } ?: draw
+        drawEstimate = smoothed
+        return batteryMinutes(charge, smoothed)
+    }
+
+    private fun start(intent: Intent): Boolean = runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), dev.odinportal.lumen.home.display.MainDisplayLaunch.options()) }.isSuccess
 }
+
+/**
+ * Minutes left from the charge (µAh) and the draw: µA as Android documents it, though some devices report mA, which
+ * would read as days; a result past two days is taken as that and scaled. Null when either is unknown.
+ */
+internal fun batteryMinutes(chargeMicroAmpHours: Long, draw: Float): Int? {
+    if (chargeMicroAmpHours <= 0L || chargeMicroAmpHours == Long.MIN_VALUE || draw <= 0f) return null
+    var hours = chargeMicroAmpHours / draw
+    if (hours > 48f) hours /= 1000f
+    return (hours * 60f).toInt().takeIf { it in 1..(48 * 60) }
+}
+
+private const val DRAW_SMOOTHING = 0.3f
 
 /** Wi-Fi as the panel shows it: off, on with nothing joined, or carrying the connection. */
 internal fun wifiStatus(enabled: Boolean, activeOnWifi: Boolean): WifiStatus = when {
@@ -168,3 +312,6 @@ internal fun bluetoothStatus(on: Boolean, outputs: List<Pair<Int, String?>>): Bl
     val device = outputs.firstOrNull { it.first in BLUETOOTH_AUDIO }
     return BluetoothStatus(on = true, audioDevice = device?.let { it.second?.trim()?.takeIf(String::isNotEmpty) ?: "Audio device" })
 }
+
+/** The vibration preview's length. */
+private const val BUZZ_MS = 120L

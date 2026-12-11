@@ -117,13 +117,14 @@ class LayoutSettingsTest {
     }
 
     @Test
-    fun theLibraryShowsGameArtBehindTheGridWhenChosen() {
+    fun theLibraryShowsGameArtBehindTheGridUnlessTheWallpaperIsChosen() {
+        // game art is the default (user, 2026-12-07)
         start(HomeMode.LIBRARY)
-        compose.onNodeWithTag(LIBRARY_ART_TAG).assertDoesNotExist()
-        assertFalse(controller.homeArtShown)
-        change { it.copy(gameLibrary = GameLibrarySettings(background = LibraryBackground.GAME_ART)) }
         compose.onNodeWithTag(LIBRARY_ART_TAG).assertExists()
         assertTrue(controller.homeArtShown)
+        change { it.copy(gameLibrary = GameLibrarySettings(background = LibraryBackground.WALLPAPER)) }
+        compose.onNodeWithTag(LIBRARY_ART_TAG).assertDoesNotExist()
+        assertFalse(controller.homeArtShown)
     }
 
     @Test

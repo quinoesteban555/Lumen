@@ -71,7 +71,7 @@ import dev.odinportal.lumen.home.ui.glideHost
 import dev.odinportal.lumen.home.ui.rememberGlideHighlight
 import dev.odinportal.lumen.home.ui.GameView
 import dev.odinportal.lumen.home.ui.LText
-import dev.odinportal.lumen.home.ui.NowPlayingChip
+import dev.odinportal.lumen.home.ui.RunningGameActions
 import dev.odinportal.lumen.home.ui.Stat
 import dev.odinportal.lumen.home.ui.StatRow
 import dev.odinportal.lumen.home.ui.label
@@ -88,7 +88,7 @@ internal fun libraryLayout(heightSu: Float): LibraryLayout {
     val selene = heightSu >= 1000f
     if (selene) return LibraryLayout(heightSu - LumenSpacing.HINT_BAR_HEIGHT - LIBRARY_ROW_HEIGHT, 250f)
     // a short canvas (a large UI size, a small panel) shrinks the cover row as a whole, so the name and its figures
-    // keep their room between the top bar and the row (the Odin's 864 su leave the row its full size)
+    // keep their room between the top bar and the row (the device's 864 su leave the row its full size)
     val rowFit = ((heightSu - LumenSpacing.TOP_BAR_HEIGHT - COMPACT_INFO_ROOM - LumenSpacing.HINT_BAR_HEIGHT) / (LIBRARY_ROW_HEIGHT - LIBRARY_ROW_DROP))
         .coerceIn(MIN_ROW_FIT, 1f)
     val rowTop = heightSu - LumenSpacing.HINT_BAR_HEIGHT - (LIBRARY_ROW_HEIGHT - LIBRARY_ROW_DROP) * rowFit
@@ -149,15 +149,18 @@ internal fun LibraryContent(
     }
 
     // Settings > Library
-    val library = controller.deps.uiSettings.collectAsStateWithLifecycle().value.library
+    val uiSettings = controller.deps.uiSettings.collectAsStateWithLifecycle().value
+    val library = uiSettings.library
+    // the global Play trailers switch gates every layout (user, 2026-12-08), on top of the Shelf's own Trailers toggle
+    val trailersOn = uiSettings.playTrailers && library.trailers
     val owner = remember { Any() }
     // (drawn out of sight for Settings > Layout's preview: no trailer)
     val offstage = dev.odinportal.lumen.home.ui.LocalSnapshotRender.current
     // a new row (L2 / R2's filter) closes the playing trailer; with Trailers off none plays
-    LaunchedEffect(controller, coverGame, rowKey, library.trailers) {
+    LaunchedEffect(controller, coverGame, rowKey, trailersOn) {
         if (offstage) return@LaunchedEffect
         controller.trailers.request(owner, null)
-        if (!library.trailers) return@LaunchedEffect
+        if (!trailersOn) return@LaunchedEffect
         snapshotFlow { coverGame.value }.collect { game ->
             val source = game?.trailer
             controller.trailers.request(owner, if (game != null && source != null) TrailerRequest(TrailerSlot.LIBRARY_BOX, game.id, source) else null)
@@ -194,7 +197,10 @@ internal fun LibraryContent(
                 layout.logoSlot,
                 controller.deps.sourceApps::packageName,
                 { controller.isRunning(it.entry) },
+                { controller.launch(it.entry) },
+                { settledGame.value?.let { controller.closeGame(it.entry) } },
                 controller.deps.gameNativeCompat,
+                focus,
                 Modifier.align(Alignment.BottomStart),
                 showGenres = library.genres,
                 showStats = library.stats,
@@ -355,7 +361,10 @@ private fun LibraryInfo(
     logoSlot: Float,
     sourcePackage: (GameSource) -> String?,
     isRunning: (GameView) -> Boolean,
+    onResume: (GameView) -> Unit,
+    onClose: () -> Unit,
     compat: dev.odinportal.lumen.core.library.GameNativeCompatibility,
+    focus: ScreenFocus,
     modifier: Modifier,
     showGenres: Boolean = true,
     showStats: Boolean = true,
@@ -402,18 +411,28 @@ private fun LibraryInfo(
                     title()
                 }
             }
-            if (isRunning(shown)) {
-                Spacer(Modifier.height(LumenSpacing.S14.su))
-                NowPlayingChip()
-            }
             Spacer(Modifier.height(28.su))
             Column {
                 if (showStats) StatRow(libraryStats(shown, sourcePackage(shown.entry.source), rememberGameNativeVerdict(compat, shown.id)), Modifier.testTag(LIBRARY_STATS_TAG))
-                val genres = if (showGenres) shown.meta?.genres.orEmpty() else emptyList()
-                if (genres.isNotEmpty()) {
-                    // Selene's genres: quieter, each on its own, wrapping, lined up with the stats
-                    FlowRow(Modifier.padding(top = if (showStats) 16.su else 0.su), horizontalArrangement = Arrangement.spacedBy(20.su)) {
-                        genres.forEach { LText(it, type.meta) }
+                // while the game runs, the Now Playing chip and Resume / Close pills take the genre row's place, so they
+                // no longer squeeze the logo above (user, 2026-12-08)
+                if (isRunning(shown)) {
+                    Spacer(Modifier.height(16.su))
+                    RunningGameActions(
+                        onResume = { onResume(shown) },
+                        onClose = onClose,
+                        horizontal = true,
+                        focus = focus,
+                        resumeKey = HomeKeys.RUN_RESUME,
+                        closeKey = HomeKeys.RUN_CLOSE,
+                    )
+                } else {
+                    val genres = if (showGenres) shown.meta?.genres.orEmpty() else emptyList()
+                    if (genres.isNotEmpty()) {
+                        // Selene's genres: quieter, each on its own, wrapping, lined up with the stats
+                        FlowRow(Modifier.padding(top = if (showStats) 16.su else 0.su), horizontalArrangement = Arrangement.spacedBy(20.su)) {
+                            genres.forEach { LText(it, type.meta) }
+                        }
                     }
                 }
             }

@@ -69,7 +69,7 @@ class LogoFallbackTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    @Config(qualifiers = "w960dp-h540dp-land-xhdpi") // the Odin's 1920 x 1080
+    @Config(qualifiers = "w960dp-h540dp-land-xhdpi") // the device's 1920 x 1080
     fun aLongNameWithoutALogoFitsTwoLinesOnTheGamePage() {
         // Selene lets the name in place of the logo run 1100 wide (GameDetails.xaml); in the logo's 680 this one is cut
         val controller = start(emptyMap(), title = "Ori and the Blind Forest: Definitive Edition")

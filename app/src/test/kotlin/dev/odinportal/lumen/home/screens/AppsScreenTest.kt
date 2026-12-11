@@ -87,34 +87,34 @@ class AppsScreenTest {
     }
 
     @Test
-    fun sixAcrossWithEdgesThatHold() {
+    fun fiveAcrossWithEdgesThatHold() {
         start(14)
         assertNamed(1, 14)
         press(KeyEvent.KEYCODE_DPAD_LEFT)
         press(KeyEvent.KEYCODE_DPAD_UP)
         assertNamed(1, 14)
         assertTrue("an edge makes no sound", shell.sounds.played.isEmpty())
-        press(KeyEvent.KEYCODE_DPAD_RIGHT, 5)
-        assertNamed(6, 14)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT, 4)
+        assertNamed(5, 14)
         press(KeyEvent.KEYCODE_DPAD_RIGHT) // the row's end
-        assertNamed(6, 14)
+        assertNamed(5, 14)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertNamed(12, 14)
+        assertNamed(10, 14)
         press(KeyEvent.KEYCODE_DPAD_DOWN) // the short last row: its last app
         assertNamed(14, 14)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         assertNamed(14, 14)
         press(KeyEvent.KEYCODE_DPAD_UP)
-        assertNamed(8, 14)
+        assertNamed(9, 14)
     }
 
     @Test
     fun aOpensTheFocusedAppAndBGoesBack() {
         start(8)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertNamed(7, 8)
+        assertNamed(6, 8)
         press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(listOf("pkg.app7"), shell.systemActions.openedApps)
+        assertEquals(listOf("pkg.app6"), shell.systemActions.openedApps)
         press(KeyEvent.KEYCODE_BUTTON_B)
         assertEquals(Destination.Home, controller.navigator.current.destination)
     }

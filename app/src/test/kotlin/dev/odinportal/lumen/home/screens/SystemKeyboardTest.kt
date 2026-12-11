@@ -290,8 +290,8 @@ class SystemKeyboardTest {
 
     private fun openSettingsSearch() {
         go(Destination.Settings)
-        // Settings opens on Home Screen, under Search, Recently Changed, Accessibility and Users and Accounts
-        repeat(4) { press(KeyEvent.KEYCODE_DPAD_UP) }
+        // Settings opens on Home Screen, the first group; Search is the last (user, 2026-12-07)
+        repeat(SettingsGroup.entries.size - 1) { press(KeyEvent.KEYCODE_DPAD_DOWN) }
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithText("Find a setting").assertExists()
     }
@@ -364,13 +364,13 @@ class SystemKeyboardTest {
     }
 
     @Test
-    fun theKeysFieldRisesAboveTheKeyboardAndDoneSaves() {
+    fun theKeysFieldRisesAboveTheKeyboardAndAWholeKeySaves() {
         go(Destination.SteamGridDbKey)
         press(KeyEvent.KEYCODE_DPAD_UP)
         val share = bottomShare(SteamGridDbKeyKeys.FIELD)
         assertTrue("the field ends at $share of the height, clear of a keyboard over the lower half", share <= 0.5f)
+        // the last character of a whole key saves it (user, 2026-12-07); Done isn't needed
         type(SteamGridDbKeyKeys.FIELD, "0123456789abcdef0123456789abcdef")
-        compose.onNodeWithTag(SteamGridDbKeyKeys.FIELD).performImeAction()
         compose.waitForIdle()
         assertEquals("0123456789abcdef0123456789abcdef", shell.artworkKeys.stored)
         assertNotEquals(Destination.SteamGridDbKey, destination())

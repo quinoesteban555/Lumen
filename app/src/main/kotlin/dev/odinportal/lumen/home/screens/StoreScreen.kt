@@ -255,7 +255,7 @@ fun StoreScreen(controller: ShellController, entry: BackStackEntry) {
     val browsing = tab == BROWSE_TAB
     val sections = remember(state.lists, tab) { if (browsing) emptyList() else storeSections(tab, state) }
     val browseSet = browse ?: STORE_ALL_SET
-    val browseItems = remember(state.lists, browseSet, sort) { if (browsing) sortStoreItems(mixStoreLists(state, browseSet.keys), sort) else emptyList() }
+    val browseItems = remember(state.lists, browseSet, sort, browsing) { if (browsing) sortStoreItems(mixStoreLists(state, browseSet.keys), sort) else emptyList() }
     // the tabs change only with L1 / R1 or a tap, as the home's source tabs: Up from the top row stays on it (user, 2026-12-07)
     val focusedSection = if (browsing) 0 else section.coerceIn(0, (sections.size - 1).coerceAtLeast(0))
     val focusedCell = cell.coerceIn(0, (browseItems.size - 1).coerceAtLeast(0))
@@ -377,7 +377,7 @@ fun StoreScreen(controller: ShellController, entry: BackStackEntry) {
                             sortFocused = true
                             controller.sounds.play(UiSound.MOVE)
                         }
-                        focusedCell % BROWSE_COLUMNS < BROWSE_COLUMNS - 1 && focusedCell + step in browseItems.indices -> {
+                        (step < 0 || focusedCell % BROWSE_COLUMNS < BROWSE_COLUMNS - 1) && focusedCell + step in browseItems.indices -> {
                             focusCell(focusedCell + step)
                             controller.sounds.play(UiSound.MOVE)
                         }

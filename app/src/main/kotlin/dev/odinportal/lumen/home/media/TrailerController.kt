@@ -51,6 +51,8 @@ interface TrailerPlayer {
 
     var listener: Listener?
     fun play(source: TrailerSource, muted: Boolean, loop: Boolean)
+
+    /** Unmuting also resumes a trailer the system paused (another player took the audio focus). */
     fun setMuted(muted: Boolean)
 
     /** Stops decoding and drops the media; the instance can play again. */
@@ -119,10 +121,10 @@ class TrailerController(
     private var resumed = true
     private var suppressed = false
     private var reducedMotion = false
-    private var previewSound = false
+    private var previewSoundOn by mutableStateOf(false)
     /** Settings > Spotlight > Trailer delay; [NEVER_DELAY] keeps trailers without their own delay from starting by themselves. */
     private var autoplayDelayMillis: Long? = null
-    private var librarySound = false
+    private var librarySound by mutableStateOf(false)
     private var job: Job? = null
     /** The picture waits ([holdFrames]): the first frame came while held, and the most it waits. */
     private var framesHeld = false
@@ -132,6 +134,14 @@ class TrailerController(
     /** The playing trailer has its sound on. */
     var soundOn: Boolean by mutableStateOf(false)
         private set
+
+    /**
+     * The trailer waiting or playing has its sound on (or will, once it plays). Nothing else of Lumen's may start sound
+     * over it: a song or the background music would take the audio focus, and the trailer's player pauses for good on
+     * losing it (Lumen#6: the trailer stopped a second in with Trailer sound on).
+     */
+    val withSound: Boolean
+        get() = soundFor((state as? TrailerState.Waiting)?.request ?: (state as? TrailerState.Playing)?.request)
 
     private val listener = object : TrailerPlayer.Listener {
         override fun onFirstFrame() {
@@ -241,14 +251,14 @@ class TrailerController(
 
     /** The trailer-sound setting: Spotlight and viewer trailers play with sound. */
     fun setPreviewSound(on: Boolean) {
-        previewSound = on
+        previewSoundOn = on
         applySound()
     }
 
     /** R3: flips the playing trailer's sound. False when nothing is playing. */
     fun toggleSound(): Boolean {
         val playing = state as? TrailerState.Playing ?: return false
-        if (playing.request.slot == TrailerSlot.LIBRARY_BOX) librarySound = !librarySound else previewSound = !previewSound
+        if (playing.request.slot == TrailerSlot.LIBRARY_BOX) librarySound = !librarySound else previewSoundOn = !previewSoundOn
         applySound()
         return true
     }
@@ -256,7 +266,7 @@ class TrailerController(
     private fun soundFor(request: TrailerRequest?): Boolean = when (request?.slot) {
         null -> false
         TrailerSlot.LIBRARY_BOX -> librarySound
-        TrailerSlot.SPOTLIGHT_CARD, TrailerSlot.VIEWER -> previewSound
+        TrailerSlot.SPOTLIGHT_CARD, TrailerSlot.VIEWER -> previewSoundOn
     }
 
     private fun applySound() {

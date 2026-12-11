@@ -19,6 +19,7 @@ import dev.odinportal.lumen.core.library.LibraryRepository
 import dev.odinportal.lumen.core.romm.RomMApi
 import dev.odinportal.lumen.core.romm.RomMInfo
 import dev.odinportal.lumen.core.romm.RomMMetadataSource
+import dev.odinportal.lumen.core.library.steamSiblingId
 import dev.odinportal.lumen.core.settings.MediaDownloads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -42,6 +43,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import java.io.File
@@ -109,15 +112,42 @@ class SteamMetadataRepository(
     private val gameDao = database.gameDao()
     private val metadataDao = database.metadataDao()
 
+    private val userFiles = UserArtFiles(File(context.filesDir, "user_art"))
+
+    /** The pictures the player chose, by game and kind, as file URIs: laid over the downloaded art in [all]. */
+    private val userUris = MutableStateFlow<Map<String, Map<ArtKind, String>>>(emptyMap())
+
+    override val userArt: StateFlow<Map<String, Set<ArtKind>>> = userUris
+        .map { all -> all.mapValues { it.value.keys } }
+        .stateIn(scope, SharingStarted.Eagerly, emptyMap())
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            userUris.value = userFiles.scan().keys.associateWith(userFiles::uris)
+        }
+    }
+
     override val all: StateFlow<Map<String, GameMetadata>> = combine(
         metadataDao.observeAll(),
         mediaDownloads.map { it?.trailersAllowed == true }.distinctUntilChanged(),
         metadataDao.observeSteamMatches(),
-    ) { rows, trailers, steamMatches ->
+        userUris,
+    ) { rows, trailers, steamMatches, chosen ->
         val steamApps = steamMatches.mapNotNull { m -> m.providerId.toIntOrNull()?.takeIf { it > 0 }?.let { m.gameId to it } }.toMap()
-        rows.filter { it.status == MetadataStatus.OK }.associate { row ->
+        val downloaded = rows.filter { it.status == MetadataStatus.OK }.associate { row ->
             val metadata = MetadataMapping.toMetadata(row).copy(steamAppId = steamApps[row.gameId])
             row.gameId to if (trailers) metadata else metadata.copy(trailers = emptyList())
+        }
+        if (chosen.isEmpty()) {
+            downloaded
+        } else {
+            // the player's pictures win, a game with none of the downloaded art too
+            val merged = downloaded.toMutableMap()
+            for ((gameId, uris) in chosen) {
+                val blur = uris[ArtKind.BACKGROUND]?.let { UserArtFiles.blurUri(userFiles.dir(gameId), it) }
+                merged[gameId] = (downloaded[gameId] ?: GameMetadata(gameId)).withUserArt(uris, blur)
+            }
+            merged
         }
     }.stateIn(scope, SharingStarted.Eagerly, emptyMap())
 
@@ -517,6 +547,169 @@ class SteamMetadataRepository(
     private fun squarePick(gameId: String): Int =
         runCatching { org.json.JSONObject(squarePicksFile.readText()).optInt(gameId, 0) }.getOrDefault(0)
 
+    /**
+     * The square [gameId] shows now: when the one picked couldn't be used and a later one was, the next Next square art
+     * goes on from that one (it went on from the one picked, landing on the square already shown).
+     */
+    private fun saveSquarePick(gameId: String, pick: Int) {
+        val picks = runCatching { org.json.JSONObject(squarePicksFile.readText()) }.getOrDefault(org.json.JSONObject())
+        if (picks.optInt(gameId, 0) == pick) return
+        picks.put(gameId, pick)
+        artRoot.mkdirs()
+        squarePicksFile.writeText(picks.toString())
+    }
+
+    /** Which SteamGridDB picture of each kind a game is on (Game options > Artwork > Next ...), by `gameId|kind`. */
+    private val userPicksFile get() = File(File(context.filesDir, "user_art"), "picks.json")
+
+    private fun userPick(gameId: String, kind: ArtKind): Int =
+        runCatching { org.json.JSONObject(userPicksFile.readText()).optInt("$gameId|${kind.name}", 0) }.getOrDefault(0)
+
+    private fun savePick(gameId: String, kind: ArtKind, pick: Int) {
+        val picks = runCatching { org.json.JSONObject(userPicksFile.readText()) }.getOrDefault(org.json.JSONObject())
+        picks.put("$gameId|${kind.name}", pick)
+        userPicksFile.parentFile?.mkdirs()
+        userPicksFile.writeText(picks.toString())
+    }
+
+    private fun publishUserArt(gameId: String) {
+        val uris = userFiles.uris(gameId)
+        userUris.value = if (uris.isEmpty()) userUris.value - gameId else userUris.value + (gameId to uris)
+    }
+
+    override suspend fun setUserArt(gameId: String, kind: ArtKind, uri: String): Boolean = withContext(Dispatchers.IO) {
+        val bytes = try {
+            context.contentResolver.openInputStream(Uri.parse(uri))?.use { it.readNBytes(MetadataHttp.MAX_IMAGE_BYTES) }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        bytes != null && keepUserArt(gameId, kind, bytes)
+    }
+
+    /** [bytes] as [kind]'s picture for [gameId], cut to size as the downloaded art is; false when they aren't a picture. */
+    private fun keepUserArt(gameId: String, kind: ArtKind, bytes: ByteArray): Boolean {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return false
+        val size = ArtMath.decodeTarget(bounds.outWidth, bounds.outHeight, kind.derivative)
+        val source = ArtProcessor.decode(bytes, size.width, size.height) ?: return false
+        val d = kind.derivative
+        val out = if (d.fit) ArtProcessor.fitTo(source, d.width, d.height) else ArtProcessor.centerCropTo(source, d.width, d.height)
+        userFiles.dir(gameId).mkdirs()
+        ArtProcessor.writeWebp(out, userFiles.file(gameId, kind), alpha = kind == ArtKind.LOGO)
+        if (kind == ArtKind.BACKGROUND) {
+            val blur = ArtProcessor.blurred(out, Derivative.HERO_BLUR.width, Derivative.HERO_BLUR.height, HERO_BLUR_RADIUS)
+            ArtProcessor.writeWebp(blur, File(userFiles.dir(gameId), UserArtFiles.BLUR))
+        }
+        publishUserArt(gameId)
+        return true
+    }
+
+    /** One Next art at a time: two presses close together both went on from the same pick, landing on the same picture. */
+    private val providerArtLock = Mutex()
+
+    override suspend fun nextProviderArt(gameId: String, kind: ArtKind): Boolean = providerArtLock.withLock { nextProviderArtNow(gameId, kind) }
+
+    /**
+     * SteamGridDB's pictures of [kind] for [gameId], best first (Next art's order); empty with the downloads off, no access to
+     * SteamGridDB or no game there. Throws [IOException], [JSONException] or [DownloadsStopped].
+     */
+    private suspend fun providerImages(gameId: String, kind: ArtKind): List<SgdbImage> {
+        // the downloads are off (or paused for good): nothing to fetch
+        if (wanted()?.gameArt != true) return emptyList()
+        val sgdb = sgdbAccess() ?: return emptyList()
+        val game = gameDao.get(gameId) ?: return emptyList()
+        val title = game.customTitle?.takeIf { it.isNotBlank() } ?: game.title
+        val sgdbGameId = metadataDao.match(gameId)?.takeIf { it.provider == MetadataProviders.STEAMGRIDDB }?.providerId?.toLongOrNull()
+            ?: searchSgdb(title, sgdb)?.providerId?.toLongOrNull()
+            ?: return emptyList()
+        return when (kind) {
+            ArtKind.COVER -> sgdbImages(SteamGridDb.gridsUrl(sgdbGameId, square = false, sgdb.apiBase), sgdb)
+            ArtKind.TILE -> sgdbImages(SteamGridDb.gridsUrl(sgdbGameId, square = true, sgdb.apiBase), sgdb)
+            ArtKind.BACKGROUND -> SteamGridDb.sharpestHeroesFirst(sgdbImages(SteamGridDb.heroesUrl(sgdbGameId, sgdb.apiBase), sgdb))
+            ArtKind.LOGO -> sgdbImages(SteamGridDb.logosUrl(sgdbGameId, sgdb.apiBase), sgdb)
+        }.take(MAX_ART_CHOICES)
+    }
+
+    override suspend fun providerArtChoices(gameId: String, kind: ArtKind): List<ArtChoice> = withContext(Dispatchers.IO) {
+        try {
+            providerImages(gameId, kind).mapIndexed { index, image ->
+                ArtChoice(index, image.url, image.thumb ?: image.url, image.width, image.height)
+            }
+        } catch (_: DownloadsStopped) {
+            emptyList()
+        } catch (e: JSONException) {
+            throw IOException("SteamGridDB sent something Lumen can't read", e)
+        }
+    }
+
+    override suspend fun useProviderArt(gameId: String, kind: ArtKind, choice: ArtChoice): Boolean = providerArtLock.withLock {
+        withContext(ingestDispatcher) {
+            if (wanted()?.gameArt != true) return@withContext false
+            try {
+                val bytes = fetch(choice.url, maxBytes = MetadataHttp.MAX_IMAGE_BYTES)
+                keepUserArt(gameId, kind, bytes).also { kept -> if (kept) savePick(gameId, kind, choice.index) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: DownloadsStopped) {
+                false
+            } catch (e: IOException) {
+                LumenLog.w(TAG, "Provider art failed", e.message)
+                false
+            }
+        }
+    }
+
+    private suspend fun nextProviderArtNow(gameId: String, kind: ArtKind): Boolean = withContext(ingestDispatcher) {
+        try {
+            val images = providerImages(gameId, kind).map { it.url }
+            if (images.isEmpty()) return@withContext false
+            // the next one after the last chosen; a picture that can't be had or read is passed over
+            val start = (userPick(gameId, kind) + 1).mod(images.size)
+            for (step in images.indices) {
+                val index = (start + step) % images.size
+                val bytes = try {
+                    fetch(images[index], maxBytes = MetadataHttp.MAX_IMAGE_BYTES)
+                } catch (e: IOException) {
+                    if (isOffline(e) || (e as? HttpStatusException)?.code == 429) throw e
+                    LumenLog.w(TAG, "Provider art passed over", e.message)
+                    continue
+                }
+                if (keepUserArt(gameId, kind, bytes)) {
+                    savePick(gameId, kind, index)
+                    return@withContext true
+                }
+            }
+            false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: DownloadsStopped) {
+            false
+        } catch (e: IOException) {
+            LumenLog.w(TAG, "Provider art failed", e.message)
+            false
+        } catch (e: JSONException) {
+            LumenLog.w(TAG, "Provider art failed", e.message)
+            false
+        }
+    }
+
+    override suspend fun clearUserArt(gameId: String, kind: ArtKind?) {
+        withContext(Dispatchers.IO) {
+            userFiles.clear(gameId, kind)
+            if (kind == null) {
+                val picks = runCatching { org.json.JSONObject(userPicksFile.readText()) }.getOrNull()
+                if (picks != null) {
+                    ArtKind.entries.forEach { picks.remove("$gameId|${it.name}") }
+                    userPicksFile.writeText(picks.toString())
+                }
+            }
+            publishUserArt(gameId)
+        }
+    }
+
     /** Game options > Next square art (Selene's): the next of SteamGridDB's squares for [gameId], fetched now. */
     override fun nextSquareArt(gameId: String) {
         scope.launch(ingestDispatcher) {
@@ -556,10 +749,12 @@ class SteamMetadataRepository(
                 val sgdbId = appId?.let { fetchTextOrNull(SteamGridDb.steamGameUrl(it, sgdb.apiBase), sgdb.headers)?.let(SteamGridDb::parseGameId) }
                     ?: searchSgdb(title, sgdb)?.providerId?.toLongOrNull()
                     ?: continue
-                val urls = sgdbExtras(SteamGridDb.gridsUrl(sgdbId, square = true, sgdb.apiBase), sgdb).map { it.url }.take(MAX_CANDIDATES)
+                val urls = sgdbExtras(SteamGridDb.gridsUrl(sgdbId, square = true, sgdb.apiBase), sgdb).map { it.url }.take(MAX_ART_CHOICES)
                 if (urls.isEmpty()) continue
-                val start = squarePick(row.gameId).mod(urls.size)
-                downloadFirst(urls.drop(start) + urls.take(start), Derivative.SQUARE)
+                downloadFrom(urls, squarePick(row.gameId), Derivative.SQUARE)?.let { (index, square) ->
+                    saveSquarePick(row.gameId, index)
+                    square
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -897,6 +1092,7 @@ class SteamMetadataRepository(
             }
             return
         }
+        if (!force && copySiblingArt(game, wanted)) return
         val sgdb = if (wanted.gameArt) sgdbAccess() else null
 
         var match = resolveMatch(game, title, sgdb, force)
@@ -938,6 +1134,7 @@ class SteamMetadataRepository(
             dir.deleteRecursively()
             throw e
         }
+        built.squarePick?.let { saveSquarePick(gameId, it) }
         evictFor(gameId, built.bytes)
         val metadata = GameMetadata(
             gameId = gameId,
@@ -963,6 +1160,63 @@ class SteamMetadataRepository(
         )
         metadataDao.upsert(MetadataMapping.toEntity(metadata, built.bytes, trailerCheckedAt = trailerCheckedAt))
         gameDir.listFiles()?.filter { it.name != stamp }?.forEach { it.deleteRecursively() }
+    }
+
+    /**
+     * GameNative's and DroidDeck's copies of a Steam game (a player on Reddit, 2026-12-09: a big library in both fetched
+     * every game's art twice): when the other copy has fresh Steam art, and neither was renamed, matched by hand or moved
+     * to another square, that art is copied over on the device instead of fetched again. Both copies need art: the tile
+     * shows whichever copy [dev.odinportal.lumen.core.library.GameCopies.rank] puts first. False when it can't be copied.
+     */
+    private suspend fun copySiblingArt(game: GameEntity, wanted: MediaDownloads): Boolean {
+        val siblingId = steamSiblingId(game.id) ?: return false
+        if (!wanted.gameArt || !game.customTitle.isNullOrBlank()) return false
+        val sibling = gameDao.get(siblingId) ?: return false
+        if (!sibling.customTitle.isNullOrBlank()) return false
+        val row = metadataDao.get(siblingId) ?: return false
+        if (row.status != MetadataStatus.OK || row.source != MetadataProviders.STEAM || row.artEvicted) return false
+        if (IngestPolicy.isDue(row, clock(), artWanted = true)) return false
+        if (metadataDao.match(game.id)?.manual == true || metadataDao.match(siblingId)?.manual == true) return false
+        if (squarePick(game.id) != squarePick(siblingId)) return false
+        val files = MetadataMapping.artFiles(row)
+        val from = files.firstOrNull()?.parentFile ?: return false
+        if (files.any { it.parentFile != from || !it.isFile }) return false
+        val stamp = clock().toString(36)
+        val gameDir = gameDir(game.id)
+        val dir = File(gameDir, stamp)
+        val copied = withContext(Dispatchers.IO) {
+            try {
+                dir.mkdirs()
+                files.distinct().forEach { it.copyTo(File(dir, it.name), overwrite = true) }
+                true
+            } catch (e: IOException) {
+                dir.deleteRecursively()
+                false
+            }
+        }
+        if (!copied) return false
+        fun moved(uri: String?): String? = uri?.let { u ->
+            MetadataMapping.localFile(u)?.let { Uri.fromFile(File(dir, it.name)).toString() } ?: u
+        }
+        fun movedList(json: String) = MetadataMapping.encodeStrings(MetadataMapping.decodeStrings(json).map { moved(it) ?: it })
+        val trailers = MetadataMapping.decodeTrailers(row.trailersJson).map { it.copy(posterUri = moved(it.posterUri)) }
+        evictFor(game.id, row.artBytes)
+        metadataDao.upsert(
+            row.copy(
+                gameId = game.id,
+                coverUri = moved(row.coverUri),
+                squareUri = moved(row.squareUri),
+                heroUri = moved(row.heroUri),
+                heroBlurUri = moved(row.heroBlurUri),
+                logoUri = moved(row.logoUri),
+                screenshotsJson = movedList(row.screenshotsJson),
+                screenshotsFullJson = movedList(row.screenshotsFullJson),
+                trailersJson = MetadataMapping.encodeTrailers(trailers),
+            ),
+        )
+        metadataDao.match(siblingId)?.let { metadataDao.upsertMatch(it.copy(gameId = game.id, updatedAt = clock())) }
+        gameDir.listFiles()?.filter { it.name != stamp }?.forEach { it.deleteRecursively() }
+        return true
     }
 
     private suspend fun resolveMatch(game: GameEntity, title: String, sgdb: SgdbAccess?, force: Boolean): Match {
@@ -1189,7 +1443,7 @@ class SteamMetadataRepository(
                 appId, assets, listOf("library_hero_2x", "library_hero"), listOf("library_hero_2x.jpg", "library_hero.jpg"),
             ),
             logoUrls = SteamStore.assetCandidates(appId, assets, listOf("library_logo_2x", "library_logo"), STEAM_LOGO_FILES),
-            squareUrls = squares.map { it.url },
+            squareUrls = squares.map { it.url }.take(MAX_ART_CHOICES),
             headerUrl = details?.headerUrl ?: SteamStore.assetCandidates(appId, assets, listOf("header"), listOf("header.jpg")).first(),
             screenshotUrls = details?.screenshots.orEmpty(),
             trailers = details?.trailers.orEmpty(),
@@ -1209,7 +1463,7 @@ class SteamMetadataRepository(
             coverUrls = grids.map { it.url }.take(MAX_CANDIDATES),
             heroUrls = heroes.map { it.url }.take(MAX_CANDIDATES),
             logoUrls = logos.map { it.url }.take(MAX_CANDIDATES),
-            squareUrls = squares.map { it.url }.take(MAX_CANDIDATES),
+            squareUrls = squares.map { it.url }.take(MAX_ART_CHOICES),
             sgdbGameId = sgdbGameId,
         )
     }
@@ -1251,7 +1505,7 @@ class SteamMetadataRepository(
             heroUrls = (keyArt + sgdbHeroes + screenshotHeroes).take(MAX_IGDB_HEROES + MAX_CANDIDATES),
             // IGDB's logos, then the unhashed logo of the Steam app IGDB links the game to (an Android port of a Steam game)
             logoUrls = game.logoUrls + game.steamAppId?.let { SteamStore.assetCandidates(it, null, emptyList(), STEAM_LOGO_FILES) }.orEmpty(),
-            squareUrls = squares.map { it.url }.take(MAX_CANDIDATES),
+            squareUrls = squares.map { it.url }.take(MAX_ART_CHOICES),
             screenshotUrls = game.screenshotUrls,
             sgdbGameId = sgdbGameId,
             criticScore = game.criticScore,
@@ -1297,6 +1551,8 @@ class SteamMetadataRepository(
         val dominantColor: Int?,
         val heroBrightness: Float?,
         val bytes: Long,
+        /** Which of SteamGridDB's squares the tile is, when it is one. */
+        val squarePick: Int?,
     )
 
     private suspend fun buildArt(
@@ -1339,10 +1595,10 @@ class SteamMetadataRepository(
         }
         // the tile as Selene's (SquareFetch, user 2026-12-07): SteamGridDB's square picture whole, the best voted (a JPEG on a
         // tie: a PNG is often the app's icon), or the one Next square art moved on to; never a cut
-        val squareSource = c?.squareUrls?.takeIf { it.isNotEmpty() }?.let { urls ->
-            val start = squarePick.mod(urls.size)
-            optional("Square art") { downloadFirst(urls.drop(start) + urls.take(start), Derivative.SQUARE) }
+        val squareChoice = c?.squareUrls?.takeIf { it.isNotEmpty() }?.let { urls ->
+            optional("Square art") { downloadFrom(urls, squarePick, Derivative.SQUARE) }
         }
+        val squareSource = squareChoice?.value
         val logoSource = findLogo(c, igdbGap, sgdb)
         val header = if (coverSource == null || heroSource == null) c?.headerUrl?.let { optional("Header") { downloadFirst(listOf(it), Derivative.SQUARE) } } else null
         val icon = local?.takeIf { !it.isCover }?.bitmap
@@ -1424,6 +1680,7 @@ class SteamMetadataRepository(
             dominantColor = tint,
             heroBrightness = heroBrightness,
             bytes = bytes,
+            squarePick = squareChoice?.index,
         )
     }
 
@@ -1514,6 +1771,19 @@ class SteamMetadataRepository(
     }
 
     /** The first URL that downloads and decodes. A 404/403 moves on to the next; anything else is a transient failure. */
+    /**
+     * The first of [urls] that is a picture, going round from [start] (Next square art's pick), with its place in [urls];
+     * at most [MAX_CANDIDATES] are tried.
+     */
+    private suspend fun downloadFrom(urls: List<String>, start: Int, target: Derivative): IndexedValue<Bitmap>? {
+        val from = start.mod(urls.size)
+        for (step in 0 until minOf(urls.size, MAX_CANDIDATES)) {
+            val index = (from + step) % urls.size
+            downloadFirst(listOf(urls[index]), target)?.let { return IndexedValue(index, it) }
+        }
+        return null
+    }
+
     private suspend fun downloadFirst(urls: List<String>, target: Derivative): Bitmap? {
         for (url in urls) {
             val bytes = try {
@@ -1568,6 +1838,9 @@ class SteamMetadataRepository(
         private const val MAX_FULL_SCREENSHOTS = 8
         private const val MAX_TRAILER_POSTERS = 3
         private const val MAX_CANDIDATES = 3
+
+        /** SteamGridDB's pictures of a kind that Next art goes through (and Choose shows), best first. */
+        private const val MAX_ART_CHOICES = 50
         private const val MAX_IGDB_HEROES = 4
         private const val TAG = "LumenMetadata"
         private const val HERO_BLUR_RADIUS = 6

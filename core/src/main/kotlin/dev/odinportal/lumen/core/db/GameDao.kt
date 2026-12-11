@@ -95,6 +95,10 @@ interface GameDao {
     @Query("UPDATE games SET removed = :removed WHERE id = :id")
     suspend fun setRemoved(id: String, removed: Boolean): Int
 
+    /** Deletes a hand-added row (an app unpinned from Home); a found row is never deleted. How many went (0 or 1). */
+    @Query("DELETE FROM games WHERE id = :id AND manual = 1")
+    suspend fun deleteManual(id: String): Int
+
     /** Discovered Moonlight rows in the library whose id starts with [idPrefix] (a host's: `moonlight:<uuid>:`). */
     @Query("SELECT * FROM games WHERE source = 'MOONLIGHT' AND manual = 0 AND installed = 1 AND substr(id, 1, length(:idPrefix)) = :idPrefix")
     suspend fun installedMoonlightRows(idPrefix: String): List<GameEntity>

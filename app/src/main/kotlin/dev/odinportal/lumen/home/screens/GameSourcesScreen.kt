@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.pchost.PcHostState
+import dev.odinportal.lumen.core.steam.SteamAccountState
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Destination
@@ -64,9 +65,13 @@ object GameSourcesKeys {
     const val ACCESS = "access"
     const val GAMENATIVE = "gamenative"
     const val DROIDDECK = "droiddeck"
+    const val SHORTCUTS = "shortcuts"
     const val ROMS = "roms"
     const val PC = "pc"
     const val ROMM = "romm"
+    const val ROMS_EXTRA_PREFIX = "roms:"
+    fun extraRoms(folder: String) = ROMS_EXTRA_PREFIX + folder
+    const val ADD_ROMS = "add_roms"
     fun card(key: String) = "sources:card:$key"
     fun button(id: String) = "sources:button:$id"
     const val PRIMARY = "primary"
@@ -80,6 +85,9 @@ internal const val FOLDER_ACCESS_STEP = "Choose Use this folder, then Allow."
 /** GameNative's card with no folder: Lumen finds its installed games itself; the folder only makes it exact. */
 internal const val GAMENATIVE_SYNC_OPTIONAL = "Lumen finds the games you install in GameNative by itself."
 
+/** GameNative signed out of Steam with no games: its Frontend Sync folder is the way in. */
+internal const val GAMENATIVE_NEEDS_SYNC = "Sign in to Steam, or allow folder access to use GameNative's Frontend Sync."
+
 internal const val ROMS_LAYOUT = "One folder per system inside (nes, snes, gba, psx…), as in ES-DE."
 
 /** A source's folder, to choose or clear by hand from its panel. */
@@ -91,7 +99,7 @@ private class PaneButton(val id: String, val label: String, val run: () -> Unit)
 /** The list's groups, in order: each source sits under one heading. */
 private val SOURCE_GROUPS = listOf(
     "Storage" to listOf(GameSourcesKeys.ACCESS),
-    "Apps" to listOf(GameSourcesKeys.GAMENATIVE, GameSourcesKeys.DROIDDECK),
+    "Apps" to listOf(GameSourcesKeys.GAMENATIVE, GameSourcesKeys.DROIDDECK, GameSourcesKeys.SHORTCUTS),
     "Emulators" to listOf(GameSourcesKeys.ROMS, GameSourcesKeys.ROMM),
     "Streaming" to listOf(GameSourcesKeys.PC),
 )
@@ -113,27 +121,39 @@ fun GameSourcesScreen(controller: ShellController, entry: BackStackEntry) {
     val gameNativeFolder by actions.gameNativeFolder.collectAsStateWithLifecycle()
     val droidDeckFolder by actions.droidDeckFolder.collectAsStateWithLifecycle()
     val romsFolder by actions.romsFolder.collectAsStateWithLifecycle()
+    val extraRomsFolders by actions.extraRomsFolders.collectAsStateWithLifecycle()
     val games by deps.library.games.collectAsStateWithLifecycle()
     val hidden by actions.hiddenGames.collectAsStateWithLifecycle()
     val pc by deps.pcHosts.state.collectAsStateWithLifecycle()
+    val steam by deps.steam.state.collectAsStateWithLifecycle()
+    val lastRefresh by actions.lastRefresh.collectAsStateWithLifecycle()
+    var lumenIsHome by remember { mutableStateOf(deps.homeAlias.isHome()) }
     val romsFound by produceState<String?>(null, romsFolder, checks) {
         value = if (romsFolder == null) runCatching { actions.suggestedRomsFolder() }.getOrNull() else null
     }
     OnResume {
         installed = deps.sourceApps.installedSources()
+        lumenIsHome = deps.homeAlias.isHome()
         checks++
         // the export may have been turned on in the app just now
         controller.refreshLibrary()
     }
-    val folders = StoredFolders(library, gameNativeFolder, droidDeckFolder, romsFolder)
-    val status = remember(installed, folders, games, hidden, romsFound, checks) {
-        gameSourcesStatus(installed, folders, actions::hasAccess, games + hidden, romsFound)
+    val folders = StoredFolders(library, gameNativeFolder, droidDeckFolder, romsFolder, extraRomsFolders)
+    val steamSignedIn = steam is SteamAccountState.SignedIn
+    val droidDeckProblem = droidDeckFolderProblem(lastRefresh)
+    val status = remember(installed, folders, games, hidden, romsFound, checks, steamSignedIn, droidDeckProblem) {
+        gameSourcesStatus(installed, folders, actions::hasAccess, games + hidden, romsFound, steamSignedIn, droidDeckProblem)
     }
+    val shortcuts = remember(lumenIsHome, games, hidden) { shortcutsState(lumenIsHome, games + hidden) }
 
     val romm by deps.romm.state.collectAsStateWithLifecycle()
-    val all = gameSourceCards(controller, status, folders) + pcCard(controller, pc, GameSource.MOONLIGHT in installed) + rommCard(controller, romm)
+    val all = gameSourceCards(controller, status, folders) + shortcutsCard(controller, shortcuts) + pcCard(controller, pc, GameSource.MOONLIGHT in installed) + rommCard(controller, romm)
     val facts = mapOf(GameSourcesKeys.PC to pcFacts(pc, GameSource.MOONLIGHT in installed), GameSourcesKeys.ROMM to rommFacts(romm))
-    val groups = SOURCE_GROUPS.mapNotNull { (title, keys) ->
+    // the other ROMs folders sit under the ROMs folder
+    val sourceGroups = SOURCE_GROUPS.map { (title, keys) ->
+        title to keys.flatMap { key -> if (key == GameSourcesKeys.ROMS) listOf(key) + extraRomsFolders.map(GameSourcesKeys::extraRoms) else listOf(key) }
+    }
+    val groups = sourceGroups.mapNotNull { (title, keys) ->
         keys.mapNotNull { key -> all.firstOrNull { it.key == key } }.takeIf { it.isNotEmpty() }?.let { title to it }
     }
     val cards = groups.flatMap { it.second }
@@ -144,7 +164,8 @@ fun GameSourcesScreen(controller: ShellController, entry: BackStackEntry) {
     // -1: the focus is in the list; otherwise on that button of the panel
     var button by rememberSaveable { mutableIntStateOf(-1) }
     val card = cards[index]
-    val buttons = paneButtons(card, rows.firstOrNull { it.key == card.key })
+    val buttons = paneButtons(card, rows.firstOrNull { it.key == card.key }) +
+        listOfNotNull(PaneButton(GameSourcesKeys.ADD_ROMS, "Add another folder", controller::addRomsFolder).takeIf { card.key == GameSourcesKeys.ROMS && romsFolder != null })
     button = button.coerceAtMost(buttons.lastIndex)
 
     fun moveTo(next: Int) {
@@ -251,12 +272,19 @@ private fun paneButtons(card: SetupItem, row: FolderRow?): List<PaneButton> = bu
     add(PaneButton(GameSourcesKeys.PRIMARY, card.action, card.run))
     if (row != null) {
         // the main action already opens the picker for this folder: no second Choose
-        if (card.action !in FOLDER_ACTIONS) add(PaneButton(GameSourcesKeys.CHOOSE, if (row.folder == null) "Choose folder" else "Change folder", row.choose))
+        if (card.action !in FOLDER_ACTIONS) add(PaneButton(GameSourcesKeys.CHOOSE, chooseFolderLabel(row), row.choose))
         if (row.folder != null) add(PaneButton(GameSourcesKeys.CLEAR, "Clear folder", row.clear))
     }
 }
 
 private val FOLDER_ACTIONS = setOf("Change folder", "Choose folder", "Choose ROMs folder")
+
+/** GameNative's folder is the one its Frontend Sync writes: named so, as in GameNative's settings. */
+private fun chooseFolderLabel(row: FolderRow): String = when {
+    row.key == GameSourcesKeys.GAMENATIVE -> if (row.folder == null) "Choose Frontend Sync folder" else "Change Frontend Sync folder"
+    row.folder == null -> "Choose folder"
+    else -> "Change folder"
+}
 
 /** A source in the list, styled as a Settings row: its logo, its name, and its status on the right. */
 @Composable
@@ -388,12 +416,17 @@ private fun SourceLogo(item: SetupItem, sizeSu: Float, color: Color) {
             GameSourcesKeys.DROIDDECK -> SourceTab.DROIDDECK
             GameSourcesKeys.PC -> SourceTab.MOONLIGHT
             GameSourcesKeys.ROMS -> SourceTab.EMULATION
-            else -> null
+            else -> SourceTab.EMULATION.takeIf { item.key.startsWith(GameSourcesKeys.ROMS_EXTRA_PREFIX) }
         }
         if (tab != null) {
             SourceLogoGlyph(tab, item.iconPackage, color, sizeSu * LOGO_FIT)
         } else {
-            LumenIconImage(if (item.key == GameSourcesKeys.ACCESS) LumenIcon.FOLDER else LumenIcon.DOWNLOADING, color, Modifier.size(sizeSu.su))
+            val icon = when (item.key) {
+                GameSourcesKeys.ACCESS -> LumenIcon.FOLDER
+                GameSourcesKeys.SHORTCUTS -> LumenIcon.HOME
+                else -> LumenIcon.DOWNLOADING
+            }
+            LumenIconImage(icon, color, Modifier.size(sizeSu.su))
         }
     }
 }
@@ -460,7 +493,31 @@ private fun gameSourceCards(controller: ShellController, status: GameSourcesStat
     status.gameNative?.let { add(exportCard(controller, GameSource.GAMENATIVE, it, ::gameNativeExportStep, controller::pickGameNativeFolder)) }
     status.droidDeck?.let { add(exportCard(controller, GameSource.DROIDDECK, it, ::droidDeckExportStep, controller::pickDroidDeckFolder)) }
     add(romsCard(controller, status.roms))
+    folders.extraRoms.zip(status.extraRoms).forEach { (folder, state) -> add(extraRomsCard(controller, folder, state)) }
 }
+
+/** Another folder read for ROMs: its games, and A stops reading it. */
+private fun extraRomsCard(controller: ShellController, folder: String, state: RomsState): SetupItem {
+    val status = when (state) {
+        RomsState.AccessLost -> "Access lost"
+        is RomsState.Connected -> "${systemsLabel(state.systems)} · ${gamesLabel(state.games)}"
+        else -> "No games yet"
+    }
+    return SetupItem(
+        key = GameSourcesKeys.extraRoms(folder),
+        title = treeFolderLabel(folder),
+        icon = SetupIcon.ROMS,
+        about = if (state == RomsState.AccessLost) "Lumen lost access to it. Remove it, then add it again." else ROMS_EXTRA_ABOUT,
+        ready = state is RomsState.Connected,
+        optional = state != RomsState.AccessLost,
+        readyWord = status,
+        missingWord = status,
+        action = "Remove folder",
+        run = { controller.removeRomsFolder(folder) },
+    )
+}
+
+internal const val ROMS_EXTRA_ABOUT = "Read with the ROMs folder: a folder per system, or one system's own folder."
 
 private fun exportCard(
     controller: ShellController,
@@ -475,8 +532,8 @@ private fun exportCard(
     val openApp = {
         if (pkg != null) controller.openApp(pkg, name)
     }
-    // GameNative's folder is optional (Lumen works out its installed games without it); one it lost access to isn't
-    val optionalFolder = source == GameSource.GAMENATIVE && state != ExportState.AccessLost
+    // GameNative's folder is optional while Lumen works out its installed games without it (signed in to Steam)
+    val optionalFolder = source == GameSource.GAMENATIVE && state is ExportState.Automatic
     fun item(about: String, ready: Boolean, status: String, action: String, run: () -> Unit) = SetupItem(
         key = key,
         title = name,
@@ -491,14 +548,16 @@ private fun exportCard(
         iconPackage = pkg,
     )
     return when (state) {
-        ExportState.NeedsAccess -> item("Allow folder access first.", false, "Needs folder access", "Allow", controller::setUpLibraryFolder)
+        ExportState.NeedsAccess -> item(
+            if (source == GameSource.GAMENATIVE) GAMENATIVE_NEEDS_SYNC else "Allow folder access first.",
+            false,
+            "Needs folder access",
+            "Allow",
+            controller::setUpLibraryFolder,
+        )
         ExportState.AccessLost -> item(FOLDER_ACCESS_STEP, false, "Access lost", "Choose folder", pickFolder)
-        // GameNative without sync files still works: Lumen finds its installed games itself
-        is ExportState.NotExporting -> if (optionalFolder) {
-            item(GAMENATIVE_SYNC_OPTIONAL, true, "Automatic", "Rescan", controller::rescanGameNative)
-        } else {
-            item(exportStep(state.folder), false, "Not exporting yet", "Open $name", openApp)
-        }
+        is ExportState.NotExporting -> item(exportStep(state.folder), false, "Not exporting yet", "Open $name", openApp)
+        is ExportState.WrongFolder -> item(state.reason, false, "Wrong folder", "Change folder", pickFolder)
         is ExportState.Connected -> item(treeFolderLabel(state.folder), true, "Connected · ${gamesLabel(state.games)}", "Open $name", openApp)
         is ExportState.Automatic -> item(
             GAMENATIVE_SYNC_OPTIONAL,
@@ -543,6 +602,40 @@ private fun romsCard(controller: ShellController, state: RomsState): SetupItem {
         )
     }
 }
+
+/**
+ * Another app's Add to home screen shortcut (Winlator, GameHub, Peanuts Native) reaches Lumen only while it is the home
+ * app; one added before then stays with the launcher it went to. Lumen not home: A makes it home. Home: A rescans.
+ */
+private fun shortcutsCard(controller: ShellController, state: ShortcutsState): SetupItem {
+    val status = when {
+        !state.lumenIsHome -> "Lumen isn't home"
+        state.games > 0 -> gamesLabel(state.games)
+        else -> "Ready"
+    }
+    return SetupItem(
+        key = GameSourcesKeys.SHORTCUTS,
+        title = "Shortcuts",
+        icon = SetupIcon.FOLDER,
+        about = if (state.lumenIsHome) SHORTCUTS_READY else SHORTCUTS_NEED_HOME,
+        ready = state.lumenIsHome,
+        optional = true,
+        readyWord = status,
+        missingWord = status,
+        action = if (state.lumenIsHome) "Rescan" else "Use Lumen as home",
+        run = if (state.lumenIsHome) {
+            { controller.sounds.play(UiSound.CONFIRM); controller.refreshLibrary() }
+        } else {
+            {
+                controller.deps.homeAlias.setEnabled(true)
+                controller.openSystemScreen(controller.deps.systemActions::openHomeSettings)
+            }
+        },
+    )
+}
+
+internal const val SHORTCUTS_NEED_HOME = "Make Lumen your home app, then add the shortcut again in its app (Winlator, GameHub…)."
+internal const val SHORTCUTS_READY = "Add to home screen in an app (Winlator, GameHub…) adds the game to Android."
 
 /** PC streaming: the Sunshine or Apollo host's games through Moonlight (its icon when installed); A opens its screen. */
 private fun pcCard(controller: ShellController, pc: PcHostState, moonlight: Boolean): SetupItem {

@@ -36,6 +36,7 @@ import dev.odinportal.lumen.core.settings.TextSize
 import dev.odinportal.lumen.core.settings.TrailerCacheSize
 import dev.odinportal.lumen.core.settings.UiSettings
 import dev.odinportal.lumen.core.settings.UiSize
+import dev.odinportal.lumen.core.steam.SteamAccountManager
 import dev.odinportal.lumen.core.steam.SteamAccountState
 import dev.odinportal.lumen.core.steam.SteamPlayerErrors
 import dev.odinportal.lumen.core.retro.RaAccountState
@@ -86,6 +87,11 @@ private fun RefreshPolicy.label(): String = when (this) {
 object SettingsKeys {
     const val GAME_SOURCES = "game_sources"
     const val CLOCK_24_HOUR = "clock_24_hour"
+    const val TOP_BAR_CLOCK = "top_bar_clock"
+    const val TOP_BAR_BATTERY = "top_bar_battery"
+    const val SOURCE_LOGOS = "source_logos"
+    const val STICK_LIGHT_FADE = "stick_light_fade"
+    const val STICK_LIGHT_DELAY = "stick_light_delay"
     const val PARALLAX = "parallax"
     const val PARALLAX_STRENGTH = "parallax_strength"
     const val HINTS_AUTO_HIDE = "button_guide"
@@ -100,7 +106,9 @@ object SettingsKeys {
     const val ART_SERVER = "art_server"
     const val SYSTEM_STATUS = "system_status"
     const val STEAM_ACCOUNT = "steam_account"
+    const val STEAM_FAMILY = "steam_family"
     const val STEAM_SIGN_OUT = "steam_sign_out"
+    const val STEAM_PROFILE_ACCOUNT = "steam_profile_account"
     const val STEAM_WEB_API_KEY = "steam_web_api_key"
     const val STEAM_WEB_API_KEY_REMOVE = "steam_web_api_key_remove"
     const val RA_ACCOUNT = "retroachievements_account"
@@ -113,11 +121,16 @@ object SettingsKeys {
     const val START_UP_ANIMATION = "start_up_animation"
     const val COLLECTION_ORDER = "collection_order"
     const val COLLECTIONS = "collections"
+    const val PLATFORMS = "platforms"
     const val STORE_START_TAB = "store_start_tab"
     const val IMPORT_ES_DE = "import_es_de"
     const val REPORT_PROBLEM = "report_problem"
     const val STEAM_AUTO_SYNC = "steam_auto_sync"
     const val STORE_HIDE_OWNED = "store_hide_owned"
+    const val HIDE_NOT_INSTALLED = "hide_not_installed"
+    const val SECOND_SCREEN = "second_screen"
+    const val TAB_ORDER = "tab_order"
+    const val CUSTOM_EMULATORS = "custom_emulators"
     const val STORE_ART_BACKGROUND = "store_art_background"
     const val PROFILES = "profiles"
     const val PROFILE_EDIT = "profile_edit"
@@ -159,7 +172,7 @@ internal fun volumeOptions(step: Int): List<String> = (0..100 step step).map { i
 /** The stop nearest [percent]. */
 internal fun volumeIndex(percent: Int, step: Int): Int = ((percent.coerceIn(0, 100) + step / 2) / step)
 
-const val STEAM_ABOUT = "Shows every game you own on Steam in the GameNative tab."
+const val STEAM_ABOUT = "Shows your Steam games, and your Steam Family's installed ones, in the GameNative tab."
 
 /** The Steam account row's explanation: what the sign-in gives, or the state and last error of the owned-games list. */
 fun steamAccountAbout(state: SteamAccountState): String? = when (state) {
@@ -174,6 +187,24 @@ fun steamAccountAbout(state: SteamAccountState): String? = when (state) {
         else -> "${state.gameCount} games. A reloads them."
     }
 }
+
+/**
+ * The signed-in profile's name when it can sign in to its own Steam account (#22): several profiles, not a kids' one, and
+ * on the shared account now. Null hides the row.
+ */
+internal fun steamProfileName(book: dev.odinportal.lumen.home.shell.ProfileBook, kids: Boolean, steam: SteamAccountState.SignedIn?): String? =
+    book.active?.name?.takeIf { book.profiles.size > 1 && !kids && steam != null && !steam.ownProfile }
+
+const val STEAM_PROFILE_SIGN_OUT_ABOUT = "This profile goes back to the account the others use."
+
+/** What the Steam Family row says: why its games couldn't be fetched, else where they show (only once installed). */
+internal fun steamFamilyAbout(state: SteamAccountState.SignedIn): String = state.familyError ?: STEAM_FAMILY_ABOUT
+
+/** The Steam Family row shows with a sign-in once the family shares games or they couldn't be fetched. */
+internal fun showsSteamFamily(state: SteamAccountState.SignedIn?): Boolean =
+    state != null && (state.familyGames != null || state.familyError != null)
+
+const val STEAM_FAMILY_ABOUT = "Shared games show once they're installed in GameNative or DroidDeck."
 
 /**
  * Readable name of a folder's URI: `…/tree/primary%3AGameNative%2FSync` becomes `GameNative/Sync`, and a folder inside a
@@ -349,7 +380,9 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     val backgroundMusic by deps.preferences.backgroundMusic.collectAsStateWithLifecycle()
     val spotlightOrder by deps.preferences.spotlightOrder.collectAsStateWithLifecycle()
     val collectionOrder by deps.preferences.collectionOrder.collectAsStateWithLifecycle()
+    val tabOrder by deps.preferences.tabOrder.collectAsStateWithLifecycle()
     val collections by controller.collections.all.collectAsStateWithLifecycle()
+    val platforms by controller.platforms.all.collectAsStateWithLifecycle()
     val batterySaver by deps.preferences.batterySaver.collectAsStateWithLifecycle()
     val refreshPolicy by deps.preferences.refreshPolicy.collectAsStateWithLifecycle()
     val homeMode by deps.preferences.homeMode.collectAsStateWithLifecycle()
@@ -379,6 +412,7 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
     val focus = rememberScreenFocus(entry)
 
     val romsFolder by deps.libraryActions.romsFolder.collectAsStateWithLifecycle()
+    val extraRomsFolders by deps.libraryActions.extraRomsFolders.collectAsStateWithLifecycle()
     val libraryGames by deps.library.games.collectAsStateWithLifecycle()
     var installedSources by remember { mutableStateOf(deps.sourceApps.installedSources()) }
     var sourceChecks by remember { mutableIntStateOf(0) }
@@ -386,13 +420,19 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         installedSources = deps.sourceApps.installedSources()
         sourceChecks++
     }
-    val storedFolders = StoredFolders(libraryFolder, folder, droidDeckFolder, romsFolder)
-    val sourcesStatus = remember(installedSources, storedFolders, libraryGames, hiddenGames, sourceChecks) {
-        gameSourcesStatus(installedSources, storedFolders, deps.libraryActions::hasAccess, libraryGames + hiddenGames, romsFound = null)
+    val storedFolders = StoredFolders(libraryFolder, folder, droidDeckFolder, romsFolder, extraRomsFolders)
+    val lastRefresh by deps.libraryActions.lastRefresh.collectAsStateWithLifecycle()
+    val signedInToSteam = steamAccount is SteamAccountState.SignedIn
+    val sourcesStatus = remember(installedSources, storedFolders, libraryGames, hiddenGames, sourceChecks, signedInToSteam, lastRefresh) {
+        gameSourcesStatus(
+            installedSources, storedFolders, deps.libraryActions::hasAccess, libraryGames + hiddenGames, romsFound = null,
+            steamSignedIn = signedInToSteam, droidDeckProblem = droidDeckFolderProblem(lastRefresh),
+        )
     }
     val emulatorChoices by deps.libraryActions.emulatorChoices.collectAsStateWithLifecycle()
     val installedEmulators = remember(sourceChecks) { Emulation.systems.associate { it.id to deps.libraryActions.installedEmulators(it.id) } }
     val wallpapersFolder by deps.ownWallpapers.folder.collectAsStateWithLifecycle()
+    val secondDisplay by deps.secondDisplay.collectAsStateWithLifecycle()
     val wallpapersLabel = wallpapersFolder?.let(::treeFolderLabel)
     val steamSignedIn = steamAccount as? SteamAccountState.SignedIn
     val openSteamSignIn = { controller.navigate(Destination.SteamSignIn) }
@@ -480,6 +520,39 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             onToggle = { on -> controller.updateSettings { it.copy(oledBlack = on) } },
         ),
         SettingsItem.Toggle(
+            key = SettingsKeys.TOP_BAR_CLOCK,
+            label = "Clock",
+            checked = settings.topBarClock,
+            onToggle = { on -> controller.updateSettings { it.copy(topBarClock = on) } },
+        ),
+        SettingsItem.Toggle(
+            key = SettingsKeys.TOP_BAR_BATTERY,
+            label = "Battery",
+            checked = settings.topBarBattery,
+            onToggle = { on -> controller.updateSettings { it.copy(topBarBattery = on) } },
+        ),
+        SettingsItem.Toggle(
+            key = SettingsKeys.STICK_LIGHT_FADE,
+            label = "Fade stick lights",
+            about = "Out when the screen turns off, in when it wakes. Needs root.",
+            checked = settings.stickLightFade,
+            onToggle = { on -> controller.updateSettings { it.copy(stickLightFade = on) } },
+        ),
+        SettingsItem.Choice(
+            key = SettingsKeys.STICK_LIGHT_DELAY,
+            label = "Lights after wake",
+            options = STICK_LIGHT_DELAYS.map { stickLightDelayLabel(it) },
+            selected = STICK_LIGHT_DELAYS.indexOf(settings.stickLightWakeDelayMs).coerceAtLeast(0),
+            onSelect = { i -> controller.updateSettings { it.copy(stickLightWakeDelayMs = STICK_LIGHT_DELAYS[i]) } },
+        ),
+        SettingsItem.Choice(
+            key = SettingsKeys.SOURCE_LOGOS,
+            label = "Source logos",
+            options = listOf("Always", "With the name", "Hidden"),
+            selected = settings.sourceLogos.ordinal,
+            onSelect = { i -> controller.updateSettings { it.copy(sourceLogos = dev.odinportal.lumen.core.settings.SourceLogos.entries[i]) } },
+        ),
+        SettingsItem.Toggle(
             key = SettingsKeys.CLOCK_24_HOUR,
             label = "24-hour clock",
             about = if (settings.clock24Hour == null) "As Android's setting." else null,
@@ -493,9 +566,16 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             onToggle = { on -> controller.updateSettings { it.copy(batteryPercent = on) } },
         ),
         SettingsItem.Toggle(
+            key = "play_trailers",
+            label = "Play trailers",
+            about = "Autoplay a game's trailer while it's focused, in every layout. Off keeps the art still.",
+            checked = settings.playTrailers,
+            onToggle = { on -> controller.updateSettings { it.copy(playTrailers = on) } },
+        ),
+        SettingsItem.Toggle(
             key = SettingsKeys.PARALLAX,
             label = "Parallax",
-            about = "The background art shifts a little as you tilt the Odin.",
+            about = "The background art shifts a little as you tilt the device.",
             checked = settings.parallax,
             onToggle = { on -> controller.updateSettings { it.copy(parallax = on) } },
         ),
@@ -529,6 +609,14 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             selected = refreshPolicy.ordinal,
             onSelect = { i -> deps.preferences.setRefreshPolicy(RefreshPolicy.entries[i]) },
         ),
+        // only on a handheld with a second screen (the AYN Thor) or with one plugged in
+        SettingsItem.Toggle(
+            key = SettingsKeys.SECOND_SCREEN,
+            label = "Second screen",
+            about = "Shows the selected game's art on the other screen.",
+            checked = settings.secondScreen,
+            onToggle = { on -> controller.updateSettings { it.copy(secondScreen = on) } },
+        ).takeIf { secondDisplay },
         SettingsItem.Toggle(
             key = SettingsKeys.INTERFACE_SOUNDS,
             label = "Interface sounds",
@@ -550,23 +638,22 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             onToggle = { on -> controller.updateSettings { it.copy(startUpSound = on) } },
         ),
         SettingsItem.Toggle(
-            key = SettingsKeys.TRAILER_SOUND,
-            label = "Trailer sound",
-            checked = trailerSound,
-            onToggle = { on -> deps.preferences.setTrailerSound(on) },
-        ),
-        SettingsItem.Toggle(
             key = SettingsKeys.BACKGROUND_MUSIC,
             label = "Background music",
             checked = backgroundMusic,
             onToggle = { on -> deps.preferences.setBackgroundMusic(on) },
         ),
-        SettingsItem.Toggle(
-            key = "game_songs",
-            label = "Songs for each game",
-            about = "Streamed from YouTube, never saved.",
-            checked = gameSongs,
-            onToggle = { on -> deps.preferences.setGameSongs(on) },
+        SettingsItem.Choice(
+            key = SettingsKeys.TRAILER_SOUND,
+            label = "Trailer audio",
+            about = "Game music is streamed from YouTube, never saved.",
+            options = TrailerAudio.entries.map { it.label },
+            selected = TrailerAudio.of(trailerSound, gameSongs).ordinal,
+            onSelect = { i ->
+                val audio = TrailerAudio.entries[i]
+                deps.preferences.setTrailerSound(audio.trailerSound)
+                deps.preferences.setGameSongs(audio.gameSongs)
+            },
         ),
         SettingsItem.Toggle(
             key = "songs_without_trailers",
@@ -618,6 +705,13 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             options = CollectionOrder.entries.map { it.label },
             selected = collectionOrder.ordinal,
             onSelect = { i -> deps.preferences.setCollectionOrder(CollectionOrder.entries[i]) },
+        ),
+        SettingsItem.Action(
+            key = SettingsKeys.TAB_ORDER,
+            label = "Tab order",
+            onActivate = { controller.navigate(Destination.TabOrder) },
+            trailingText = if (tabOrder.isEmpty()) null else "Custom",
+            trailingColor = Lumen.colors.ink70,
         ),
         *startUpItems(
             homeStartTab, homeStartFilter, startUpAnimation,
@@ -741,6 +835,28 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             },
             trailingCheck = steamSignedIn != null && steamSignedIn.syncError == null && !steamSignedIn.signInAgain && steamSignedIn.signInByMillis == null,
         ),
+        // #22: with several profiles, the signed-in one can use its own account instead of the shared one
+        steamProfileName(controller.profiles.book, controller.profiles.activeKids != null, steamSignedIn)?.let { name ->
+            SettingsItem.Action(
+                key = SettingsKeys.STEAM_PROFILE_ACCOUNT,
+                label = "Steam account for $name",
+                about = "Sign in to an account only $name uses. The other profiles keep this one.",
+                onActivate = { controller.navigate(Destination.SteamProfileSignIn) },
+            )
+        },
+        // GitHub #7: family games come only with the QR sign-in's token, and only once installed; the row says which
+        if (steamSignedIn != null && showsSteamFamily(steamSignedIn)) {
+            SettingsItem.Action(
+                key = SettingsKeys.STEAM_FAMILY,
+                label = "Steam Family",
+                about = steamFamilyAbout(steamSignedIn),
+                onActivate = if (steamSignedIn.familyError == SteamAccountManager.FAMILY_SIGN_IN_AGAIN) openSteamSignIn else controller::reloadSteamGames,
+                trailingText = steamSignedIn.familyGames?.let(::gamesLabel) ?: "Not loaded",
+                trailingColor = if (steamSignedIn.familyError != null) Lumen.colors.warning else Lumen.colors.ink,
+            )
+        } else {
+            null
+        },
         // the key reads the signed-in account's data, so it has a row only with a sign-in
         if (steamSignedIn != null) {
             SettingsItem.Action(
@@ -788,7 +904,7 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             SettingsItem.Action(
                 key = SettingsKeys.STEAM_SIGN_OUT,
                 label = "Sign out",
-                about = "Steam games you haven't installed leave the library.",
+                about = if (steamSignedIn.ownProfile) STEAM_PROFILE_SIGN_OUT_ABOUT else "Steam games you haven't installed leave the library.",
                 onActivate = controller::signOutOfSteam,
                 chevron = false,
             )
@@ -850,6 +966,13 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             trailingText = if (downloadAlertsOn) "On" else "Off",
             trailingColor = if (downloadAlertsOn) Lumen.colors.ink85 else Lumen.colors.ink60,
         ),
+        SettingsItem.Toggle(
+            key = SettingsKeys.HIDE_NOT_INSTALLED,
+            label = "Hide games not installed",
+            about = "Owned Steam games not on this device leave the home. They stay in Search.",
+            checked = settings.hideNotInstalled,
+            onToggle = { on -> controller.updateSettings { it.copy(hideNotInstalled = on) } },
+        ),
         SettingsItem.Action(
             key = SettingsKeys.HIDDEN_GAMES,
             label = "Hidden games",
@@ -864,12 +987,26 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
             about = "Adds its favourites and hidden games to your ROMs.",
             onActivate = controller::importFromEsDe,
         ),
+        SettingsItem.Action(
+            key = SettingsKeys.CUSTOM_EMULATORS,
+            label = "Custom emulators",
+            onActivate = { controller.navigate(Destination.CustomEmulators) },
+            trailingText = if (emulatorChoices.custom.isEmpty()) "None" else emulatorChoices.custom.size.toString(),
+            trailingColor = Lumen.colors.ink70,
+        ),
         *emulatorItems(installedEmulators, emulatorChoices.systems, controller::setSystemEmulator).toTypedArray(),
         SettingsItem.Action(
             key = SettingsKeys.COLLECTIONS,
             label = "Collections",
             onActivate = { controller.navigate(Destination.Collections) },
             trailingText = if (collections.isEmpty()) "None" else collections.size.toString(),
+            trailingColor = Lumen.colors.ink70,
+        ),
+        SettingsItem.Action(
+            key = SettingsKeys.PLATFORMS,
+            label = "Platforms",
+            onActivate = { controller.navigate(Destination.Platforms) },
+            trailingText = if (platforms.isEmpty()) "None" else platforms.size.toString(),
             trailingColor = Lumen.colors.ink70,
         ),
         SettingsItem.Action(
@@ -1211,6 +1348,27 @@ fun SettingsScreen(controller: ShellController, entry: BackStackEntry) {
         return listOfNotNull(replacement?.takeIf { it in keys }) + (if (rowsFocused) keys.take(1) else emptyList()) + latestGroup.key
     }
 
+    // Back before the screen on top had covered Settings (it was still sliding in): Settings was never rebuilt, so nothing
+    // restores its focus, and when the leaving screen's focused element goes Android hands focus to the first row it finds.
+    // The row left takes it back, scrolled to first when it's further down (as the Spotlight home does, 2026-12-10).
+    val shown = controller.navigator.current === entry
+    val leftRow = remember { arrayOfNulls<String>(1) }
+    LaunchedEffect(shown) {
+        if (!shown) {
+            leftRow[0] = entry.focusKey?.takeIf { SettingsGroup.fromKey(it) == null }
+            return@LaunchedEffect
+        }
+        val key = leftRow[0] ?: return@LaunchedEffect
+        leftRow[0] = null
+        if (focus.focusedKey == key) return@LaunchedEffect
+        if (focus.focus(key)) return@LaunchedEffect
+        val index = latestRows.indexOfFirst { it.key == key }
+        if (index < 0) return@LaunchedEffect
+        listState.scrollToItem(if (latestRows.getOrNull(index - 1) is SettingsItem.Header) index - 1 else index)
+        withFrameNanos { }
+        focus.focus(key)
+    }
+
     InitialFocus(focus, folder == null, droidDeckFolder == null, steamGridDbKey, steamSignedIn == null, rowKeys) {
         focusCandidates(entry.focusKey?.takeIf { SettingsGroup.fromKey(it) == null } ?: startRow, inRows)
     }
@@ -1424,6 +1582,11 @@ internal fun resetLumenSettings(controller: ShellController) {
             oledBlack = ui.oledBlack,
             highContrast = ui.highContrast,
             batteryPercent = ui.batteryPercent,
+            topBarClock = ui.topBarClock,
+            topBarBattery = ui.topBarBattery,
+            sourceLogos = ui.sourceLogos,
+            stickLightFade = ui.stickLightFade,
+            stickLightWakeDelayMs = ui.stickLightWakeDelayMs,
             parallax = ui.parallax,
             parallaxStrength = ui.parallaxStrength,
             clock24Hour = ui.clock24Hour,
@@ -1437,6 +1600,8 @@ internal fun resetLumenSettings(controller: ShellController) {
             notifications = ui.notifications,
             steamAutoSync = ui.steamAutoSync,
             storeHideOwned = ui.storeHideOwned,
+            hideNotInstalled = ui.hideNotInstalled,
+            secondScreen = ui.secondScreen,
             storeArtBackground = ui.storeArtBackground,
         )
     }
@@ -1456,6 +1621,7 @@ internal fun resetLumenSettings(controller: ShellController) {
         setBackgroundMusic(defaults.BACKGROUND_MUSIC)
         setSpotlightOrder(defaults.SPOTLIGHT_ORDER)
         setCollectionOrder(defaults.COLLECTION_ORDER)
+        setTabOrder(emptyList())
         setBatterySaver(defaults.BATTERY_SAVER)
         setRefreshPolicy(defaults.REFRESH_POLICY)
         setHomeMode(defaults.HOME_MODE)
@@ -1508,6 +1674,11 @@ internal fun changedSettings(
     if (settings.oledBlack != ui.oledBlack) add("oled_black")
     if (settings.highContrast != ui.highContrast) add(SettingsKeys.HIGH_CONTRAST)
     if (settings.batteryPercent != ui.batteryPercent) add("battery_percent")
+    if (settings.topBarClock != ui.topBarClock) add(SettingsKeys.TOP_BAR_CLOCK)
+    if (settings.topBarBattery != ui.topBarBattery) add(SettingsKeys.TOP_BAR_BATTERY)
+    if (settings.sourceLogos != ui.sourceLogos) add(SettingsKeys.SOURCE_LOGOS)
+    if (settings.stickLightFade != ui.stickLightFade) add(SettingsKeys.STICK_LIGHT_FADE)
+    if (settings.stickLightWakeDelayMs != ui.stickLightWakeDelayMs) add(SettingsKeys.STICK_LIGHT_DELAY)
     if (settings.parallax != ui.parallax) add(SettingsKeys.PARALLAX)
     if (settings.parallaxStrength != ui.parallaxStrength) add(SettingsKeys.PARALLAX_STRENGTH)
     if (settings.clock24Hour != ui.clock24Hour) add(SettingsKeys.CLOCK_24_HOUR)
@@ -1518,10 +1689,9 @@ internal fun changedSettings(
     if (swap != defaults.SWAP_CONFIRM_BACK) add("swap_ab")
     if (interfaceSounds != defaults.INTERFACE_SOUNDS) add(SettingsKeys.INTERFACE_SOUNDS)
     if (soundVolume != defaults.SOUND_VOLUME) add(SettingsKeys.SOUND_VOLUME)
-    if (trailerSound != defaults.TRAILER_SOUND) add(SettingsKeys.TRAILER_SOUND)
+    if (TrailerAudio.of(trailerSound, gameSongs) != TrailerAudio.of(defaults.TRAILER_SOUND, defaults.GAME_SONGS)) add(SettingsKeys.TRAILER_SOUND)
     if (storeTrailers != null && storeTrailers != defaults.STORE_TRAILERS) add("store_trailers")
     if (storeStartTab != null && storeStartTab != defaults.STORE_START_TAB) add(SettingsKeys.STORE_START_TAB)
-    if (gameSongs != defaults.GAME_SONGS) add("game_songs")
     if (songsWithoutTrailers != defaults.SONGS_WITHOUT_TRAILERS) add("songs_without_trailers")
     if (musicVolume != defaults.MUSIC_VOLUME) add("music_volume")
     if (backgroundMusic != defaults.BACKGROUND_MUSIC) add(SettingsKeys.BACKGROUND_MUSIC)
@@ -1559,4 +1729,34 @@ internal data class SettingsPlace(val group: SettingsGroup, val row: String?) {
             return SettingsPlace(group, value.substringAfter('/').ifEmpty { null })
         }
     }
+}
+
+/**
+ * What plays while a card trailer is up: its game's song with the trailer muted, the trailer's own sound, or neither (Lumen's
+ * Background music, its own switch, still plays).
+ * Kept as the two stored switches (trailer sound, game songs) so backups and older settings still read.
+ */
+internal enum class TrailerAudio(val label: String, val trailerSound: Boolean, val gameSongs: Boolean) {
+    GAME_MUSIC("Game music", trailerSound = false, gameSongs = true),
+    TRAILER_SOUND("Trailer sound", trailerSound = true, gameSongs = true),
+    MUTED("Muted", trailerSound = false, gameSongs = false),
+    ;
+
+    companion object {
+        fun of(trailerSound: Boolean, gameSongs: Boolean): TrailerAudio = when {
+            trailerSound -> TRAILER_SOUND
+            gameSongs -> GAME_MUSIC
+            else -> MUTED
+        }
+    }
+}
+
+/** Settings > System > Stick lights > Lights after wake: how long they stay dark, in ms. */
+internal val STICK_LIGHT_DELAYS = listOf(0, 1000, 2000, 3000, 5000)
+
+internal fun stickLightDelayLabel(ms: Int): String = when {
+    ms <= 0 -> "At once"
+    ms == 1000 -> "1 second"
+    ms % 1000 == 0 -> "${ms / 1000} seconds"
+    else -> "${ms / 1000.0} seconds"
 }

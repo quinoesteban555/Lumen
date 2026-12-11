@@ -88,7 +88,8 @@ class GameMusic(
 
     /**
      * [cardShowing]: the trailer's picture is up; [coming]: a trailer is on its way or up. The song is found and started
-     * silent while the trailer comes, and heard once its picture is up, so they begin together.
+     * silent while the trailer comes, and heard once its picture is up, so they begin together. [soundOn]: that trailer
+     * plays with sound, so no song plays at all (it would take the trailer's audio focus and pause it).
      */
     fun setTrailer(cardShowing: Boolean, soundOn: Boolean, coming: Boolean = cardShowing) {
         if (trailerCard == cardShowing && trailerSound == soundOn && trailerComing == coming) return

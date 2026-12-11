@@ -51,7 +51,7 @@ data class StickPolicy(
     val release: Float = 0.35f,
 )
 
-/** Physical button → printed letter, for hint glyphs. Follows the Xbox/Odin face layout. */
+/** Physical button → printed letter, for hint glyphs. Follows the Xbox face layout. */
 enum class FaceButton(val letter: String) { A("A"), B("B"), X("X"), Y("Y") }
 
 object ControllerMap {
@@ -193,7 +193,7 @@ class InputRouter(
     }
 
     /**
-     * L2 / R2 act once per pull, however long they're held. The Odin reports one pull both as the L2 / R2 button and as
+     * L2 / R2 act once per pull, however long they're held. The device reports one pull both as the L2 / R2 button and as
      * the analog axis, so a trigger counts as held while either says so, and acts only when it goes from fully let go
      * to held (the button's own repeats and the axis wobbling near its threshold never act again).
      */

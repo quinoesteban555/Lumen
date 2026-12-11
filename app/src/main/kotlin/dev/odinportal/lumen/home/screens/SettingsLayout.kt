@@ -12,6 +12,8 @@ enum class SettingsGroup(val label: String, val icon: LumenIcon) {
     // Home first, then what changes the look and the games, accounts, alerts and sound, then the system; Search and
     // Recently Changed, which gather the rest, at the foot (user, 2026-12-07: "first one should be home")
     START_UP("Home Screen", LumenIcon.HOME),
+    // each home layout's own settings, out of Home Screen, which they made long (user, 2026-12-10)
+    LAYOUTS("Layouts", LumenIcon.APPS),
     LOOK("Theme and Display", LumenIcon.THEME),
     GAMES("Games and Emulators", LumenIcon.EMULATION),
     STORE("Store", LumenIcon.STORE),
@@ -49,16 +51,28 @@ val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
         SettingsSection("Controller", listOf("swap_ab")),
     ),
     SettingsGroup.ACCOUNTS to listOf(
-        SettingsSection("Steam", listOf(SettingsKeys.STEAM_ACCOUNT, SettingsKeys.STEAM_WEB_API_KEY, SettingsKeys.STEAM_WEB_API_KEY_REMOVE, SettingsKeys.STEAM_AUTO_SYNC, SettingsKeys.STEAM_SIGN_OUT)),
+        SettingsSection("Steam", listOf(SettingsKeys.STEAM_ACCOUNT, SettingsKeys.STEAM_PROFILE_ACCOUNT, SettingsKeys.STEAM_FAMILY, SettingsKeys.STEAM_WEB_API_KEY, SettingsKeys.STEAM_WEB_API_KEY_REMOVE, SettingsKeys.STEAM_AUTO_SYNC, SettingsKeys.STEAM_SIGN_OUT)),
         SettingsSection("RetroAchievements", listOf(SettingsKeys.RA_ACCOUNT, SettingsKeys.RA_SIGN_OUT)),
         SettingsSection("Profiles", listOf(SettingsKeys.PROFILES, SettingsKeys.PROFILE_EDIT, SettingsKeys.WHO_AT_START)),
     ),
     SettingsGroup.START_UP to listOf(
         SettingsSection(
             "Home",
-            listOf("use_as_home", "home_view", SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.COLLECTION_ORDER),
+            listOf("use_as_home", "home_view", SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.TAB_ORDER, SettingsKeys.COLLECTION_ORDER),
+        ),
+        // what the home shows and what the top bar holds live here, where they're looked for (user, 2026-12-10: "I expect a
+        // setting in Home Screen but it's not there")
+        SettingsSection(
+            "Games shown",
+            listOf(SettingsKeys.HIDE_NOT_INSTALLED, SettingsKeys.HIDDEN_GAMES, SettingsKeys.PLATFORMS, SettingsKeys.COLLECTIONS, "play_trailers"),
+        ),
+        SettingsSection(
+            "Top bar",
+            listOf(SettingsKeys.TOP_BAR_CLOCK, SettingsKeys.CLOCK_24_HOUR, SettingsKeys.TOP_BAR_BATTERY, "battery_percent", SettingsKeys.SOURCE_LOGOS),
         ),
         SettingsSection("Start-up", listOf(SettingsKeys.START_UP_ANIMATION, SettingsKeys.START_UP_SOUND)),
+    ),
+    SettingsGroup.LAYOUTS to listOf(
         // a section per layout (user, 2026-12-07)
         SettingsSection(
             "Spotlight",
@@ -80,10 +94,9 @@ val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
         ),
     ),
     SettingsGroup.GAMES to listOf(
-        SettingsSection("Game sources", listOf(SettingsKeys.GAME_SOURCES, SettingsKeys.IMPORT_ES_DE, SettingsKeys.HIDDEN_GAMES)),
+        SettingsSection("Game sources", listOf(SettingsKeys.GAME_SOURCES, SettingsKeys.IMPORT_ES_DE)),
         // only systems with more than one emulator installed have a row
-        SettingsSection("Emulators", Emulation.systems.map { SettingsKeys.emulator(it.id) }),
-        SettingsSection("Collections", listOf(SettingsKeys.COLLECTIONS)),
+        SettingsSection("Emulators", listOf(SettingsKeys.CUSTOM_EMULATORS) + Emulation.systems.map { SettingsKeys.emulator(it.id) }),
         SettingsSection("Launching", listOf("launch_cover")),
     ),
     SettingsGroup.STORE to listOf(
@@ -99,16 +112,15 @@ val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
         ),
     ),
     SettingsGroup.SOUND to listOf(
-        SettingsSection("Music", listOf("music_volume", SettingsKeys.BACKGROUND_MUSIC, "game_songs", "songs_without_trailers")),
+        SettingsSection("Music", listOf("music_volume", SettingsKeys.BACKGROUND_MUSIC, SettingsKeys.TRAILER_SOUND, "songs_without_trailers")),
         SettingsSection(
             "Sound effects",
-            listOf(SettingsKeys.INTERFACE_SOUNDS, SettingsKeys.SOUND_VOLUME, SettingsKeys.TRAILER_SOUND),
+            listOf(SettingsKeys.INTERFACE_SOUNDS, SettingsKeys.SOUND_VOLUME),
         ),
     ),
     SettingsGroup.LOOK to listOf(
         SettingsSection("Theme and wallpaper", listOf("theme", "wallpaper_picture", "wallpapers_folder", "wallpapers_clear", "shuffle_wallpapers", "oled_black")),
-        SettingsSection("Display", listOf("ui_size", "refresh_rate", SettingsKeys.PARALLAX, SettingsKeys.PARALLAX_STRENGTH)),
-        SettingsSection("Top bar", listOf(SettingsKeys.CLOCK_24_HOUR, "battery_percent")),
+        SettingsSection("Display", listOf("ui_size", "refresh_rate", SettingsKeys.SECOND_SCREEN, SettingsKeys.PARALLAX, SettingsKeys.PARALLAX_STRENGTH)),
         SettingsSection("Controls", listOf(SettingsKeys.HINTS_AUTO_HIDE)),
     ),
     SettingsGroup.DOWNLOADS to listOf(
@@ -126,6 +138,7 @@ val SETTINGS_LAYOUT: Map<SettingsGroup, List<SettingsSection>> = linkedMapOf(
         SettingsSection("System software", listOf("check_updates", "about")),
         SettingsSection("Setup", listOf("setup_check", "usage_access", SettingsKeys.SYSTEM_STATUS)),
         SettingsSection("Power saving", listOf("battery_saver")),
+        SettingsSection("Stick lights", listOf(SettingsKeys.STICK_LIGHT_FADE, SettingsKeys.STICK_LIGHT_DELAY)),
         SettingsSection("Backup and restore", listOf("back_up", "restore")),
         SettingsSection("Help", listOf(SettingsKeys.REPORT_PROBLEM)),
         SettingsSection("Reset", listOf(SettingsKeys.RESET)),

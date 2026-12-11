@@ -105,17 +105,16 @@ object LaunchIntents {
     private fun emulationIntent(game: GameEntry, packageManager: PackageManager?): Intent {
         val system = requireNotNull(Emulation.system(requireExtra(game, Emulation.EXTRA_SYSTEM))) { "${game.title} is for a system Lumen doesn't know" }
         // the one discovery chose (the player's pick or the first installed), while it's still installed
+        val fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID])
         val emulator = packageManager?.let { pm ->
             Emulation.resolveEmulator(
                 system,
                 { Integrations.isInstalled(pm, it) },
                 game.launchExtras[Emulation.EXTRA_EMULATOR],
-                fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]),
+                fileName = fileName,
             )
         }
-        requireNotNull(emulator) {
-            "No emulator for ${system.name} is installed. Install " + system.emulators.map { Emulation.emulatorName(it.packageName) }.distinct().joinToString(" or ") + "."
-        }
+        requireNotNull(emulator) { Emulation.missingEmulatorMessage(system, fileName) }
         val uri = Uri.parse(requireExtra(game, Emulation.EXTRA_DOCUMENT_URI))
         return Emulation.intent(emulator, uri, requireExtra(game, Emulation.EXTRA_DOCUMENT_ID), game.title)
     }

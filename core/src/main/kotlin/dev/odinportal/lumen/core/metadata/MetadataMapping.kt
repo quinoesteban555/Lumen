@@ -117,7 +117,8 @@ internal object MetadataMapping {
         fetchedAtMillis = IngestPolicy.ART_PENDING_FETCHED_AT,
     )
 
-    private fun localFile(uri: String): File? = when {
+    /** The file a stored art uri points at, or null for one on the web. */
+    fun localFile(uri: String): File? = when {
         uri.startsWith("/") -> File(uri)
         uri.startsWith("file:") -> Uri.parse(uri).path?.takeIf { it.isNotEmpty() }?.let(::File)
         else -> null

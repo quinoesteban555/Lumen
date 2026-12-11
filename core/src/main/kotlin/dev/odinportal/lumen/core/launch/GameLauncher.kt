@@ -19,4 +19,8 @@ interface GameLauncher {
      * runner such as GameNative starts its launch again on a new launch intent. Falls back to [resume] when it can't.
      */
     fun resumeTask(game: GameEntry, taskId: Int): LaunchResult = resume(game)
+
+    /** [resume] or, with [taskId], [resumeTask]; [quiet]: with no window animation (a picture of Lumen covers the switch). */
+    fun resume(game: GameEntry, taskId: Int?, quiet: Boolean): LaunchResult =
+        if (taskId != null) resumeTask(game, taskId) else resume(game)
 }

@@ -431,7 +431,10 @@ private fun romAchievements(controller: ShellController, rom: dev.odinportal.lum
         }
         value = try {
             retro.progress(rom)?.takeIf { it.total > 0 }?.let { it.unlocked to it.total }
-        } catch (e: java.io.IOException) {
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // an unreadable ROM or an odd answer is "no progress", never a crash (issue 3)
             value
         }
     }
@@ -802,7 +805,7 @@ private fun MoreLikeThis(
     metadata: Map<String, dev.odinportal.lumen.core.metadata.GameMetadata>,
     focus: ScreenFocus,
 ) {
-    val like = remember(library, metadata, game.id) { moreLikeThis(game, oneCopyPerSteamGame(library.map { GameView(it, metadata[it.id]) })) }
+    val like = remember(library, metadata, game.id) { moreLikeThis(game, oneCopyPerGame(library.map { GameView(it, metadata[it.id]) })) }
     if (like.isEmpty()) return
     val type = Lumen.typography
     Spacer(Modifier.height(LumenSpacing.S22.su))

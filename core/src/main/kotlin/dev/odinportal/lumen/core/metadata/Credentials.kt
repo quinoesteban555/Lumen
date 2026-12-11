@@ -3,7 +3,6 @@ package dev.odinportal.lumen.core.metadata
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
 import android.util.Base64
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
@@ -32,9 +31,28 @@ interface SecretCipher {
 
 /** AES-256-GCM with a non-exportable AndroidKeyStore key; StrongBox when the device has it, else the TEE. */
 class AndroidKeystoreCipher(private val alias: String = DEFAULT_ALIAS) : SecretCipher {
-    override fun encrypt(plaintext: ByteArray): Sealed {
+    /**
+     * Throws [GeneralSecurityException] when nothing can be sealed on this device. A key the Keystore refuses (invalidated, or
+     * a StrongBox that fails in a way other than "unavailable") is replaced once; Keystore faults arrive as unchecked
+     * exceptions on some firmware and must not take the app down.
+     */
+    override fun encrypt(plaintext: ByteArray): Sealed = try {
+        seal(key(), plaintext)
+    } catch (_: GeneralSecurityException) {
+        // a key the Keystore refuses (invalidated): replaced once. Secrets sealed with it ask to be entered again.
+        replaceKey()
+        seal(key(), plaintext)
+    } catch (e: RuntimeException) {
+        throw GeneralSecurityException("The Keystore can't seal a secret: ${e.javaClass.simpleName}", e)
+    }
+
+    private fun replaceKey() {
+        runCatching { KeyStore.getInstance(KEYSTORE).apply { load(null) }.deleteEntry(alias) }
+    }
+
+    private fun seal(key: SecretKey, plaintext: ByteArray): Sealed {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, key)
         return Sealed(cipher.iv, cipher.doFinal(plaintext))
     }
 
@@ -51,7 +69,8 @@ class AndroidKeystoreCipher(private val alias: String = DEFAULT_ALIAS) : SecretC
         (keyStore.getKey(alias, null) as? SecretKey)?.let { return it }
         return try {
             generate(strongBox = true)
-        } catch (_: StrongBoxUnavailableException) {
+        } catch (_: java.security.ProviderException) {
+            // StrongBox unavailable (StrongBoxUnavailableException is one), or failing some other way: the TEE then
             generate(strongBox = false)
         }
     }
@@ -80,6 +99,12 @@ class AndroidKeystoreCipher(private val alias: String = DEFAULT_ALIAS) : SecretC
 interface SealedStorage {
     suspend fun read(name: String): Sealed?
     suspend fun write(name: String, sealed: Sealed?)
+}
+
+/** [storage] with every name under [prefix]: one profile's secrets beside the device's own. */
+class PrefixedSealedStorage(private val storage: SealedStorage, private val prefix: String) : SealedStorage {
+    override suspend fun read(name: String): Sealed? = storage.read(prefix + name)
+    override suspend fun write(name: String, sealed: Sealed?) = storage.write(prefix + name, sealed)
 }
 
 private val Context.credentialStore: DataStore<Preferences> by preferencesDataStore(

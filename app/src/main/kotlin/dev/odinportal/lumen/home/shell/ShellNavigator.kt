@@ -27,6 +27,9 @@ sealed interface Destination {
     /** The Steam QR sign-in, from Settings > Library or the GameNative tab. */
     data object SteamSignIn : Destination
 
+    /** The Steam QR sign-in for the signed-in profile only; the others keep the shared account (#22). */
+    data object SteamProfileSignIn : Destination
+
     /** PC streaming (Settings > Game sources): the Sunshine or Apollo host, its sync and adding Steam games to it. */
     data object PcStreaming : Destination
 
@@ -41,9 +44,12 @@ sealed interface Destination {
 
     /** A game's options (Selene's Game options), Y on a game on the home. */
     /** [playWith]: opens on Play with (a failed launch's way out); Back still lands on the options. */
-    data class GameOptions(val gameId: String, val playWith: Boolean = false) : Destination
+    /** [playOn]: opens on Play on, the list of the places a game in several sources can start from. */
+    data class GameOptions(val gameId: String, val playWith: Boolean = false, val playOn: Boolean = false) : Destination
     data object Capabilities : Destination
     data object HiddenGames : Destination
+    data object TabOrder : Destination
+    data object CustomEmulators : Destination
     data object About : Destination
     data object Onboarding : Destination
 
@@ -116,6 +122,9 @@ sealed interface Destination {
     /** The player's own collections, renamed and removed (Settings > Games > Collections). */
     data object Collections : Destination
 
+    /** The player's own platforms, made, renamed and removed (Settings > Games > Platforms). */
+    data object Platforms : Destination
+
     /**
      * A collection's name on the system keyboard: a new one ([collectionId] null, holding [gameId] if given, from a game's
      * options), or a new name for one.
@@ -125,6 +134,9 @@ sealed interface Destination {
 
     /** A game's own name on the system keyboard (Game options > Rename). */
     data class GameName(val gameId: String) : Destination
+
+    /** SteamGridDB's pictures of [kind] for a game, to choose one from (Game options > Artwork). */
+    data class ArtworkPicker(val gameId: String, val kind: dev.odinportal.lumen.core.metadata.ArtKind) : Destination
 }
 
 @Stable

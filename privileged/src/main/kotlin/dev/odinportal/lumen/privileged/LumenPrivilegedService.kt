@@ -250,7 +250,7 @@ class LumenPrivilegedService(context: Context) : ILumenPrivileged.Stub() {
 
     /**
      * Through the shell's resolver, else (or when that is refused) the `settings` command, which the shell uid may run:
-     * on the Odin the resolver write is refused inside Shizuku's process (device check 2026-12-05: "the accessibility list
+     * on the device the resolver write is refused inside Shizuku's process (device check 2026-12-05: "the accessibility list
      * could not be written"), while `settings put secure` as the same uid works.
      */
     private fun writeSecure(name: String, value: String) {

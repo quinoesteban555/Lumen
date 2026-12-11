@@ -61,7 +61,9 @@ fun SeleneBackdrop(wallpaper: String?, visible: Boolean, ambient: Boolean, modif
         Crossfade(wallpaper, animationSpec = tween(520, easing = LumenEasing.CubicOut), label = "backdrop") { shown ->
             // Settings > Parallax: the wallpaper moves with the tilt too, under every layout
             Box(Modifier.fillMaxSize().backdropParallax()) {
-                if (shown == null) {
+                if (SeleneWallpapers.isSystem(shown)) {
+                    // Android's wallpaper shows through the window: nothing is drawn here
+                } else if (shown == null) {
                     ArtImage(BACKDROP_STILL_MODEL, Modifier.fillMaxSize(), decodeWidth = 1920, decodeHeight = 1080)
                     if (ambient) BackdropVideo(playing = visible && moving, modifier = Modifier.fillMaxSize())
                 } else {
@@ -71,7 +73,7 @@ fun SeleneBackdrop(wallpaper: String?, visible: Boolean, ambient: Boolean, modif
         }
         val context = LocalContext.current
         val need by produceState(0f, wallpaper) {
-            value = if (wallpaper == null) 0f else withContext(Dispatchers.IO) { contrastNeed(context, wallpaper) }
+            value = if (wallpaper == null || SeleneWallpapers.isSystem(wallpaper)) 0f else withContext(Dispatchers.IO) { contrastNeed(context, wallpaper) }
         }
         val veil by animateFloatAsState(veilFor(need), tween(300, easing = LumenEasing.CubicOut), label = "backdropVeil")
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = veil }.background(scrim))

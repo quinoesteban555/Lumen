@@ -55,6 +55,27 @@ interface MetadataRepository {
 
     /** Game options > Next square art: the next of SteamGridDB's squares for [gameId]. */
     fun nextSquareArt(gameId: String) = Unit
+
+    /** The games the player chose pictures for, and which ones (Game options > Artwork). */
+    val userArt: StateFlow<Map<String, Set<ArtKind>>> get() = NoUserArt
+
+    /** [gameId]'s [kind] from the picture at [uri] (a document the player picked). False when it can't be read as a picture. */
+    suspend fun setUserArt(gameId: String, kind: ArtKind, uri: String): Boolean = false
+
+    /** [gameId]'s [kind] as the next of SteamGridDB's, kept as the player's choice. False when there is no other (or no access). */
+    suspend fun nextProviderArt(gameId: String, kind: ArtKind): Boolean = false
+
+    /**
+     * SteamGridDB's pictures of [kind] for [gameId], best first: those [nextProviderArt] goes through. Empty when there are
+     * none (or no access); throws [java.io.IOException] when SteamGridDB can't be read.
+     */
+    suspend fun providerArtChoices(gameId: String, kind: ArtKind): List<ArtChoice> = emptyList()
+
+    /** [choice] as [gameId]'s [kind], kept as the player's as [nextProviderArt] keeps one. False when it can't be had or read. */
+    suspend fun useProviderArt(gameId: String, kind: ArtKind, choice: ArtChoice): Boolean = false
+
+    /** The player's pictures for [gameId] given up, [kind] only or all; the downloaded art shows again. */
+    suspend fun clearUserArt(gameId: String, kind: ArtKind? = null) = Unit
     fun setPaused(paused: Boolean, reason: String = "")
 
     /**
@@ -74,3 +95,4 @@ interface MetadataRepository {
 }
 
 private val NoArtPending: StateFlow<Set<String>> = MutableStateFlow(emptySet())
+private val NoUserArt: StateFlow<Map<String, Set<ArtKind>>> = MutableStateFlow(emptyMap())

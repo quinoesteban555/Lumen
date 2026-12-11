@@ -83,6 +83,9 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     private val refresh = MutableStateFlow(readRefreshPolicy())
     private val cards = MutableStateFlow(readList(KEY_CARD_ORDER))
     private val pins = MutableStateFlow(readList(KEY_GAME_PINS))
+    private val offHome = MutableStateFlow(readList(KEY_OFF_HOME))
+    private val pinned = MutableStateFlow(readList(KEY_PINNED_APPS))
+    private val tabs = MutableStateFlow(readList(KEY_TAB_ORDER))
     private val startTab = MutableStateFlow(prefs.getString(KEY_HOME_START_TAB, null) ?: ShellPreferenceDefaults.HOME_START_TAB)
     private val lastTab = MutableStateFlow(prefs.getString(KEY_LAST_HOME_TAB, null) ?: ShellPreferenceDefaults.HOME_START_TAB)
     private val startFilter = MutableStateFlow(prefs.getString(KEY_HOME_START_FILTER, null) ?: ShellPreferenceDefaults.HOME_START_FILTER)
@@ -110,6 +113,9 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
     override val refreshPolicy: StateFlow<RefreshPolicy> = refresh
     override val cardOrder: StateFlow<List<String>> = cards
     override val gamePins: StateFlow<List<String>> = pins
+    override val offHomeGames: StateFlow<List<String>> = offHome
+    override val pinnedApps: StateFlow<List<String>> = pinned
+    override val tabOrder: StateFlow<List<String>> = tabs
     override val homeStartTab: StateFlow<String> = startTab
     override val lastHomeTab: StateFlow<String> = lastTab
     override val homeStartFilter: StateFlow<String> = startFilter
@@ -235,6 +241,21 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
         cards.value = keys.toList()
     }
 
+    override fun setTabOrder(names: List<String>) {
+        prefs.edit().putString(KEY_TAB_ORDER, names.joinToString(LIST_SEPARATOR)).apply()
+        tabs.value = names.toList()
+    }
+
+    override fun setOffHomeGames(ids: List<String>) {
+        prefs.edit().putString(KEY_OFF_HOME, ids.joinToString(LIST_SEPARATOR)).apply()
+        offHome.value = ids.toList()
+    }
+
+    override fun setPinnedApps(ids: List<String>) {
+        prefs.edit().putString(KEY_PINNED_APPS, ids.joinToString(LIST_SEPARATOR)).apply()
+        pinned.value = ids.toList()
+    }
+
     override fun setGamePins(ids: List<String>) {
         prefs.edit().putString(KEY_GAME_PINS, ids.joinToString(LIST_SEPARATOR)).apply()
         pins.value = ids.toList()
@@ -281,6 +302,9 @@ class SharedPrefsShellPreferences(context: Context) : ShellPreferences {
         private const val KEY_REFRESH_POLICY = "refresh_policy"
         private const val KEY_CARD_ORDER = "spotlight_card_order"
         private const val KEY_GAME_PINS = "spotlight_game_pins"
+        private const val KEY_OFF_HOME = "off_home_games"
+        private const val KEY_PINNED_APPS = "pinned_apps"
+        private const val KEY_TAB_ORDER = "home_tab_order"
         private const val KEY_HOME_START_TAB = "home_start_tab"
         private const val KEY_LAST_HOME_TAB = "last_home_tab"
         private const val KEY_HOME_START_FILTER = "home_start_filter"
@@ -301,7 +325,7 @@ class HomeAliasController(private val context: Context) : HomeAliasControl {
         context.packageManager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
     }
 
-    // device 2026-12-05: the Odin's HOME role was on the stock launcher while the alias stayed listed, so the setting
+    // device 2026-12-05: the device's HOME role was on the stock launcher while the alias stayed listed, so the setting
     // read On and Home in a game opened the stock launcher
     override fun isHome(): Boolean {
         if (!isEnabled()) return false
@@ -389,7 +413,7 @@ class AndroidSystemActions(private val context: Context) : SystemActions {
     }
 
     private fun open(intent: Intent): Boolean = try {
-        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), dev.odinportal.lumen.home.display.MainDisplayLaunch.options())
         true
     } catch (_: ActivityNotFoundException) {
         false
@@ -432,6 +456,9 @@ class AndroidLibraryActions(
     override val romsFolder: StateFlow<String?> = settings.appPreferences
         .map { it.romsTreeUri }
         .stateIn(scope, SharingStarted.Eagerly, null)
+    override val extraRomsFolders: StateFlow<List<String>> = settings.appPreferences
+        .map { it.extraRomsTreeUris }
+        .stateIn(scope, SharingStarted.Eagerly, emptyList())
     override val libraryFolder: StateFlow<String?> = settings.appPreferences
         .map { it.libraryTreeUri }
         .stateIn(scope, SharingStarted.Eagerly, null)
@@ -441,6 +468,7 @@ class AndroidLibraryActions(
     override suspend fun setHidden(id: String, hidden: Boolean) = repository.setHidden(id, hidden)
 
     override suspend fun addAppAsGame(packageName: String): String? = repository.addAndroidApp(packageName)
+    override suspend fun unpinApp(id: String) = repository.unpinAndroidApp(id)
 
     override suspend fun setCustomTitle(id: String, title: String?) = repository.setCustomTitle(id, title)
 
@@ -457,6 +485,10 @@ class AndroidLibraryActions(
     override suspend fun setRomsFolder(treeUri: String) = repository.setRomsFolder(Uri.parse(treeUri))
 
     override suspend fun clearRomsFolder() = repository.clearRomsFolder()
+
+    override suspend fun addRomsFolder(treeUri: String) = repository.addRomsFolder(Uri.parse(treeUri))
+
+    override suspend fun removeRomsFolder(treeUri: String) = repository.removeRomsFolder(treeUri)
 
     override suspend fun setLibraryFolder(treeUri: String) = repository.setLibraryFolder(Uri.parse(treeUri))
 
@@ -579,7 +611,7 @@ class AndroidOwnWallpapers(
 
     private suspend fun releaseIfUnused(treeUri: String) {
         val prefs = settings.currentAppPreferences()
-        val libraryLocations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.romsTreeUri, prefs.libraryTreeUri)
+        val libraryLocations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.libraryTreeUri) + prefs.romsTreeUris
         if (libraryLocations.any { SafLocation.sameGrant(it, treeUri) }) return
         val uri = Uri.parse(treeUri)
         val held = context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
@@ -739,6 +771,8 @@ class AndroidGameProcesses(
         (privileged?.readRunState(packageName) as? dev.odinportal.lumen.privileged.RunStateResult.Seen)?.state
 
     override suspend fun taskId(packageName: String): Int? = privileged?.taskIdOf(packageName)
+
+    override suspend fun gameNativeContainer(): String? = privileged?.gameNativeContainer()
 
     override fun now(): Long = System.currentTimeMillis()
 

@@ -70,9 +70,40 @@ class SteamAccountManagerTest {
 
         // its own Counter-Strike and the one Steam won't share are left out
         assertEquals(listOf(OwnedSteamGame(1145350, "Hades II", 0, 0L)), account.familyGamesNow())
+        // Settings' Steam Family row counts them
+        val signedIn = account.state.value as SteamAccountState.SignedIn
+        assertEquals(1, signedIn.familyGames)
+        assertNull(signedIn.familyError)
         assertTrue(http.callsTo(FakeSteamHttp.SHARED_LIBRARY_URL).single().url.contains("family_groupid=123456789"))
         account.signOut()
         assertEquals(emptyList<OwnedSteamGame>(), account.familyGamesNow())
+    }
+
+    /** GitHub #7: family games missing with no word from Lumen; a failed fetch now says why. */
+    @Test
+    fun aFamilyThatCantBeFetchedIsSaidInTheAccountsStateAndClearedOnceItIs() = runTest {
+        signInAnswers()
+        http.on(ownedGamesUrl, { ok(gamesAnswer) })
+        http.on(
+            FakeSteamHttp.FAMILY_GROUP_URL,
+            { SteamHttpResponse(500, null, "") },
+            { ok("""{"response":{"family_groupid":"123456789"}}""") },
+        )
+        http.on(FakeSteamHttp.SHARED_LIBRARY_URL, { ok("""{"response":{"apps":[{"appid":1145350,"name":"Hades II","exclude_reason":0}]}}""") })
+        val account = manager()
+        account.startQrSignIn()
+        advanceUntilIdle()
+
+        val failed = account.state.value as SteamAccountState.SignedIn
+        assertEquals("the owned games still come", 2, failed.gameCount)
+        assertEquals(SteamAccountManager.FAMILY_NOT_FETCHED, failed.familyError)
+        assertNull(failed.familyGames)
+
+        account.syncOwnedGames(force = true)
+        advanceUntilIdle()
+        val fetched = account.state.value as SteamAccountState.SignedIn
+        assertNull(fetched.familyError)
+        assertEquals(1, fetched.familyGames)
     }
 
     @Test

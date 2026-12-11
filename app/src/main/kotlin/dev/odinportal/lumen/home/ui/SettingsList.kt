@@ -284,13 +284,16 @@ class SettingsRowSteps internal constructor(
         job = scope.launch {
             try {
                 val visible = listState.layoutInfo.visibleItemsInfo
-                val index = if (step < 0) {
-                    // a heading right above the row comes into view with it
-                    if (to > 0 && !items[to - 1].isFocusable) to - 1 else to
+                if (step < 0) {
+                    // Up: the row above is uncomposed, so bring the target (plus its group heading, if any) to the top.
+                    // A fixed per-row target steps one row at a time on a held Up (user, 2026-12-08: the old offset-reuse
+                    // math scrolled an extra row and skipped rows, while Down stayed smooth).
+                    val headingAbove = if (to > 0 && !items[to - 1].isFocusable) 1 else 0
+                    listState.scrollToItem((to - headingAbove).coerceAtLeast(0))
                 } else {
-                    listState.firstVisibleItemIndex + (to - (visible.lastOrNull()?.index ?: to))
+                    val index = listState.firstVisibleItemIndex + (to - (visible.lastOrNull()?.index ?: to))
+                    listState.scrollToItem(index.coerceIn(0, items.lastIndex), listState.firstVisibleItemScrollOffset)
                 }
-                listState.scrollToItem(index.coerceIn(0, items.lastIndex), if (step < 0) 0 else listState.firstVisibleItemScrollOffset)
                 repeat(2) {
                     withFrameNanos { }
                     if (focus.focus(target)) return@launch

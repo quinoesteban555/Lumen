@@ -39,6 +39,9 @@ class ScreenFocus(private val entry: BackStackEntry, private val onMoved: () -> 
 
     val hasFocus: Boolean get() = focusedKey != null
 
+    /** False while another destination is on top of this screen (it may still be fading out). */
+    val onTop: Boolean get() = entry.onTop
+
     internal fun register(key: String, requester: FocusRequester, activate: () -> Unit) {
         requesters[key] = requester
         activators[key] = activate

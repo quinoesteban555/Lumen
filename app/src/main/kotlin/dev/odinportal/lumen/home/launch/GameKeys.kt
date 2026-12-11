@@ -37,11 +37,26 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
         /** The player's single Home, for the system. */
         fun sendSystemHome()
 
+        /** Lumen does the device's accidental-Home protection now ([HomeButtonGuard]): a lone Home tap is swallowed. */
+        fun swallowsSingleHome(): Boolean = false
+
+        /** A Home press that may be a lone tap, with [swallowsSingleHome]: the player is told at once how to reach Lumen. */
+        fun singleHomeSwallowed() = Unit
+
+        /** The second Home came (or the hold opened the panel): the hint from [singleHomeSwallowed] goes. */
+        fun dismissHomeHint() = Unit
+
         /** Shows the quick panel; false when it can't be shown now (a loading screen is up, say). */
         fun openPanel(): Boolean
 
         /** The game is a stream that ends when it leaves the front (Moonlight): it stays in front, under the panel. */
         fun isStream(): Boolean = false
+
+        /** Shows the quick panel over Lumen itself (Home held with Lumen in front); false when it can't. */
+        fun openPanelOverLumen(): Boolean = false
+
+        /** A Home tap with Lumen in front, for the system (Lumen's own Home); no game is told of it. */
+        fun lumenHome() = sendSystemHome()
 
         /** Calls [tick] after [delayMillis], replacing any earlier call still waiting. */
         fun schedule(delayMillis: Long)
@@ -75,6 +90,13 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
 
     val panelOpen: Boolean get() = panel != null
 
+    /** The open panel was opened over Lumen, not a game: Lumen in front is where it belongs. */
+    var panelOverLumen: Boolean = false
+        private set
+
+    /** When Home went down with Lumen in front (held, it opens the panel; a tap is Lumen's Home); null when it isn't down. */
+    private var lumenHomeAt: Long? = null
+
     fun onKey(keyCode: Int, action: Int, repeatCount: Int): Boolean {
         panel?.let { return panelKey(it, keyCode, action, repeatCount) }
         if (keyCode == KeyEvent.KEYCODE_HOME || keyCode == KeyEvent.KEYCODE_BUTTON_MODE) return pauseKey(keyCode, action, repeatCount)
@@ -88,17 +110,34 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
 
     /** Called back after [Host.schedule]: a lone Home goes to the system, a held one opens the panel. */
     fun tick() {
-        if (home.expire()) {
-            host.sendSystemHome()
+        lumenHomeAt?.let { at ->
+            val left = at + DoubleHomeDetector.HOLD_MILLIS - clock()
+            if (left > 0L) {
+                host.schedule(left)
+                return
+            }
+            lumenHomeAt = null
+            if (host.openPanelOverLumen()) panelOverLumen = true else host.lumenHome()
             return
         }
-        val toHold = home.millisToHold() ?: return
+        if (home.expire()) {
+            // with the protection on, the hint was shown at the press
+            if (!host.swallowsSingleHome()) host.sendSystemHome()
+            return
+        }
+        val toHold = home.millisToHold()
+        if (toHold == null) {
+            // up before its window ended (a long one, with the protection on): look again when it ends
+            home.millisToExpire()?.let(host::schedule)
+            return
+        }
         if (toHold > 0L) {
             host.schedule(toHold)
             return
         }
         if (!home.holdExpired()) return
         val canOpen = host.hasGame() && !host.isPaused() && host.front() == Front.GAME
+        if (host.swallowsSingleHome()) host.dismissHomeHint()
         if (!canOpen || !host.openPanel()) host.sendSystemHome()
     }
 
@@ -109,20 +148,29 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
 
     /** The panel no longer takes keys (closed, or removed because the game left the front). */
     fun panelClosed(closed: Panel) {
-        if (panel === closed) panel = null
+        if (panel === closed) {
+            panel = null
+            panelOverLumen = false
+        }
     }
 
-    /** The panel's Home, or Guide while it is open: Lumen over the paused game. */
+    /** The panel's Home, or Guide while it is open: Lumen over the paused game (over Lumen, the panel just goes). */
     fun goToLumen() {
+        val overLumen = panelOverLumen
         panel?.close(immediately = true)
-        enterLumen()
+        if (!overLumen) enterLumen()
     }
 
-    /** The game Lumen started is no longer open: a single Home still waiting is the player's and is never swallowed. */
+    /**
+     * The game Lumen started is no longer open: a single Home still waiting is the player's and is never swallowed. A
+     * panel over Lumen and a Home held in Lumen are no game's, so they stay.
+     */
     fun gameGone() {
-        panel?.close()
-        host.cancelSchedule()
-        if (home.cancel()) host.sendSystemHome()
+        if (!panelOverLumen) panel?.close()
+        if (home.cancel()) {
+            host.cancelSchedule()
+            host.sendSystemHome()
+        }
     }
 
     private fun panelKey(open: Panel, keyCode: Int, action: Int, repeatCount: Int): Boolean {
@@ -157,20 +205,35 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
     private fun pauseKey(keyCode: Int, action: Int, repeatCount: Int): Boolean {
         if (action == KeyEvent.ACTION_UP) {
             val taken = takenKeys.remove(keyCode)
-            if (keyCode == KeyEvent.KEYCODE_HOME && home.release()) {
-                // held past the double-press window, not long enough to be a hold: the system's Home
+            if (keyCode == KeyEvent.KEYCODE_HOME && lumenHomeAt != null) {
+                // up before the hold: Lumen's own Home, as the press would have been
+                lumenHomeAt = null
                 host.cancelSchedule()
-                host.sendSystemHome()
+                host.lumenHome()
+                return taken
+            }
+            if (keyCode == KeyEvent.KEYCODE_HOME && home.release()) {
+                // held past the double-press window, not long enough to be a hold: the system's Home (or, with Lumen
+                // doing the accidental-Home protection, a lone press swallowed)
+                host.cancelSchedule()
+                if (!host.swallowsSingleHome()) host.sendSystemHome()
             }
             return taken
         }
         if (action != KeyEvent.ACTION_DOWN) return false
         if (repeatCount > 0) return keyCode in takenKeys
-        if (!host.hasGame()) return false
         val now = clock()
+        if (keyCode == KeyEvent.KEYCODE_HOME && lumenHomeHolds(now)) {
+            // Quick settings in Lumen too (user, 2026-12-10): held it opens the panel, a tap is Home as always
+            lumenHomeAt = now
+            host.schedule(DoubleHomeDetector.HOLD_MILLIS)
+            takenKeys += keyCode
+            return true
+        }
+        if (!host.hasGame()) return false
         val front = host.front()
         val taken = when {
-            // the rest of the press that just opened Lumen (the Odin may send Home and Guide together)
+            // the rest of the press that just opened Lumen (the device may send Home and Guide together)
             enteredLumenAt != 0L && now - enteredLumenAt < ENTER_GUARD_MS -> true
             host.isPaused() && (front == Front.LUMEN || front == Front.GAME) -> {
                 host.requestResume()
@@ -181,8 +244,10 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
                 pauseOrPanel()
                 true
             }
-            home.press() == DoubleHomeDetector.Press.FIRST -> {
-                host.schedule(DoubleHomeDetector.WINDOW_MILLIS)
+            home.press(guarded = host.swallowsSingleHome()) == DoubleHomeDetector.Press.FIRST -> {
+                host.schedule(home.millisToNextCheck())
+                // the hint shows now, not once the double-press window has passed
+                if (host.swallowsSingleHome()) host.singleHomeSwallowed()
                 true
             }
             else -> {
@@ -196,6 +261,7 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
 
     /** Home twice or Guide: Lumen over the paused game, or for a stream the panel over it (Lumen only if it can't show). */
     private fun pauseOrPanel() {
+        if (host.swallowsSingleHome()) host.dismissHomeHint()
         if (host.isStream()) {
             host.cancelSchedule()
             home.reset()
@@ -203,6 +269,16 @@ internal class GameKeys(private val clock: () -> Long, private val host: Host) {
             if (host.openPanel()) return
         }
         enterLumen()
+    }
+
+    /**
+     * Home now, with Lumen in front, waits to see whether it is held: not over a paused game (Home goes back to it at
+     * once) nor as the rest of the press that just opened Lumen.
+     */
+    private fun lumenHomeHolds(now: Long): Boolean {
+        if (host.front() != Front.LUMEN) return false
+        if (enteredLumenAt != 0L && now - enteredLumenAt < ENTER_GUARD_MS) return false
+        return !(host.hasGame() && host.isPaused())
     }
 
     private fun enterLumen() {

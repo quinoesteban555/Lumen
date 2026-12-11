@@ -32,9 +32,8 @@
    access for play time, and the loading cover.
 3. To make it your home screen: Lumen's **Settings → Use Lumen as home**.
 
-Works on Android 13 or newer, best with a controller; built and tested on the AYN Odin 3, and made to fit other
-handhelds too (Odin 2, Odin 2 Mini and Odin 2 Portal run Android 13, and the layout scales to smaller and larger
-screens). Nothing to root, unlock or flash. [Shizuku](https://shizuku.rikka.app) is optional.
+Works on Android 13 or newer, best with a controller. The layout scales to fit handhelds, phones and tablets, from
+small 4:3 screens to large 16:10 ones. Nothing to root, unlock or flash. [Shizuku](https://shizuku.rikka.app) is optional.
 
 Where games come from: Android games and any app you add from Apps, GameNative, DroidDeck, PC streaming through
 Moonlight or Artemis (Sunshine, Apollo, Vibepollo, with Playnite and folder games added for you), a ROMs folder for
@@ -121,7 +120,7 @@ Release builds: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Development
 
-Lumen started as a personal project: the Selene experience I wanted on my Odin. I shared it in case others would enjoy
+Lumen started as a personal project: the Selene experience I wanted on my handheld. I shared it in case others would enjoy
 it too.
 
 I'll keep fixing bugs and improving stability as time allows. Suggestions are welcome, but new features aren't

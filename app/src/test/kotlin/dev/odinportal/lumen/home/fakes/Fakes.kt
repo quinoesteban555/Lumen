@@ -79,6 +79,8 @@ class FakeLibraryRepository(initial: List<GameEntry>) : LibraryRepository, Libra
     override val droidDeckFolder: StateFlow<String?> = droidDeck
     val roms = MutableStateFlow<String?>(null)
     override val romsFolder: StateFlow<String?> = roms
+    val extraRoms = MutableStateFlow<List<String>>(emptyList())
+    override val extraRomsFolders: StateFlow<List<String>> = extraRoms
     var refreshCount = 0
         private set
 
@@ -122,6 +124,14 @@ class FakeLibraryRepository(initial: List<GameEntry>) : LibraryRepository, Libra
 
     override suspend fun clearRomsFolder() {
         roms.value = null
+    }
+
+    override suspend fun addRomsFolder(treeUri: String) {
+        extraRoms.value = (extraRoms.value + treeUri).distinct().sorted()
+    }
+
+    override suspend fun removeRomsFolder(treeUri: String) {
+        extraRoms.value = extraRoms.value - treeUri
     }
 
     val library = MutableStateFlow<String?>(null)
@@ -207,6 +217,25 @@ class FakeLibraryRepository(initial: List<GameEntry>) : LibraryRepository, Libra
         publish()
     }
 
+    /** Apps that can be added from Apps (as Android's own launcher finds them); any other can't be opened. */
+    val openableApps = mutableSetOf<String>()
+
+    override suspend fun addAppAsGame(packageName: String): String? {
+        if (packageName !in openableApps) return null
+        val id = dev.odinportal.lumen.core.library.GameIds.android(packageName)
+        val row = all.firstOrNull { it.id == id }?.copy(isRemoved = false, isHidden = false)
+            ?: GameEntry(id, packageName, packageName, null, GameSource.ANDROID_NATIVE, null, 0L, isManual = true)
+        all = all.filterNot { it.id == id } + row
+        publish()
+        return id
+    }
+
+    override suspend fun unpinApp(id: String) {
+        val row = all.firstOrNull { it.id == id } ?: return
+        all = if (row.isManual) all - row else all.map { if (it.id == id) it.copy(isRemoved = true) else it }
+        publish()
+    }
+
     private fun publish() {
         visible.value = all.filterNot { it.isHidden || it.isRemoved }
         hidden.value = all.filter { it.isHidden && !it.isRemoved }
@@ -263,6 +292,14 @@ class FakeGameLauncher(var result: LaunchResult = LaunchResult.Started) : GameLa
     override fun resumeTask(game: GameEntry, taskId: Int): LaunchResult {
         resumedTasks += game to taskId
         return result
+    }
+
+    /** Games brought back with no window animation (under the dissolve's picture of Lumen). */
+    val quietResumes = mutableListOf<GameEntry>()
+
+    override fun resume(game: GameEntry, taskId: Int?, quiet: Boolean): LaunchResult {
+        if (quiet) quietResumes += game
+        return if (taskId != null) resumeTask(game, taskId) else resume(game)
     }
 }
 
@@ -327,6 +364,21 @@ class FakeShellPreferences(swap: Boolean = false, onboardingDone: Boolean = true
     val pins = MutableStateFlow<List<String>>(emptyList())
     override val cardOrder: StateFlow<List<String>> = cards
     override val gamePins: StateFlow<List<String>> = pins
+    val offHome = MutableStateFlow<List<String>>(emptyList())
+    override val offHomeGames: StateFlow<List<String>> = offHome
+    val tabs = MutableStateFlow<List<String>>(emptyList())
+    override val tabOrder: StateFlow<List<String>> = tabs
+    override fun setTabOrder(names: List<String>) {
+        tabs.value = names.toList()
+    }
+    override fun setOffHomeGames(ids: List<String>) {
+        offHome.value = ids.toList()
+    }
+    val pinned = MutableStateFlow<List<String>>(emptyList())
+    override val pinnedApps: StateFlow<List<String>> = pinned
+    override fun setPinnedApps(ids: List<String>) {
+        pinned.value = ids.toList()
+    }
     override fun setCardOrder(keys: List<String>) {
         cards.value = keys.toList()
     }
@@ -427,6 +479,18 @@ class FakeMetadataRepository(initial: Map<String, GameMetadata> = emptyMap()) : 
     override fun markTrailerUnplayable(gameId: String, youtubeId: String) {
         unplayableTrailers += gameId to youtubeId
     }
+
+    var artChoices: List<dev.odinportal.lumen.core.metadata.ArtChoice> = emptyList()
+    val usedArt = mutableListOf<Triple<String, dev.odinportal.lumen.core.metadata.ArtKind, dev.odinportal.lumen.core.metadata.ArtChoice>>()
+    override suspend fun providerArtChoices(gameId: String, kind: dev.odinportal.lumen.core.metadata.ArtKind) = artChoices
+    override suspend fun useProviderArt(
+        gameId: String,
+        kind: dev.odinportal.lumen.core.metadata.ArtKind,
+        choice: dev.odinportal.lumen.core.metadata.ArtChoice,
+    ): Boolean {
+        usedArt += Triple(gameId, kind, choice)
+        return true
+    }
 }
 
 class FakeArtworkKeys(initial: CredentialState = CredentialState.ABSENT) : ArtworkKeys {
@@ -478,8 +542,34 @@ class FakeSoundPlayer : SoundPlayer {
     override fun release() = Unit
 }
 
-/** Records every call; the test drives first frames and endings through [listener]. */
-class FakeTrailerPlayer(private val autoFirstFrame: Boolean = false) : TrailerPlayer {
+/**
+ * Android's audio focus as Lumen's players meet it: an audible player takes it, and the one that held it loses it for
+ * good and pauses (ExoPlayer and WebView video both do on a permanent loss).
+ */
+class FakeAudioFocus {
+    fun interface Holder {
+        fun onLoss()
+    }
+
+    var holder: Holder? = null
+        private set
+
+    fun request(who: Holder) {
+        if (holder === who) return
+        holder?.onLoss()
+        holder = who
+    }
+
+    fun abandon(who: Holder) {
+        if (holder === who) holder = null
+    }
+}
+
+/**
+ * Records every call; the test drives first frames and endings through [listener]. With [audioFocus] it takes the focus
+ * while it plays unmuted and pauses when another player takes it, as the real players do.
+ */
+class FakeTrailerPlayer(private val autoFirstFrame: Boolean = false, private val audioFocus: FakeAudioFocus? = null) : TrailerPlayer {
     override var listener: TrailerPlayer.Listener? = null
     val played = mutableListOf<TrailerSource>()
     var stops = 0
@@ -492,7 +582,18 @@ class FakeTrailerPlayer(private val autoFirstFrame: Boolean = false) : TrailerPl
         private set
     val isPlaying: Boolean get() = playing
 
+    /** Times another player's audio focus paused it. */
+    var focusLosses = 0
+        private set
+
     private var playing = false
+
+    val focusHolder = FakeAudioFocus.Holder {
+        if (playing) {
+            playing = false
+            focusLosses++
+        }
+    }
 
     override fun play(source: TrailerSource, muted: Boolean, loop: Boolean) {
         check(!released) { "play() after release()" }
@@ -500,21 +601,25 @@ class FakeTrailerPlayer(private val autoFirstFrame: Boolean = false) : TrailerPl
         this.muted = muted
         looping = loop
         playing = true
+        if (!muted) audioFocus?.request(focusHolder)
         if (autoFirstFrame) listener?.onFirstFrame()
     }
 
     override fun setMuted(muted: Boolean) {
         this.muted = muted
+        if (muted) audioFocus?.abandon(focusHolder) else if (playing) audioFocus?.request(focusHolder)
     }
 
     override fun stop() {
         stops++
         playing = false
+        audioFocus?.abandon(focusHolder)
     }
 
     override fun release() {
         released = true
         playing = false
+        audioFocus?.abandon(focusHolder)
     }
 
     @Composable
@@ -524,9 +629,9 @@ class FakeTrailerPlayer(private val autoFirstFrame: Boolean = false) : TrailerPl
 }
 
 /** With [autoFirstFrame] every player reports its first frame as soon as it plays (screenshots). */
-class FakeTrailerPlayers(private val autoFirstFrame: Boolean = false) : TrailerPlayerFactory {
+class FakeTrailerPlayers(private val autoFirstFrame: Boolean = false, private val audioFocus: FakeAudioFocus? = null) : TrailerPlayerFactory {
     val created = mutableListOf<FakeTrailerPlayer>()
-    override fun create(): TrailerPlayer = FakeTrailerPlayer(autoFirstFrame).also { created += it }
+    override fun create(): TrailerPlayer = FakeTrailerPlayer(autoFirstFrame, audioFocus).also { created += it }
 }
 
 class FakeHomeAlias : HomeAliasControl {
@@ -627,6 +732,23 @@ class FakeSteamAccount(initial: SteamAccountState = SteamAccountState.SignedOut(
     override fun startQrSignIn() {
         qrStarts++
         qrState.value = SteamQrState.ShowingQr("https://s.team/q/1/1234567890")
+    }
+
+    var profileQrStarts = 0
+    val profilesUsed = mutableListOf<String?>()
+    val profilesForgotten = mutableListOf<String>()
+
+    override fun startQrSignIn(forProfile: Boolean) {
+        if (forProfile) profileQrStarts++
+        startQrSignIn()
+    }
+
+    override fun useProfile(id: String?) {
+        profilesUsed += id
+    }
+
+    override suspend fun forgetProfile(id: String) {
+        profilesForgotten += id
     }
 
     override fun cancelQrSignIn() {
@@ -778,6 +900,10 @@ class FakeGameProcesses(var clock: Long = 1_000_000L) : dev.odinportal.lumen.hom
     val taskIds = mutableMapOf<String, Int>()
 
     override suspend fun taskId(packageName: String): Int? = taskIds[packageName]
+
+    var gameNativeContainer: String? = null
+
+    override suspend fun gameNativeContainer(): String? = gameNativeContainer
 }
 
 /** What the accessibility service saw of how the game left the front; null: the service is off. */
@@ -793,12 +919,35 @@ class FakeGamePause : dev.odinportal.lumen.home.shell.GamePausePort {
     override val paused: StateFlow<Boolean> = mutablePaused
     override var onResumeRequested: () -> Unit = {}
     override var onCloseRequested: () -> Unit = {}
+    override var openGames: () -> List<dev.odinportal.lumen.home.shell.SwitchTarget> = { emptyList() }
+    override var onSwitchRequested: (String) -> Unit = {}
     var resumeResult = dev.odinportal.lumen.home.shell.PauseResume.RESUMED
     var endResult = true
+    override var freezesNativeChildren = false
     val calls = mutableListOf<String>()
+
+    /** The package the game being watched runs as (what a detach hands off). */
+    var currentPackage: String? = null
+
+    /** False to make a detach fail (the game wasn't actually frozen), so the shell ends it instead of keeping it. */
+    var canDetach = true
 
     override fun watch(packageName: String, source: GameSource, title: String?) {
         calls += "watch $packageName"
+        currentPackage = packageName
+    }
+
+    /** True: the dissolve's picture of Lumen goes up, and the game comes back quietly under it. */
+    var dissolves = false
+
+    override fun dissolveIntoGame(packageName: String, start: (quiet: Boolean) -> Unit) {
+        calls += "dissolve $packageName"
+        start(dissolves)
+    }
+
+    /** Simulate double-Home: the watched game is paused and frozen behind Lumen. */
+    fun pauseFrozen() {
+        mutablePaused.value = true
     }
 
     override suspend fun resume(): dev.odinportal.lumen.home.shell.PauseResume {
@@ -811,6 +960,29 @@ class FakeGamePause : dev.odinportal.lumen.home.shell.GamePausePort {
         calls += "end"
         if (endResult) mutablePaused.value = false
         return endResult
+    }
+
+    override suspend fun detach(): dev.odinportal.lumen.home.shell.DetachedGame? {
+        calls += "detach"
+        val pkg = currentPackage
+        if (!mutablePaused.value || !canDetach || pkg == null) return null
+        mutablePaused.value = false
+        return dev.odinportal.lumen.home.shell.DetachedGame(pkg, null)
+    }
+
+    /** False to make a switch-suspend fail (the freeze was refused), so the shell ends the outgoing game instead. */
+    var canSuspendForSwitch = true
+
+    override suspend fun suspendForSwitch(): dev.odinportal.lumen.home.shell.DetachedGame? {
+        calls += "suspendForSwitch"
+        val pkg = currentPackage
+        if (!canSuspendForSwitch || pkg == null) return null
+        mutablePaused.value = false
+        return dev.odinportal.lumen.home.shell.DetachedGame(pkg, null)
+    }
+
+    override suspend fun releaseSlot(packageName: String) {
+        calls += "releaseSlot $packageName"
     }
 }
 
@@ -850,10 +1022,12 @@ class FakeRetroAchievements(
     val results = mutableMapOf<String, dev.odinportal.lumen.core.retro.RaResult>()
     val signIns = mutableListOf<Pair<String, String>>()
     var signInError: String? = null
+    var signInThrows: Throwable? = null
     var restored: String? = null
 
     override suspend fun signIn(username: String, key: String) {
         signIns += username to key
+        signInThrows?.let { throw it }
         signInError?.let { throw dev.odinportal.lumen.core.retro.RaException(it) }
         mutableState.value = dev.odinportal.lumen.core.retro.RaAccountState.SignedIn(username)
     }

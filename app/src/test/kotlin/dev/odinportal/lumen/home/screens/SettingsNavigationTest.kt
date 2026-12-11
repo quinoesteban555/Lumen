@@ -85,10 +85,10 @@ class SettingsNavigationTest {
         compose.onNodeWithTag(SettingsGroup.START_UP.key).assertIsFocused()
         compose.onNodeWithTag("use_as_home").assertExists()
 
-        // Home Screen first, then Theme and Display (user, 2026-12-07: "first one should be home")
+        // Home Screen first (user, 2026-12-07: "first one should be home"), then the layouts' own settings (user, 2026-12-10)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithTag(SettingsGroup.LOOK.key).assertIsFocused()
-        compose.onNodeWithTag("theme").assertExists()
+        compose.onNodeWithTag(SettingsGroup.LAYOUTS.key).assertIsFocused()
+        compose.onNodeWithTag("spotlight_order").assertExists()
         compose.onNodeWithTag("use_as_home").assertDoesNotExist()
     }
 
@@ -156,14 +156,15 @@ class SettingsNavigationTest {
         shell.preferences.setHomeMode(dev.odinportal.lumen.home.shell.ShellPreferenceDefaults.HOME_MODE)
         shell.preferences.setBatterySaver(dev.odinportal.lumen.home.shell.ShellPreferenceDefaults.BATTERY_SAVER)
         shell.settings.state.value = dev.odinportal.lumen.core.settings.UiSettings()
-        shell.preferences.setGameSongs(false)
+        shell.preferences.setGameSongs(dev.odinportal.lumen.home.shell.ShellPreferenceDefaults.GAME_SONGS)
+        shell.preferences.setSongsWithoutTrailers(true)
         compose.waitForIdle()
         toGroup(SettingsGroup.CHANGED)
-        compose.onNodeWithTag("game_songs").assertExists()
+        compose.onNodeWithTag("songs_without_trailers").assertExists()
         compose.onNodeWithTag("music_volume").assertDoesNotExist()
 
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        compose.onNodeWithTag("game_songs").assertIsFocused()
+        assertEquals("songs_without_trailers", focusedTag())
         // under its group's name
         compose.onAllNodes(
             androidx.compose.ui.test.hasText(SettingsGroup.SOUND.label) and
@@ -171,7 +172,7 @@ class SettingsNavigationTest {
             useUnmergedTree = true,
         ).assertCountEquals(1)
         press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithTag("game_songs").assertDoesNotExist()
+        compose.onNodeWithTag("songs_without_trailers").assertDoesNotExist()
         compose.onNodeWithText("Nothing changed yet.").assertExists()
         compose.onNodeWithTag(SettingsGroup.CHANGED.key).assertIsFocused()
     }
@@ -250,7 +251,7 @@ class SettingsNavigationTest {
     }
 
     @Test
-    fun aOpensAChoicesListWhereUpDownAndAPick() {
+    fun aOpensTheLayoutPickerWhereLeftRightAndAPick() {
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         compose.onNodeWithTag("home_view").assertIsFocused()
@@ -258,9 +259,9 @@ class SettingsNavigationTest {
 
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithTag(ChoiceListKeys.LIST).assertExists()
-        // Spotlight, Library, Shelf: up twice from Shelf
-        press(KeyEvent.KEYCODE_DPAD_UP)
-        press(KeyEvent.KEYCODE_DPAD_UP)
+        // the layouts in a row along the bottom of a full-screen preview (Spotlight, Library, Shelf, Art Book): left twice from Shelf
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithTag(ChoiceListKeys.LIST).assertDoesNotExist()
         assertEquals(HomeMode.SPOTLIGHT, shell.preferences.homeMode.value)

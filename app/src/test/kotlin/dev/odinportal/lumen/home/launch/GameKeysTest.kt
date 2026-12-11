@@ -19,6 +19,7 @@ class GameKeysTest {
         var front = GameKeys.Front.GAME
         var canShowPanel = true
         var stream = false
+        var guarding = false
         val calls = mutableListOf<String>()
         var scheduledAt: Long? = null
         val panel = FakePanel()
@@ -36,6 +37,13 @@ class GameKeysTest {
         override fun sendSystemHome() {
             calls += "home"
         }
+        override fun swallowsSingleHome() = guarding
+        override fun singleHomeSwallowed() {
+            calls += "swallowed"
+        }
+        override fun dismissHomeHint() {
+            calls += "hint gone"
+        }
         override fun openPanel(): Boolean {
             if (!canShowPanel) return false
             calls += "panel"
@@ -44,6 +52,16 @@ class GameKeysTest {
         }
         override fun schedule(delayMillis: Long) {
             scheduledAt = now + delayMillis
+        }
+        var canShowOverLumen = true
+        override fun openPanelOverLumen(): Boolean {
+            if (!canShowOverLumen) return false
+            calls += "panel over lumen"
+            keys.panelOpened(panel)
+            return true
+        }
+        override fun lumenHome() {
+            calls += "lumen home"
         }
         override fun cancelSchedule() {
             scheduledAt = null
@@ -87,6 +105,53 @@ class GameKeysTest {
         val d = down(code)
         advance(heldMillis)
         return d to up(code)
+    }
+
+    /**
+     * Lumen doing the device's accidental-Home protection: a tap is swallowed, twice is Lumen, held is the panel. The hint
+     * shows at the press, not after the double-press window (user, 2026-12-10: "theres a delay"), and goes when Lumen or
+     * the panel opens.
+     */
+    @Test
+    fun withLumenGuardingHomeATapIsSwallowedTwiceIsLumenAndHeldIsThePanel() {
+        host.guarding = true
+        tap(KeyEvent.KEYCODE_HOME)
+        assertEquals("the hint shows at once", listOf("swallowed"), host.calls)
+        advance(DoubleHomeDetector.GUARDED_WINDOW_MILLIS)
+        assertEquals("nothing is owed to the system", listOf("swallowed"), host.calls)
+
+        host.calls.clear()
+        tap(KeyEvent.KEYCODE_HOME)
+        tap(KeyEvent.KEYCODE_HOME)
+        advance(1_000)
+        assertEquals(listOf("swallowed", "hint gone", "lumen"), host.calls)
+
+        host.calls.clear()
+        host.paused = false
+        down(KeyEvent.KEYCODE_HOME)
+        advance(2_000)
+        assertEquals(listOf("swallowed", "hint gone", "panel"), host.calls)
+    }
+
+    /**
+     * With the protection on, the second press still counts after the player has read the hint (user, 2026-12-10: "i read
+     * it for a bit, then i press again so it registers"); without it the window stays short, so Home isn't held up.
+     */
+    @Test
+    fun withLumenGuardingHomeASlowSecondPressStillGoesToLumen() {
+        host.guarding = true
+        tap(KeyEvent.KEYCODE_HOME)
+        advance(DoubleHomeDetector.GUARDED_WINDOW_MILLIS - 200)
+        tap(KeyEvent.KEYCODE_HOME)
+        assertEquals(listOf("swallowed", "hint gone", "lumen"), host.calls)
+
+        host.calls.clear()
+        host.paused = false
+        host.guarding = false
+        advance(1_000)
+        tap(KeyEvent.KEYCODE_HOME)
+        advance(1_000)
+        assertEquals(listOf("home"), host.calls)
     }
 
     /** A PC stream ends when Moonlight leaves the front: Home twice opens the panel over it, never Lumen (user, 2026-12-07). */
@@ -300,7 +365,7 @@ class GameKeysTest {
         keys.goToLumen()
         assertFalse(keys.panelOpen)
         assertEquals(listOf("panel", "lumen"), host.calls)
-        // the rest of that press (the Odin may send Home with it) is not a second press
+        // the rest of that press (the device may send Home with it) is not a second press
         assertTrue(down(KeyEvent.KEYCODE_HOME))
         assertEquals(listOf("panel", "lumen"), host.calls)
     }
@@ -319,5 +384,44 @@ class GameKeysTest {
         keys.gameGone()
         assertEquals(listOf("panel", "home"), host.calls)
         assertNull(host.scheduledAt)
+    }
+
+    /** Quick settings in Lumen too (user, 2026-12-10): Home held there opens the panel over Lumen, a tap is Lumen's Home. */
+    @Test
+    fun withLumenInFrontHomeHeldOpensThePanelAndATapIsHome() {
+        host.game = false
+        host.front = GameKeys.Front.LUMEN
+        assertTrue(down(KeyEvent.KEYCODE_HOME))
+        advance(80)
+        assertTrue(up(KeyEvent.KEYCODE_HOME))
+        assertEquals(listOf("lumen home"), host.calls)
+        advance(1_000)
+        assertEquals("nothing more once it is up", listOf("lumen home"), host.calls)
+
+        host.calls.clear()
+        assertTrue(down(KeyEvent.KEYCODE_HOME))
+        advance(DoubleHomeDetector.HOLD_MILLIS)
+        assertEquals(listOf("panel over lumen"), host.calls)
+        assertTrue(keys.panelOverLumen)
+        assertTrue("the rest of the press is the panel's", up(KeyEvent.KEYCODE_HOME))
+
+        // no game to leave: the window changes that say so leave the panel alone, and Guide only closes it
+        keys.gameGone()
+        assertTrue(keys.panelOpen)
+        down(KeyEvent.KEYCODE_BUTTON_MODE)
+        assertEquals(1, host.panel.closed)
+        assertFalse(keys.panelOverLumen)
+        assertEquals(listOf("panel over lumen"), host.calls)
+    }
+
+    @Test
+    fun withLumenInFrontAHoldThatCantShowThePanelIsHome() {
+        host.game = false
+        host.front = GameKeys.Front.LUMEN
+        host.canShowOverLumen = false
+        down(KeyEvent.KEYCODE_HOME)
+        advance(DoubleHomeDetector.HOLD_MILLIS)
+        up(KeyEvent.KEYCODE_HOME)
+        assertEquals(listOf("lumen home"), host.calls)
     }
 }

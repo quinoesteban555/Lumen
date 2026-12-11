@@ -160,6 +160,18 @@ interface ShellPreferences {
     fun setRefreshPolicy(policy: RefreshPolicy)
     fun setCardOrder(keys: List<String>)
     fun setGamePins(ids: List<String>)
+
+    /** Games the player left off the home (still in the library, Search and collections), by game id. */
+    val offHomeGames: StateFlow<List<String>>
+    fun setOffHomeGames(ids: List<String>)
+
+    /** Apps pinned to Home from Apps (not games): in All only, by game id. */
+    val pinnedApps: StateFlow<List<String>>
+    fun setPinnedApps(ids: List<String>)
+
+    /** The home's tabs in the order the player set (tab names, [HomeTab.name]); empty: as Lumen shows them. */
+    val tabOrder: StateFlow<List<String>>
+    fun setTabOrder(names: List<String>)
 }
 
 /** The disabled-by-default HOME activity-alias. */
@@ -268,6 +280,9 @@ interface GameProcesses {
 
     /** The id of [packageName]'s open task, read by a privileged backend; null when none or no backend can read it. */
     suspend fun taskId(packageName: String): Int? = null
+
+    /** The container of the game GameNative has open (`STEAM_1145360`), read as root; null when it can't be read. */
+    suspend fun gameNativeContainer(): String? = null
 }
 
 /** How the game Lumen started left the front, as Lumen's accessibility service saw it since the game was last in front. */
@@ -327,9 +342,67 @@ interface GamePausePort {
     /** Unfreezes the game. */
     suspend fun resume(): PauseResume
 
+    /**
+     * Back to the game [packageName] through the same soft dissolve as leaving it: a picture of Lumen covers the switch,
+     * then fades once the game is in front. [start] brings the game; quiet (true) when the picture is up, so the switch
+     * runs with no window animation. Without the picture [start] runs at once, not quiet.
+     */
+    fun dissolveIntoGame(packageName: String, start: (quiet: Boolean) -> Unit) = start(false)
+
     /** The game is being closed or has ended: unfrozen and no longer watched. False when it stays frozen for now. */
     suspend fun end(): Boolean
+
+    /**
+     * Moves the paused game out of the active slot WITHOUT unfreezing it, so the shell can keep it suspended in the
+     * background (multi-slot Quick Resume) and own unfreezing it later ([releaseSlot]). Null unless there is a paused
+     * game this run has actually frozen.
+     */
+    suspend fun detach(): DetachedGame? = null
+
+    /** Unfreezes a background slot's package (one handed out by [detach]) and crosses it off the crash-recovery set. */
+    suspend fun releaseSlot(packageName: String) = Unit
+
+    /**
+     * Freezes the watched game right now (it is already in the background, with Lumen in front) and hands it off to be kept
+     * as a background slot, WITHOUT it having been paused first. For switching straight from one game to another: a single
+     * Home takes the player to Lumen without pausing (the device's own double-press-to-home collapses to one Home event, so
+     * Lumen never sees a double-Home), yet launching a different game should still keep the one left behind. Returns null if
+     * there is no watched game, it can't be frozen, or the freeze was refused — the caller then ends it as before.
+     */
+    suspend fun suspendForSwitch(): DetachedGame? = null
+
+    /** Set by the shell: the other games kept open in the background, for the in-game quick panel's Switch to. */
+    var openGames: () -> List<SwitchTarget>
+        get() = { emptyList() }
+        set(_) {}
+
+    /** Set by the shell: the running game's id, for its performance profile. */
+    var runningGameId: () -> String?
+        get() = { null }
+        set(_) {}
+
+    /** Set by the shell: the running game's wide art, for the in-game quick panel's header. */
+    var runningArt: () -> String?
+        get() = { null }
+        set(_) {}
+
+    /** Set by the shell: Switch to [gameId] picked in the in-game quick panel (Lumen is already coming forward). */
+    var onSwitchRequested: (String) -> Unit
+        get() = {}
+        set(_) {}
+
+    /**
+     * Whether the active privileged backend freezes a game's native child processes too (the PServer root cgroup freezer):
+     * then GameNative games can be truly suspended and kept as a background slot (multi-slot Quick Resume).
+     */
+    val freezesNativeChildren: Boolean get() = false
 }
+
+/** Another open game the in-game quick panel can switch to. */
+data class SwitchTarget(val gameId: String, val title: String, val art: String? = null)
+
+/** A paused game handed off from the active slot to the shell to keep suspended in the background. */
+data class DetachedGame(val packageName: String, val title: String?)
 
 object NoGamePause : GamePausePort {
     override val paused: StateFlow<Boolean> = MutableStateFlow(false)
@@ -422,10 +495,10 @@ interface SystemActions {
     /** Android's own uninstall confirmation for [packageName]. False when it couldn't be opened. */
     fun uninstallApp(packageName: String): Boolean
 
-    /** Whether the screen is on; off means Lumen left the screen because the Odin went to sleep. */
+    /** Whether the screen is on; off means Lumen left the screen because the device went to sleep. */
     fun screenOn(): Boolean = true
 
-    /** Keeps the game media downloads going while the Odin sleeps, or lets go. */
+    /** Keeps the game media downloads going while the device sleeps, or lets go. */
     fun keepDownloadingAsleep(on: Boolean) = Unit
 }
 
@@ -492,6 +565,9 @@ interface LibraryActions {
     /** The ROMs folder, or null when none is chosen. */
     val romsFolder: StateFlow<String?>
 
+    /** The other folders read for ROMs beside the ROMs folder. */
+    val extraRomsFolders: StateFlow<List<String>>
+
     /** Lumen's library folder ([dev.odinportal.lumen.core.library.LibraryFolders]), or null before it's set up. */
     val libraryFolder: StateFlow<String?>
     suspend fun setFavourite(id: String, favourite: Boolean)
@@ -499,6 +575,9 @@ interface LibraryActions {
 
     /** Any app as a game (an emulator, a recomp, a port): its library id, or null when it can't be opened. */
     suspend fun addAppAsGame(packageName: String): String? = null
+
+    /** Takes an app pinned to Home ([addAppAsGame] made its row) back out: its row goes, or is removed as before. */
+    suspend fun unpinApp(id: String) {}
 
     /** The player's own name for a game, shown everywhere instead of the found one; blank or null: the found name again. */
     suspend fun setCustomTitle(id: String, title: String?)
@@ -514,6 +593,8 @@ interface LibraryActions {
     suspend fun clearDroidDeckFolder()
     suspend fun setRomsFolder(treeUri: String)
     suspend fun clearRomsFolder()
+    suspend fun addRomsFolder(treeUri: String)
+    suspend fun removeRomsFolder(treeUri: String)
 
     /** Keeps access to the picked library folder and gives every source without a folder its folder in it. */
     suspend fun setLibraryFolder(treeUri: String): LibraryFolderSetup
@@ -670,7 +751,7 @@ object NoOwnWallpapers : OwnWallpapers {
     override suspend fun clearFolder() = Unit
 }
 
-enum class SpotlightOrder(val label: String) { LAST_PLAYED("Last played"), NAME("Name"), MOST_PLAYED("Most played") }
+enum class SpotlightOrder(val label: String) { LAST_PLAYED("Last played"), NAME("Name"), MOST_PLAYED("Most played"), RECENTLY_ADDED("Recently added") }
 
 enum class CollectionOrder(val label: String) {
     NAME("Name"),

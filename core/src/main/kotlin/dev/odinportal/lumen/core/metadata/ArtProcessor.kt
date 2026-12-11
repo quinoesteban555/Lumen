@@ -249,9 +249,12 @@ object ArtProcessor {
             val ok = bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, if (alpha) LOGO_QUALITY else LOSSY_QUALITY, out)
             if (!ok) throw IOException("WebP encoding failed for ${target.name}")
         }
-        if (!temp.renameTo(target)) {
+        // replacing the old file in one step (File.renameTo won't replace one everywhere: not on Windows, where tests run)
+        try {
+            java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING, java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+        } catch (e: Exception) {
             temp.delete()
-            throw IOException("Could not move ${target.name} into place")
+            throw IOException("Could not move ${target.name} into place", e)
         }
         return target.length()
     }

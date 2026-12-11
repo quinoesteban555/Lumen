@@ -15,6 +15,10 @@ import dev.odinportal.lumen.home.R
  */
 enum class LumenIcon(@DrawableRes val res: Int) {
     CAPTURES(R.drawable.ic_sym_photo_library),
+    TV(R.drawable.ic_sym_tv),
+    AIRPLANE(R.drawable.ic_sym_flight),
+    TIMER(R.drawable.ic_sym_timer),
+    VIBRATION(R.drawable.ic_sym_vibration),
     ACTIVITY(R.drawable.ic_sym_monitoring),
     ACHIEVEMENTS(R.drawable.ic_sym_trophy),
     SURPRISE(R.drawable.ic_sym_casino),
@@ -24,6 +28,7 @@ enum class LumenIcon(@DrawableRes val res: Int) {
     SORT(R.drawable.ic_sym_sort),
     THEME(R.drawable.ic_sym_palette),
     SETTINGS(R.drawable.ic_sym_settings),
+    BATTERY(R.drawable.ic_sym_battery_full),
     SOUND(R.drawable.ic_sym_volume_up),
     MUTED(R.drawable.ic_sym_volume_off),
     REFRESH(R.drawable.ic_sym_sync),

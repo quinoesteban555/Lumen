@@ -40,7 +40,7 @@ fun HomeLayoutPreview(mode: HomeMode, modifier: Modifier = Modifier) {
     Column(modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             Crossfade(mode, label = "layoutPreview") { shown ->
-                // the layout as it last looked on this Odin; its sketch until it has been used
+                // the layout as it last looked on this device; its sketch until it has been used
                 val picture = LayoutSnapshots.rememberPicture(shown)
                 if (picture != null) {
                     androidx.compose.foundation.Image(

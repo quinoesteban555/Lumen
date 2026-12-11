@@ -115,7 +115,7 @@ class OverlayLaunchCover(
     override suspend fun turnOn(): ServiceTurnOn {
         val gateway = privileged ?: return ServiceTurnOn.NO_BACKEND
         gateway.start()
-        // (the Shizuku backend waits for its own connection: the combined state is PServer's on the Odin)
+        // (the Shizuku backend waits for its own connection: the combined state is PServer's on the device)
         val result = gateway.enableOwnAccessibilityService()
         serviceMemory.recordRestore("${System.currentTimeMillis()} $result")
         if (result != AccessibilityEnableResult.Enabled && result != AccessibilityEnableResult.AlreadyOn) {
@@ -370,5 +370,5 @@ internal object WatchSettings {
     }
 
     /** The first that opens; a missing activity or Settings' permission check falls through to the next. */
-    fun open(context: Context): Boolean = intents(context).any { runCatching { context.startActivity(it) }.isSuccess }
+    fun open(context: Context): Boolean = intents(context).any { runCatching { context.startActivity(it, dev.odinportal.lumen.home.display.MainDisplayLaunch.options()) }.isSuccess }
 }

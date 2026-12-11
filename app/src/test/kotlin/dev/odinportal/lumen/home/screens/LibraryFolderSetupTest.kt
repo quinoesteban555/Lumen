@@ -134,7 +134,7 @@ class LibraryFolderSetupTest {
     fun anEmptyDroidDeckFolderSaysWhereItsExportIs() {
         start(installed = setOf(GameSource.DROIDDECK), steam = signedIn, prepare = { library.droidDeck.value = "$lumen/document/primary%3ADocuments%2FLumen%2Fdroiddeck" })
         press(KeyEvent.KEYCODE_BUTTON_L1)
-        compose.onNodeWithText("In DroidDeck, press Frontend files at the top of the Games page and choose Documents/Lumen/droiddeck.").assertExists()
+        compose.onNodeWithText("In DroidDeck's Games page, press the sync icon at the top right, then Sync all game files to folder, and pick Documents/Lumen/droiddeck.").assertExists()
         compose.onAllNodesWithText("Open DroidDeck").onFirst().assertExists()
     }
 

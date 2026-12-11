@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import dev.odinportal.lumen.home.sound.UiSounds
 import android.provider.Settings
 import android.view.Display
 import android.view.KeyEvent
@@ -56,6 +57,13 @@ class GameScreenService : AccessibilityService() {
     private var frameBusy = false
 
     private val gamePause: GamePause by lazy { LumenApp.graph(this).gamePause }
+    private val homeGuard: HomeButtonGuard by lazy { LumenApp.graph(this).homeGuard }
+
+    /** Whether the game was in front at the last look. */
+    private var guardGameInFront = false
+
+    /** What [homeGuard] was last told: the game or Lumen in front. */
+    private var guardOn = false
 
     /** GameNative's screens read for which games it has installed (passively, and the one-time scan). */
     private var eyes: GameNativeEyes? = null
@@ -70,23 +78,34 @@ class GameScreenService : AccessibilityService() {
         override fun isStream(): Boolean = gamePause.game?.freezable == false
 
         override fun front(): GameKeys.Front {
-            val top = frontPackage ?: topAppPackage()
+            val top = currentTop()
             return when (top) {
                 gamePause.game?.packageName -> GameKeys.Front.GAME
                 packageName -> GameKeys.Front.LUMEN
-                else -> GameKeys.Front.OTHER
+                // Lumen's screen showing is Lumen in front even before the windows say so (they lag a Home behind)
+                else -> if (lumenStarted) GameKeys.Front.LUMEN else GameKeys.Front.OTHER
             }
         }
 
         /** Selene's GoHomeFromGuide: Lumen comes forward through a crossfade from the game's picture, then the game pauses. */
         override fun enterLumen() {
-            // the guide fade pictures the screen: a quick panel just removed must be off it first
-            val sincePanel = SystemClock.uptimeMillis() - quickPanel.removedAt
-            if (sincePanel < PANEL_OFF_SCREEN_MS) main.postDelayed({ guideFade.enter() }, PANEL_OFF_SCREEN_MS - sincePanel) else guideFade.enter()
+            // the guide fade pictures the screen: a quick panel or the Home hint just removed must be off it first
+            // (the panel fades out; the hint goes at once, so it is off the screen within a couple of frames)
+            val now = SystemClock.uptimeMillis()
+            val wait = maxOf(OVERLAY_OFF_SCREEN_MS - (now - quickPanel.removedAt), HINT_OFF_SCREEN_MS - (now - toast.hintRemovedAt))
+            if (wait > 0) main.postDelayed({ guideFade.enter() }, wait) else guideFade.enter()
             gamePause.pause()
         }
 
         override fun requestResume() = gamePause.requestResume()
+
+        override fun swallowsSingleHome(): Boolean = homeGuard.active
+
+        override fun singleHomeSwallowed() {
+            toast.show("Press Home twice to go home", ok = true, hint = true)
+        }
+
+        override fun dismissHomeHint() = toast.removeHint()
 
         override fun sendSystemHome() {
             gamePause.homeSentToSystem()
@@ -96,7 +115,17 @@ class GameScreenService : AccessibilityService() {
         override fun openPanel(): Boolean {
             // a loading screen or closing screen is up: it has the keys
             if (keyHandler != null || GameScreenWatch.current != null) return false
-            return quickPanel.show(gamePause.game?.title)
+            return quickPanel.show(gamePause.game?.title, runCatching { gamePause.runningArt() }.getOrNull())
+                .also { perfOverlay.refreshVisibility() }
+        }
+
+        override fun openPanelOverLumen(): Boolean {
+            if (keyHandler != null || GameScreenWatch.current != null) return false
+            return quickPanel.show(null).also { perfOverlay.refreshVisibility() }
+        }
+
+        override fun lumenHome() {
+            performGlobalAction(GLOBAL_ACTION_HOME)
         }
 
         override fun schedule(delayMillis: Long) {
@@ -109,6 +138,8 @@ class GameScreenService : AccessibilityService() {
     private val keys: GameKeys = GameKeys(SystemClock::uptimeMillis, keyHost)
     private val keyTick: Runnable = Runnable { keys.tick() }
 
+    private val quickRoot: QuickRoot by lazy { LumenApp.graph(this).let { QuickRoot(it.mainScope, it.privilegedGateway) } }
+
     private val quickPanel: OverlayQuickPanel by lazy {
         val graph = LumenApp.graph(this)
         OverlayQuickPanel(
@@ -116,11 +147,35 @@ class GameScreenService : AccessibilityService() {
             scope = graph.mainScope,
             uiSettings = graph.uiSettings,
             swapConfirmBack = { graph.shellPreferences.swapConfirmBack.value },
-            controls = AndroidQuickControls(this),
+            controls = AndroidQuickControls(this, root = quickRoot),
             keys = keys,
-            onCloseGame = gamePause::requestClose,
-            onScreenshot = { quickScreenshot.take { quickPanel.removeNow(); toast.removeNow() } },
             playFigures = ::playFigures,
+            openGames = { gamePause.openGames() },
+            onSwitch = gamePause::requestSwitch,
+            sound = panelSounds::play,
+            lumen = AndroidQuickLumen(
+                this,
+                profiles = gameProfiles,
+                graph.mainScope,
+                graph.shellPreferences,
+                graph.uiSettings,
+                { transform -> graph.uiSettingsRepository.update(transform) },
+                power = object : AndroidQuickLumen.RootPower {
+                    override fun available() = quickRoot.available
+                    override fun restart() = quickRoot.reboot()
+                    override fun shutdown() = quickRoot.shutdown()
+                },
+            ),
+        )
+    }
+
+    private val panelSounds: UiSounds by lazy {
+        val graph = LumenApp.graph(this)
+        UiSounds(
+            player = graph.soundPlayer,
+            enabled = { graph.shellPreferences.interfaceSounds.value },
+            volumePercent = { graph.shellPreferences.soundVolume.value },
+            clock = SystemClock::uptimeMillis,
         )
     }
 
@@ -190,9 +245,11 @@ class GameScreenService : AccessibilityService() {
         gamePause.serviceWatching = true
         ServiceMemory(this).seenOn()
         gamePause.onChanged = { main.post { connected?.updatePauseKeys() } }
-        gamePause.isGameInFront = { connected?.let { service -> (service.frontPackage ?: service.topAppPackage()) == gamePause.game?.packageName } == true }
+        gamePause.isGameInFront = { connected?.let { service -> service.currentTop() == gamePause.game?.packageName } == true }
         updatePauseKeys()
         applyKeyFilter()
+        perfOverlay.start()
+        gameProfiles.recover(gamePlaying = gamePause.game != null)
     }
 
     /**
@@ -212,6 +269,7 @@ class GameScreenService : AccessibilityService() {
         main.removeCallbacks(keyTick)
         quickPanel.removeNow()
         toast.removeNow()
+        perfOverlay.stop()
         if (connected === this) {
             connected = null
             connectedState.value = false
@@ -287,8 +345,10 @@ class GameScreenService : AccessibilityService() {
 
                 override fun onFailure(errorCode: Int) {
                     frameBusy = false
-                    // A secure window can't be looked at: its being up and ready is all there is to go on.
-                    if (GameScreenWatch.current === watch) watch.frame(null as Boolean?)
+                    // A secure window can't be looked at: its being up and ready is all there is to go on. Any other
+                    // failure is passing (the window mid-transition while the screen rotates, a request too soon): the
+                    // next look asks again, and the rule's ready cap still lifts the cover in the end.
+                    if (GameScreenWatch.current === watch && FrameFailure.isSecureWindow(errorCode)) watch.frame(null as Boolean?)
                 }
             },
         )
@@ -373,17 +433,22 @@ class GameScreenService : AccessibilityService() {
         val paused = gamePause.paused.value
         if (!paused) lumenSeenWhilePaused = false
         if (game != null) {
-            val top = frontPackage ?: topAppPackage()
+            val top = currentTop()
             // the quick panel is the game's: anything else coming to the front (recents, a notification) removes it
-            if (quickPanel.isShown && top != game.packageName && top != null) quickPanel.removeNow()
+            // (one opened over Lumen belongs with Lumen in front)
+            val panelHome = if (keys.panelOverLumen) packageName else game.packageName
+            if (quickPanel.isShown && top != panelHome && top != null) quickPanel.removeNow()
             if (top != lastTop) {
                 // the game's play time counts only while it is in front, however it got there or left
                 if (top == game.packageName) gamePause.frontChanged(true) else if (lastTop == game.packageName) gamePause.frontChanged(false)
+                guardFront(top == game.packageName)
+                if (top == game.packageName) quickPanel.warm()
                 // how the game left the front: straight to Lumen (it may have closed itself) or to another app
                 if (top != null && top != game.packageName) gamePause.otherInFront(isLumen = top == packageName)
                 lastTop = top
             }
             if (top == packageName) guideFade.lumenInFront()
+            if (top == game.packageName) guideFade.gameInFront(top)
             if (paused && top == packageName) lumenSeenWhilePaused = true
             if (paused && lumenSeenWhilePaused && top == game.packageName) {
                 // back in the game some other way (recents): a frozen game can't draw, so it is unfrozen at once
@@ -392,9 +457,12 @@ class GameScreenService : AccessibilityService() {
             }
         } else {
             lastTop = null
+            guardFront(false)
+            // the game ended: its profile, if one was in force, is undone
+            if (gameProfiles.gameId != null) gameProfiles.gameEnded()
             // a single Home still waiting out the double-press window is the player's: it is never swallowed
             keys.gameGone()
-            if (quickPanel.isShown) quickPanel.removeNow()
+            if (quickPanel.isShown && !(keys.panelOverLumen && currentTop().let { it == packageName || it == null })) quickPanel.removeNow()
         }
         applyKeyFilter()
     }
@@ -404,7 +472,8 @@ class GameScreenService : AccessibilityService() {
      * and a stale decision sent the second double-Home to the system home.
      */
     private fun applyKeyFilter() {
-        filterKeys(keyHandler != null || gamePause.game != null)
+        // and with Lumen in front, for Home held there (Quick settings over Lumen); Home never reaches an app otherwise
+        filterKeys(keyHandler != null || gamePause.game != null || lumenStarted || currentTop() == packageName)
     }
 
     /** Keys pass through Lumen only while a cover is up or a game Lumen started is open. */
@@ -425,6 +494,43 @@ class GameScreenService : AccessibilityService() {
         refreshWindows()
         val top = windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION } ?: return null
         return windowPackages[top.id] ?: top.root?.packageName?.toString()
+    }
+
+    /**
+     * The app in front. Its own activity events say it best, but a game brought back by moving its task (a Quick Resume,
+     * Switch to) may send none (Peanuts doesn't), leaving Lumen's own last event standing while the game is up: then Home
+     * held opened no panel and double-Home paused nothing. When the events still name Lumen, the window list, asked
+     * afresh, has the last word.
+     */
+    internal fun currentTop(): String? = FrontApp.of(frontPackage, packageName, ::topAppPackage)
+
+    private val perfOverlay: PerfOverlay by lazy { PerfOverlay(this, LumenApp.graph(this).mainScope, LumenApp.graph(this).uiSettings, quickRoot) { quickPanel.isShown } }
+
+    private val gameProfiles: GameProfiles by lazy {
+        val graph = LumenApp.graph(this)
+        GameProfiles(getSharedPreferences(GameProfiles.PREFS, MODE_PRIVATE), graph.mainScope, graph.privilegedGateway) { profile ->
+            profile.performanceMode?.let(quickRoot::setPerformanceMode)
+            profile.fanMode?.let(quickRoot::setFanMode)
+            profile.refreshRate?.let(quickRoot::setRefreshRate)
+        }
+    }
+
+    private fun guardFront(inFront: Boolean) {
+        perfOverlay.gameInFront(inFront)
+        if (inFront) runCatching { gamePause.runningGameId() }.getOrNull()?.let(gameProfiles::gameStarted)
+        guardGameInFront = inFront
+        refreshGuard()
+    }
+
+    /**
+     * Lumen does the device's Home protection while the game or Lumen itself is in front: in Lumen the device's own one hid
+     * the first Home, so Quick settings took a press, then a hold (user, 2026-12-10).
+     */
+    private fun refreshGuard() {
+        val on = guardGameInFront || lumenStarted
+        if (on == guardOn) return
+        guardOn = on
+        homeGuard.gameInFront(on)
     }
 
     /** An activity's window coming to the front names its app; a dialog, popup or overlay doesn't. */
@@ -481,6 +587,37 @@ class GameScreenService : AccessibilityService() {
         }
 
         fun isConnected(): Boolean = connected != null
+
+        /**
+         * Lumen's window has drawn after coming to the front: the guide fade starts at once. (Waiting for the window
+         * change event instead left the fade on its fallback timer, most of a second: user, 2026-12-10, "not instant".)
+         */
+        internal fun lumenDrawn() {
+            connected?.guideFade?.lumenInFront()
+        }
+
+        /** Back to the game through the soft dissolve ([GuideFade.leave]); without the service, [start] at once. */
+        internal fun dissolveIntoGame(packageName: String, start: (quiet: Boolean) -> Unit) {
+            val service = connected ?: return start(false)
+            service.main.post { service.guideFade.leave(packageName, start) }
+        }
+
+        /**
+         * Lumen's screen is visible (started) or not: Home is filtered from then on, so the first Home held in Lumen
+         * opens Quick settings. Waiting for the window change left the filter off until a Home press had come and gone
+         * (user, 2026-12-10: "i have to press once the home then hold").
+         */
+        @Volatile
+        internal var lumenStarted: Boolean = false
+            set(value) {
+                field = value
+                connected?.let { service ->
+                    service.main.post {
+                        service.applyKeyFilter()
+                        service.refreshGuard()
+                    }
+                }
+            }
 
         /** The running service, whose window manager may add an accessibility overlay that hides nothing from it. */
         internal fun service(): GameScreenService? = connected
@@ -588,7 +725,8 @@ class GameScreenService : AccessibilityService() {
         private const val LEAVE_BACK_MS = 250L
 
         /** A removed overlay window is off the screen within a few frames. */
-        private const val PANEL_OFF_SCREEN_MS = 80L
+        private const val OVERLAY_OFF_SCREEN_MS = 80L
+        private const val HINT_OFF_SCREEN_MS = 34L
 
         /** Android allows a few screenshots a second; one look per [FRAME_EVERY_MS] while the game is loading. */
         private const val FRAME_EVERY_MS = 400L
@@ -716,4 +854,16 @@ class GameScreenWatch private constructor(
         private const val FULL_SHARE = 0.8
         private const val PROGRESS_BAR = "android.widget.ProgressBar"
     }
+}
+
+/** Why a window screenshot failed, as the launch cover reads it. */
+internal object FrameFailure {
+    /** Only a secure window can never be looked at; every other failure is worth asking again. */
+    fun isSecureWindow(errorCode: Int): Boolean = errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW
+}
+
+/** Which app is in front, from the apps' own activity events and, when those still name Lumen, the window list. */
+internal object FrontApp {
+    fun of(fromEvents: String?, lumen: String, fromWindows: () -> String?): String? =
+        if (fromEvents != null && fromEvents != lumen) fromEvents else fromWindows() ?: fromEvents
 }

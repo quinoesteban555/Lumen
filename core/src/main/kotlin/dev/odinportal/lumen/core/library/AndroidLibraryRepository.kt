@@ -33,7 +33,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class SourceRefreshResult(val source: GameSource, val gameCount: Int, val error: String?)
+/** [folderProblem]: the source's folder is readable but looks like the wrong one ([LibrarySource.folderProblem]). */
+data class SourceRefreshResult(val source: GameSource, val gameCount: Int, val error: String?, val folderProblem: String? = null)
 
 /** [error] is set when the refresh itself failed before every source was handled. */
 data class RefreshReport(
@@ -66,7 +67,7 @@ class AndroidLibraryRepository(
         GameNativeSource(context, { settings.currentAppPreferences().gameNativeTreeUri }, ownedSteamGames, familySteamGames, gameNativeInstalls),
         MoonlightSource(context),
         DroidDeckSource(context, { settings.currentAppPreferences().droidDeckTreeUri }, ownedSteamGames),
-        EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUri },
+        EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUris },
     )
     private val refreshMutex = Mutex()
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
@@ -179,6 +180,25 @@ class AndroidLibraryRepository(
     suspend fun setRomsFolder(uri: Uri) = setFolder(uri, { it.romsTreeUri }, settings::setRomsTreeUri)
 
     suspend fun clearRomsFolder() = clearFolder({ it.romsTreeUri }, settings::setRomsTreeUri)
+
+    /** Another folder read for ROMs beside the ROMs folder, picked with `ACTION_OPEN_DOCUMENT_TREE`. Rescans. */
+    suspend fun addRomsFolder(uri: Uri) {
+        withContext(ioDispatcher) {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val location = uri.toString()
+            if (location != settings.currentAppPreferences().romsTreeUri) settings.updateExtraRomsTreeUris { (it + location).distinct() }
+        }
+        refresh()
+    }
+
+    /** [location], one of the folders added with [addRomsFolder], no longer read. Rescans. */
+    suspend fun removeRomsFolder(location: String) {
+        withContext(ioDispatcher) {
+            settings.updateExtraRomsTreeUris { it - location }
+            releaseReadGrantIfUnused(Uri.parse(location))
+        }
+        refresh()
+    }
 
     private suspend fun setFolder(uri: Uri, current: (AppPreferences) -> String?, save: suspend (String?) -> Unit) {
         withContext(ioDispatcher) {
@@ -412,6 +432,16 @@ class AndroidLibraryRepository(
         }
     }
 
+    /**
+     * An app pinned to Home taken back out: the row [addAndroidApp] made goes; a row a scan found (a game removed before it
+     * was pinned) is removed again instead, so a rescan doesn't bring it back.
+     */
+    suspend fun unpinAndroidApp(id: String) {
+        withContext(ioDispatcher) {
+            if (gameDao.deleteManual(id) == 0) gameDao.setRemoved(id, true)
+        }
+    }
+
     override val moonlightInstalled: Boolean
         get() = Integrations.isInstalled(context.packageManager, Integrations.refreshMoonlightClient(context.packageManager))
 
@@ -560,7 +590,7 @@ class AndroidLibraryRepository(
         val games = if (source.source == GameSource.MOONLIGHT && providerInstalled) (importedHostGames() + discovered).distinctBy { it.id } else discovered
         val now = clock()
         gameDao.replaceDiscovered(source.source.name, games.map { it.toRow(now) }, providerInstalled)
-        return SourceRefreshResult(source.source, discovered.size, null)
+        return SourceRefreshResult(source.source, discovered.size, null, source.folderProblem)
     }
 
     /**
@@ -569,7 +599,7 @@ class AndroidLibraryRepository(
      */
     private suspend fun releaseReadGrantIfUnused(uri: Uri) {
         val prefs = settings.currentAppPreferences()
-        val locations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.wallpapersTreeUri, prefs.romsTreeUri, prefs.libraryTreeUri)
+        val locations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.wallpapersTreeUri, prefs.libraryTreeUri) + prefs.romsTreeUris
         if (locations.none { SafLocation.sameGrant(it, uri.toString()) }) releaseGrant(SafLocation.grantUri(uri))
     }
 

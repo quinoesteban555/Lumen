@@ -24,7 +24,7 @@ class SteamCopiesTest {
 
         assertEquals(
             listOf("droiddeck:STEAM:620", "gamenative:STEAM:730", "droiddeck:EPIC:42", "g1"),
-            oneCopyPerSteamGame(games).map { it.entry.id },
+            oneCopyPerGame(games).map { it.entry.id },
         )
     }
 
@@ -35,7 +35,7 @@ class SteamCopiesTest {
             view("gamenative:STEAM:620", GameSource.GAMENATIVE, InstallState.NOT_INSTALLED),
         )
 
-        assertEquals(listOf("gamenative:STEAM:620"), oneCopyPerSteamGame(games).map { it.entry.id })
+        assertEquals(listOf("gamenative:STEAM:620"), oneCopyPerGame(games).map { it.entry.id })
     }
 
     /** Hiding a Steam game hides its other source's copy too (device check 2026-12-05: Aimlabs stayed in All). */

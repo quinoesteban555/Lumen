@@ -26,12 +26,17 @@ data class AppPreferences(
     val wallpapersTreeUri: String? = null,
     /** Tree URI of the ROMs folder (a folder per system, ES-DE's layout), or null when none is chosen. */
     val romsTreeUri: String? = null,
+    /** More folders read for ROMs beside [romsTreeUri] (tree URIs, sorted). */
+    val extraRomsTreeUris: List<String> = emptyList(),
     /** Tree URI of Lumen's library folder (its gamenative, droiddeck and roms folders), or null before it's set up. */
     val libraryTreeUri: String? = null,
     val onboardingDone: Boolean = false,
     /** Folder grants Android still held were matched to the folders once ([dev.odinportal.lumen.core.library.LibraryFolders.adopt]). */
     val heldGrantsAdopted: Boolean = false,
-)
+) {
+    /** Every folder read for ROMs: the ROMs folder first, then the others. */
+    val romsTreeUris: List<String> get() = (listOfNotNull(romsTreeUri) + extraRomsTreeUris).distinct()
+}
 
 internal val Context.lumenPreferences: DataStore<Preferences> by preferencesDataStore(
     name = "lumen_settings",
@@ -57,6 +62,8 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             val next = transform(prefs.toEmulatorChoices())
             prefs[Keys.EMULATOR_SYSTEMS] = EmulatorChoices.encode(next.systems)
             prefs[Keys.EMULATOR_GAMES] = EmulatorChoices.encode(next.games)
+            prefs[Keys.EMULATOR_CUSTOM] = EmulatorChoices.encodeCustom(next.custom)
+            prefs[Keys.PC_RUNNER_GAMES] = EmulatorChoices.encode(next.runners)
         }
     }
 
@@ -82,6 +89,13 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
     suspend fun setRomsTreeUri(uri: String?) {
         store.edit { prefs ->
             if (uri == null) prefs.remove(Keys.ROMS_TREE_URI) else prefs[Keys.ROMS_TREE_URI] = uri
+        }
+    }
+
+    suspend fun updateExtraRomsTreeUris(transform: (List<String>) -> List<String>) {
+        store.edit { prefs ->
+            val next = transform(prefs[Keys.EXTRA_ROMS_TREE_URIS].orEmpty().sorted()).toSet()
+            if (next.isEmpty()) prefs.remove(Keys.EXTRA_ROMS_TREE_URIS) else prefs[Keys.EXTRA_ROMS_TREE_URIS] = next
         }
     }
 
@@ -126,6 +140,11 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             oledBlack = this[Keys.OLED_BLACK] ?: defaults.oledBlack,
             highContrast = this[Keys.HIGH_CONTRAST] ?: defaults.highContrast,
             batteryPercent = this[Keys.BATTERY_PERCENT] ?: defaults.batteryPercent,
+            topBarClock = this[Keys.TOP_BAR_CLOCK] ?: defaults.topBarClock,
+            topBarBattery = this[Keys.TOP_BAR_BATTERY] ?: defaults.topBarBattery,
+            stickLightFade = this[Keys.STICK_LIGHT_FADE] ?: defaults.stickLightFade,
+            stickLightWakeDelayMs = this[Keys.STICK_LIGHT_DELAY] ?: defaults.stickLightWakeDelayMs,
+            sourceLogos = this[Keys.SOURCE_LOGOS]?.let { runCatching { SourceLogos.valueOf(it) }.getOrNull() } ?: defaults.sourceLogos,
             parallax = this[Keys.PARALLAX] ?: defaults.parallax,
             parallaxStrength = enumOrDefault(this[Keys.PARALLAX_STRENGTH], defaults.parallaxStrength),
             clock24Hour = this[Keys.CLOCK_24_HOUR],
@@ -137,6 +156,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             homeBackground = enumOrDefault(this[Keys.HOME_BACKGROUND], defaults.homeBackground),
             shuffleWallpapers = this[Keys.SHUFFLE_WALLPAPERS] ?: defaults.shuffleWallpapers,
             startUpSound = this[Keys.START_UP_SOUND] ?: defaults.startUpSound,
+            playTrailers = this[Keys.PLAY_TRAILERS] ?: defaults.playTrailers,
             spotlight = toSpotlightSettings(),
             library = toLibrarySettings(),
             gameLibrary = toGameLibrarySettings(),
@@ -144,6 +164,10 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
             notifications = toNotificationSettings(),
             steamAutoSync = this[Keys.STEAM_AUTO_SYNC] ?: defaults.steamAutoSync,
             storeHideOwned = this[Keys.STORE_HIDE_OWNED] ?: defaults.storeHideOwned,
+            hideNotInstalled = this[Keys.HIDE_NOT_INSTALLED] ?: defaults.hideNotInstalled,
+            autoPlatforms = this[Keys.AUTO_PLATFORMS] ?: defaults.autoPlatforms,
+            secondScreen = this[Keys.SECOND_SCREEN] ?: defaults.secondScreen,
+            perfOverlay = (this[Keys.PERF_OVERLAY] ?: defaults.perfOverlay).coerceIn(0, 4),
             storeArtBackground = this[Keys.STORE_ART_BACKGROUND] ?: defaults.storeArtBackground,
         )
     }
@@ -214,6 +238,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         droidDeckTreeUri = this[Keys.DROIDDECK_TREE_URI],
         wallpapersTreeUri = this[Keys.WALLPAPERS_TREE_URI],
         romsTreeUri = this[Keys.ROMS_TREE_URI],
+        extraRomsTreeUris = this[Keys.EXTRA_ROMS_TREE_URIS].orEmpty().sorted(),
         libraryTreeUri = this[Keys.LIBRARY_TREE_URI],
         onboardingDone = this[Keys.ONBOARDING_DONE] ?: false,
         heldGrantsAdopted = this[Keys.HELD_GRANTS_ADOPTED] ?: false,
@@ -222,6 +247,8 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
     private fun Preferences.toEmulatorChoices() = EmulatorChoices(
         systems = EmulatorChoices.decode(this[Keys.EMULATOR_SYSTEMS]),
         games = EmulatorChoices.decode(this[Keys.EMULATOR_GAMES]),
+        custom = EmulatorChoices.decodeCustom(this[Keys.EMULATOR_CUSTOM]),
+        runners = EmulatorChoices.decode(this[Keys.PC_RUNNER_GAMES]),
     )
 
     private fun Preferences.toMediaDownloads(): MediaDownloads {
@@ -243,6 +270,11 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         this[Keys.OLED_BLACK] = settings.oledBlack
         this[Keys.HIGH_CONTRAST] = settings.highContrast
         this[Keys.BATTERY_PERCENT] = settings.batteryPercent
+        this[Keys.TOP_BAR_CLOCK] = settings.topBarClock
+        this[Keys.TOP_BAR_BATTERY] = settings.topBarBattery
+        this[Keys.SOURCE_LOGOS] = settings.sourceLogos.name
+        this[Keys.STICK_LIGHT_FADE] = settings.stickLightFade
+        this[Keys.STICK_LIGHT_DELAY] = settings.stickLightWakeDelayMs
         this[Keys.PARALLAX] = settings.parallax
         this[Keys.PARALLAX_STRENGTH] = settings.parallaxStrength.name
         settings.clock24Hour.let { if (it == null) remove(Keys.CLOCK_24_HOUR) else this[Keys.CLOCK_24_HOUR] = it }
@@ -253,6 +285,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         this[Keys.HOME_BACKGROUND] = settings.homeBackground.name
         this[Keys.SHUFFLE_WALLPAPERS] = settings.shuffleWallpapers
         this[Keys.START_UP_SOUND] = settings.startUpSound
+        this[Keys.PLAY_TRAILERS] = settings.playTrailers
         val spotlight = settings.spotlight
         this[Keys.CARD_CAPTURES] = spotlight.capturesCard
         this[Keys.CARD_ACTIVITY] = spotlight.activityCard
@@ -284,6 +317,10 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         this[Keys.ARTBOOK_SYSTEMS] = artBook.systems
         this[Keys.STEAM_AUTO_SYNC] = settings.steamAutoSync
         this[Keys.STORE_HIDE_OWNED] = settings.storeHideOwned
+        this[Keys.HIDE_NOT_INSTALLED] = settings.hideNotInstalled
+        this[Keys.AUTO_PLATFORMS] = settings.autoPlatforms
+        this[Keys.SECOND_SCREEN] = settings.secondScreen
+        this[Keys.PERF_OVERLAY] = settings.perfOverlay
         this[Keys.STORE_ART_BACKGROUND] = settings.storeArtBackground
         val notifications = settings.notifications
         this[Keys.SESSION_CARD] = notifications.sessionCard
@@ -304,6 +341,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val SHUFFLE_WALLPAPERS = booleanPreferencesKey("shuffle_wallpapers")
         val WALLPAPERS_TREE_URI = stringPreferencesKey("wallpapers_tree_uri")
         val ROMS_TREE_URI = stringPreferencesKey("roms_tree_uri")
+        val EXTRA_ROMS_TREE_URIS = stringSetPreferencesKey("extra_roms_tree_uris")
         val LIBRARY_TREE_URI = stringPreferencesKey("library_tree_uri")
         val HELD_GRANTS_ADOPTED = booleanPreferencesKey("held_grants_adopted")
         val TEXT_SIZE = stringPreferencesKey("text_size")
@@ -311,6 +349,11 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val OLED_BLACK = booleanPreferencesKey("oled_black")
         val HIGH_CONTRAST = booleanPreferencesKey("high_contrast")
         val BATTERY_PERCENT = booleanPreferencesKey("battery_percent")
+        val TOP_BAR_CLOCK = booleanPreferencesKey("top_bar_clock")
+        val TOP_BAR_BATTERY = booleanPreferencesKey("top_bar_battery")
+        val SOURCE_LOGOS = stringPreferencesKey("source_logos")
+        val STICK_LIGHT_FADE = booleanPreferencesKey("stick_light_fade")
+        val STICK_LIGHT_DELAY = intPreferencesKey("stick_light_delay_ms")
         val PARALLAX = booleanPreferencesKey("parallax")
         val PARALLAX_STRENGTH = stringPreferencesKey("parallax_strength")
         val CLOCK_24_HOUR = booleanPreferencesKey("clock_24_hour")
@@ -328,6 +371,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val MEDIA_PAUSED = booleanPreferencesKey("media_paused")
         val MEDIA_INSTALLED_ONLY = booleanPreferencesKey("media_installed_only")
         val START_UP_SOUND = booleanPreferencesKey("start_up_sound")
+        val PLAY_TRAILERS = booleanPreferencesKey("play_trailers")
         val CARD_CAPTURES = booleanPreferencesKey("spotlight_card_captures")
         val CARD_ACTIVITY = booleanPreferencesKey("spotlight_card_activity")
         val CARD_SURPRISE = booleanPreferencesKey("spotlight_card_surprise")
@@ -357,6 +401,10 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val ARTBOOK_SYSTEMS = booleanPreferencesKey("artbook_systems")
         val STEAM_AUTO_SYNC = booleanPreferencesKey("steam_auto_sync")
         val STORE_HIDE_OWNED = booleanPreferencesKey("store_hide_owned")
+        val HIDE_NOT_INSTALLED = booleanPreferencesKey("hide_not_installed")
+        val AUTO_PLATFORMS = booleanPreferencesKey("auto_platforms")
+        val SECOND_SCREEN = booleanPreferencesKey("second_screen")
+        val PERF_OVERLAY = intPreferencesKey("perf_overlay")
         // "_v2": off became the default, the theme's wallpaper behind the Store (user 2026-12-07); the old key held on for everyone
         val STORE_ART_BACKGROUND = booleanPreferencesKey("store_art_background_v2")
         val SESSION_CARD = booleanPreferencesKey("notify_session_card")
@@ -366,5 +414,7 @@ class DataStoreUiSettingsRepository(private val context: Context) : UiSettingsRe
         val UPDATE_CHECKS = booleanPreferencesKey("notify_update_checks")
         val EMULATOR_SYSTEMS = stringSetPreferencesKey("emulator_systems")
         val EMULATOR_GAMES = stringSetPreferencesKey("emulator_games")
+        val EMULATOR_CUSTOM = stringSetPreferencesKey("emulator_custom")
+        val PC_RUNNER_GAMES = stringSetPreferencesKey("pc_runner_games")
     }
 }

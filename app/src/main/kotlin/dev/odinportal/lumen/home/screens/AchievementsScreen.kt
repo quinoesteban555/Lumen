@@ -180,7 +180,9 @@ fun AchievementsScreen(controller: ShellController, entry: BackStackEntry, gameI
             val result = deps.retro.progress(rom)
             raMatch = result?.match
             if (result == null) AchievementsLoad.RaNoMatch else AchievementsLoad.Loaded(result.achievements)
-        } catch (e: IOException) {
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (e: Exception) {
             (load as? AchievementsLoad.Loaded) ?: AchievementsLoad.Failed(e.message ?: RetroAchievementsApi.UNREACHABLE)
         }
     }

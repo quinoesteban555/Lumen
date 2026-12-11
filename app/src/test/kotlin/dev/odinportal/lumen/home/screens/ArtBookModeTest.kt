@@ -791,7 +791,8 @@ class ArtBookModeTest {
         assertTrue("title at the top left: $title", title.top < screen.height * 0.3f && title.left < screen.width * 0.35f)
         assertTrue("title right of the spine", title.left > ArtBookListLayout(screen.width, screen.height).spineBox * 0.8f)
         val facts = compose.onNodeWithTag(ART_BOOK_FACTS_TAG).fetchSemanticsNode().boundsInRoot
-        assertTrue("facts right of the title: $facts", facts.left >= title.right && facts.top < screen.height * 0.3f)
+        // the title's figures and description under it, lined up with it (user, 2026-12-07 draft)
+        assertTrue("facts under the title: $facts, title $title", facts.top >= title.bottom && kotlin.math.abs(facts.left - title.left) < 2f)
         val trophies = compose.onNodeWithTag("achievements").fetchSemanticsNode().boundsInRoot
         assertTrue("achievements at the top right: $trophies", trophies.right > screen.width * 0.85f && trophies.top < screen.height * 0.3f)
         compose.onNodeWithTag(ART_BOOK_COUNT_TAG).assertExists()

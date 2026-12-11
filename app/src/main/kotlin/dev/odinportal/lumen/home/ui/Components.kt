@@ -42,6 +42,7 @@ import dev.odinportal.lumen.home.theme.LumenEasing
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.shadow.Shadow
@@ -75,6 +76,9 @@ data class ChromeState(
     val batterySaving: Boolean = false,
     /** The percentage inside the top bar's battery (Settings > Look > Battery percentage). */
     val batteryPercent: Boolean = true,
+    /** Settings > Theme and Display > Top bar > Clock and Battery. */
+    val clock: Boolean = true,
+    val battery: Boolean = true,
     /** Settings > Theme and Display > Parallax (and neither Reduce motion nor Battery saver on). */
     val parallax: Boolean = true,
     /** Settings > Theme and Display > Parallax strength, as a multiple of the medium movement. */
@@ -183,6 +187,15 @@ fun LText(
  * A button, after the PS5's (user, 2026-12-07): translucent glass at rest, solid ink with dark text when focused; pill-shaped,
  * no outline, no button letter inside (the hint bar shows the buttons).
  */
+/** A pill's label, trimmed to its glyph box so it sits dead-centre between the pill's top and bottom edges. */
+private fun TextStyle.pillCentered(): TextStyle = copy(
+    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+        androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center,
+        androidx.compose.ui.text.style.LineHeightStyle.Trim.Both,
+    ),
+    platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+)
+
 @Composable
 fun ActionPill(
     label: String,
@@ -228,7 +241,7 @@ fun ActionPill(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S10.su)) {
             leading?.invoke(textColor)
-            if (label.isNotEmpty()) LText(label, Lumen.typography.body, color = textColor)
+            if (label.isNotEmpty()) LText(label, Lumen.typography.body.pillCentered(), color = textColor)
         }
     }
 }
@@ -346,7 +359,7 @@ fun HintItem(action: InputAction, label: String, swapConfirmBack: Boolean, hold:
             // Play / Install / Resume keep the widest one's room, so the guide doesn't jump as a held direction runs
             // over installed and not-installed games (user 2026-12-07)
             Box(contentAlignment = Alignment.CenterStart) {
-                PLAY_LABELS.forEach { LText(it, Lumen.typography.label, Modifier.graphicsLayer { alpha = 0f }) }
+                PLAY_LABELS.forEach { LText(it, Lumen.typography.label, Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics {}) }
                 LText(label, Lumen.typography.label)
             }
         } else if (hold == null) {
@@ -436,10 +449,12 @@ fun HintBar(hintSet: HintSet?, modifier: Modifier = Modifier, extents: HintExten
     }
 }
 
+const val TOP_BAR_BATTERY_TAG = "top_bar_battery"
+
 /**
- * Top bar (110 su): battery left, the clock right in the same type, [center] centred on the screen (or in the free
- * space when it would collide), [beforeClock] (the signed-in profile's avatar) just left of the clock. Orbit layer, dims
- * at idle-calm.
+ * Top bar (110 su): battery left, the clock right in the same type (each can be turned off in Settings), [center] centred
+ * on the screen (or in the free space when it would collide), [beforeClock] (the signed-in profile's avatar) just left of
+ * the clock. Orbit layer, dims at idle-calm.
  */
 @Composable
 fun TopBar(modifier: Modifier = Modifier, beforeClock: @Composable () -> Unit = {}, center: @Composable () -> Unit = {}) {
@@ -454,17 +469,18 @@ fun TopBar(modifier: Modifier = Modifier, beforeClock: @Composable () -> Unit = 
     Layout(
         content = {
             Box {
-                val battery = if (chrome.idle.screenDimmed) null else LocalBattery.current?.value
+                val battery = if (chrome.idle.screenDimmed || !chrome.battery) null else LocalBattery.current?.value
                 if (battery != null) {
                     // iOS 27's battery: a solid pill, its level inside; green charging, yellow on battery saver, red when low
-                    PillBattery(battery.levelPercent, battery.charging, chrome.batterySaving, showPercent = chrome.batteryPercent, plugged = battery.plugged, passthrough = battery.passthrough)
+                    PillBattery(battery.levelPercent, battery.charging, chrome.batterySaving, showPercent = chrome.batteryPercent, Modifier.testTag(TOP_BAR_BATTERY_TAG), plugged = battery.plugged, passthrough = battery.passthrough)
                 }
             }
             Box { center() }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 beforeClock()
-                val clock = if (chrome.idle.screenDimmed) null else LocalClockText.current
-                if (clock != null) LText(clock.value, type.bodyLarge, color = colors.ink90)
+                val clock = if (chrome.idle.screenDimmed || !chrome.clock) null else LocalClockText.current
+                // the battery's bold rounded digits, a little larger (user, 2026-12-09: the clock read smaller than the battery's number)
+                if (clock != null) LText(clock.value, batteryTextStyle(Lumen.scale.sp(CLOCK_SP)), color = colors.ink90)
             }
         },
         modifier = modifier
@@ -603,8 +619,8 @@ fun SeleneActionPill(
             .tapAction(button, onTap = onTap)
             .background(buttonFill(colors, progress), shape)
             .semantics { selected = main }
-            .padding(start = if (glyph) 6.su else 24.su, top = 6.su, end = 24.su, bottom = 6.su)
-            .heightIn(min = 30.su),
+            .padding(start = if (glyph) 6.su else 24.su, top = 7.su, end = 24.su, bottom = 7.su)
+            .heightIn(min = 34.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (glyph) {
@@ -620,7 +636,53 @@ fun SeleneActionPill(
             }
             Spacer(Modifier.width(10.su))
         }
-        LText(label, type.chip, color = textColor)
+        LText(label, type.chip.pillCentered(), color = textColor)
     }
 }
 
+/**
+ * The running-game affordance for the non-Spotlight layouts (user, 2026-12-08: parity with Spotlight's pills): the
+ * Now Playing chip over a Resume (A, primary) and Close game (X) pill. Not focusable — the layout's tile/cover/panel
+ * keeps focus; the pills stand for the same buttons the hint bar shows, so A resumes and X closes the focused running
+ * game. [onResume] launches (resumes) it, [onClose] closes it.
+ */
+@Composable
+fun RunningGameActions(
+    onResume: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    /** True for a short info area (the Library grid's header): the chip and pills sit on one row instead of stacked. */
+    horizontal: Boolean = false,
+    /** Given (with [resumeKey]/[closeKey]) the pills become D-pad focusable, so Up lands on them (Shelf, Library grid). */
+    focus: ScreenFocus? = null,
+    resumeKey: String? = null,
+    closeKey: String? = null,
+    /** Manual-focus layouts (Art Book): which pill reads as focused — 0 Resume, 1 Close, -1 none (Resume shown primary). */
+    highlight: Int = -1,
+) {
+    val pills = @Composable {
+        if (focus != null && resumeKey != null && closeKey != null) {
+            ActionPill("Resume", focus, resumeKey, onResume, minWidthSu = 0f, heightSu = 44f, paddingSu = 28f)
+            ActionPill("Close game", focus, closeKey, onClose, minWidthSu = 0f, heightSu = 44f, paddingSu = 28f)
+        } else {
+            // Art Book: a pill reads as selected only once focus is on it (highlight 0 / 1), not while the card is focused (-1)
+            SeleneActionPill(InputAction.CONFIRM, "Resume", main = highlight == 0, onTap = onResume)
+            SeleneActionPill(InputAction.INFO, "Close game", main = highlight == 1, onTap = onClose)
+        }
+    }
+    if (horizontal) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S12.su)) {
+            NowPlayingChip()
+            pills()
+        }
+    } else {
+        Column(modifier) {
+            NowPlayingChip()
+            Spacer(Modifier.height(LumenSpacing.S14.su))
+            Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S12.su)) { pills() }
+        }
+    }
+}
+
+/** The top bar clock's size: the battery's digits are 21. */
+internal const val CLOCK_SP = 24f

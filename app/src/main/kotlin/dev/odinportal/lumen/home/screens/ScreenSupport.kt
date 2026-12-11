@@ -44,7 +44,9 @@ fun InitialFocus(focus: ScreenFocus, vararg keys: Any?, candidates: () -> List<S
     LaunchedEffect(focus, *keys) {
         withFrameNanos { }
         withFrameNanos { }
-        focus.ensureFocus(currentCandidates.value())
+        // left already (Back pressed within these frames): focus taken now would be stolen from the screen on top, and
+        // dropped again when this one goes, landing Android's focus on whatever it finds first there
+        if (focus.onTop) focus.ensureFocus(currentCandidates.value())
     }
 }
 

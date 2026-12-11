@@ -36,6 +36,7 @@ import dev.odinportal.lumen.home.screens.SpotlightCard
 import java.io.File
 import java.io.IOException
 import org.junit.After
+import org.junit.Before
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -60,6 +61,18 @@ class IdleFrameBudgetTest {
     private val idleScope = CoroutineScope(SupervisorJob() + StandardTestDispatcher(idleScheduler))
     private val idle = IdleController(idleScope, clock = { idleScheduler.currentTime })
     private lateinit var router: InputRouter
+
+    /**
+     * Every layout's preview already kept: a home without one draws the missing layout out of sight once it is still
+     * (Settings > Layout, user 2026-12-07), a one-time job that isn't the idle home this measures.
+     */
+    @Before
+    fun keepLayoutPreviews() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        for (mode in HomeMode.entries) {
+            dev.odinportal.lumen.home.ui.LayoutSnapshots.file(context, mode).apply { parentFile?.mkdirs() }.writeBytes(byteArrayOf(0))
+        }
+    }
 
     @After
     fun tearDown() {

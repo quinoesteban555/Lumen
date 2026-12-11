@@ -36,6 +36,9 @@ sealed interface SteamAccountState {
      * [gameCount] is null until the owned games were fetched once; [syncError] names the HTTP status/eresult of the last
      * failure. [signInAgain]: Steam no longer renews this sign-in (refused, or the sign-in ran out), so the player's data
      * can't be kept up to date until they sign in again. [signInByMillis]: the sign-in runs out soon, at this time.
+     * [familyGames]: how many games the player's Steam Family shares with them (null: none, or not fetched);
+     * [familyError]: why the family's games couldn't be fetched (they need the QR sign-in's token, a Web API key won't do).
+     * [ownProfile]: the signed-in profile's own account, not the one shared by everyone on this device.
      */
     data class SignedIn(
         val accountName: String?,
@@ -45,6 +48,9 @@ sealed interface SteamAccountState {
         val syncError: String? = null,
         val signInAgain: Boolean = false,
         val signInByMillis: Long? = null,
+        val familyGames: Int? = null,
+        val familyError: String? = null,
+        val ownProfile: Boolean = false,
     ) : SteamAccountState {
         val displayName: String get() = accountName ?: steamId
     }
@@ -57,6 +63,15 @@ interface SteamAccount {
 
     /** Starts a new QR sign-in, replacing any running one. */
     fun startQrSignIn()
+
+    /** A QR sign-in for the signed-in profile only ([forProfile]); others keep the device's shared account. */
+    fun startQrSignIn(forProfile: Boolean) = startQrSignIn()
+
+    /** The profile now signed in to Lumen (null: no profiles); its own Steam account, if it has one, is used. */
+    fun useProfile(id: String?) = Unit
+
+    /** Deletes the Steam sign-in and games of a removed profile. */
+    suspend fun forgetProfile(id: String) = Unit
 
     /** Stops polling and returns [qrState] to [SteamQrState.Idle]. */
     fun cancelQrSignIn()
@@ -260,6 +275,9 @@ class SteamAccountManager(
 
     @Volatile private var session: SteamSession? = null
 
+    /** Whether a sign-in is loaded; false until [awaitLoaded]. */
+    val hasSession: Boolean get() = session != null
+
     @Volatile private var owned: OwnedGamesSnapshot? = null
 
     /** The games the player's Steam Family shares (not their own), for this run; null until fetched. */
@@ -300,6 +318,9 @@ class SteamAccountManager(
             loaded.complete(Unit)
         }
     }
+
+    /** Returns once the saved sign-in was read. */
+    suspend fun awaitLoaded() = loaded.await()
 
     /**
      * The games the signed-in player's Steam Family shares with them, not owned by them: a game app (GameNative) may have
@@ -433,17 +454,26 @@ class SteamAccountManager(
         onLibraryChanged()
     }
 
-    /** The family's shared games, best effort: a failure leaves them out until the next sync. */
+    /**
+     * The family's shared games, best effort: a failure leaves them out until the next sync and says why in the account's
+     * state (GitHub #7: family games missing with no word from Lumen).
+     */
     private suspend fun fetchFamilyGames(start: SteamSession, notify: Boolean = true) {
         val shared = try {
             withToken(start) { client.familyGames(it, start.steamId) }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            val reason = when (e) {
+                is SignInNeeded, is RenewalPaused -> FAMILY_SIGN_IN_AGAIN
+                else -> FAMILY_NOT_FETCHED
+            }
+            updateSignedIn { it.copy(familyError = reason) }
             return
         }
         val changed = family?.second != shared
         family = start.steamId to shared
+        updateSignedIn { it.copy(familyGames = familyGamesNow().size.takeIf { count -> count > 0 }, familyError = null) }
         if (notify && changed && shared.isNotEmpty()) onLibraryChanged()
     }
 
@@ -587,6 +617,8 @@ class SteamAccountManager(
     }
 
     companion object {
+        const val FAMILY_SIGN_IN_AGAIN = "Sign in to Steam again to see your family's games."
+        const val FAMILY_NOT_FETCHED = "Steam didn't send your family's games. A tries again."
         const val SYNC_MAX_AGE_MS = 12L * 60 * 60 * 1000
         /** The access token is renewed when less than this is left of it. */
         const val REFRESH_MARGIN_MS = 60L * 60 * 1000

@@ -26,12 +26,14 @@ class UiSoundMappingTest {
     private fun FakeShell.takePlayed(): List<UiSound> = sounds.played.toList().also { sounds.played.clear() }
 
     @Test
-    fun panelsOpenWithOpenPanelAndOtherScreensWithConfirm() = runTest {
+    fun theGamePageOpensWithOpenPanelAndOtherScreensWithConfirm() = runTest {
         val (shell, controller) = shell()
         controller.navigate(Destination.Settings)
+        shell.now += 1_000
         controller.navigate(Destination.About)
+        shell.now += 1_000
         controller.navigate(Destination.Details("g1"))
-        assertEquals(listOf(UiSound.OPEN_PANEL, UiSound.CONFIRM, UiSound.OPEN_PANEL), shell.takePlayed())
+        assertEquals(listOf(UiSound.CONFIRM, UiSound.CONFIRM, UiSound.OPEN_PANEL), shell.takePlayed())
     }
 
     @Test
@@ -60,9 +62,9 @@ class UiSoundMappingTest {
         assertTrue("no GameReady without a launch", shell.takePlayed().isEmpty())
     }
 
-    /** Asleep (the screen off) downloads go on, with the Odin kept awake while they run; waking lets go (user, 2026-12-07). */
+    /** Asleep (the screen off) downloads go on, with the device kept awake while they run; waking lets go (user, 2026-12-07). */
     @Test
-    fun mediaDownloadsGoOnWhileTheOdinSleeps() = runTest {
+    fun mediaDownloadsGoOnWhileTheDeviceSleeps() = runTest {
         val (shell, controller) = shell()
         controller.onLumenResumed()
         shell.metadata.pausedChanges.clear()
@@ -78,7 +80,7 @@ class UiSoundMappingTest {
     }
 
     @Test
-    fun asleepWithNothingToDownloadTheOdinIsNotKeptAwake() = runTest {
+    fun asleepWithNothingToDownloadTheDeviceIsNotKeptAwake() = runTest {
         val (shell, controller) = shell()
         controller.onLumenResumed()
         shell.systemActions.screenIsOn = false

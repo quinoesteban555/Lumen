@@ -56,7 +56,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Activity at the Odin's 1920 x 1080 with real text measuring: no week chart, the focused game's panel clear of the
+ * Activity at the device's 1920 x 1080 with real text measuring: no week chart, the focused game's panel clear of the
  * numbers at the left and of the covers below whatever game is focused, its logo in place of its name when it has one.
  */
 @RunWith(RobolectricTestRunner::class)

@@ -47,7 +47,7 @@ class OverlayQuickPanelTest {
 
     @Test
     fun thePanelOpensInItsOwnWindowWithoutCrashing() {
-        // seen on the Odin (2026-12-06): "ViewTreeLifecycleOwner not found from OverlayQuickPanel$PanelRoot" as it opened
+        // seen on the device (2026-12-06): "ViewTreeLifecycleOwner not found from OverlayQuickPanel$PanelRoot" as it opened
         val service = Robolectric.buildService(BareService::class.java).create().get()
         val panel = OverlayQuickPanel(
             service = service,
@@ -56,7 +56,6 @@ class OverlayQuickPanelTest {
             swapConfirmBack = { false },
             controls = FakeQuickControls(),
             keys = GameKeys({ 0L }, NoHost),
-            onCloseGame = {},
         )
 
         assertTrue(panel.show("Desktop"))

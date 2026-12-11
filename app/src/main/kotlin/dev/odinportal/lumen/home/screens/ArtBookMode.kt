@@ -198,6 +198,8 @@ fun artBookSections(
     /** Settings > Home Screen > Art Book: a panel per game source, and per console. */
     sources: Boolean = true,
     systems: Boolean = true,
+    /** Apps pinned to Home: in All's panel, not a source's. */
+    pinnedApps: Set<String> = emptySet(),
 ): List<ArtBookSection> {
     if (games.isEmpty()) return emptyList()
     val used = HashSet<String>()
@@ -211,13 +213,13 @@ fun artBookSections(
         val sorted = collectionSorted(members, order).let { if (key == "recent") HomeFilter.RECENT.order(it) else it }
         out += ArtBookSection(ArtBookEntry(key, label, target, group, arts.firstOrNull(), source, arts.drop(1), asset), sorted)
     }
-    val all = oneCopyPerSteamGame(games)
+    val all = oneCopyPerGame(games)
     add("all", HomeFilter.ALL.label, ArtBookTarget(SourceTab.ALL.name, HomeFilter.ALL.key), ArtBookGroup.COLLECTIONS, all)
     add("favourites", HomeFilter.FAVOURITES.label, ArtBookTarget(SourceTab.ALL.name, HomeFilter.FAVOURITES.key), ArtBookGroup.COLLECTIONS, all.filter { HomeFilter.FAVOURITES.matches(it) })
     add("recent", HomeFilter.RECENT.label, ArtBookTarget(SourceTab.ALL.name, HomeFilter.RECENT.key), ArtBookGroup.COLLECTIONS, all.filter { HomeFilter.RECENT.matches(it) })
     for (tab in SourceTab.entries) {
         if (tab.source == null || !sources) continue
-        add("source:${tab.name}", tab.label, ArtBookTarget(tab.name, HomeFilter.ALL.key), ArtBookGroup.SOURCES, games.filter { tab.matches(it.entry) }, tab)
+        add("source:${tab.name}", tab.label, ArtBookTarget(tab.name, HomeFilter.ALL.key), ArtBookGroup.SOURCES, games.filter { tab.shows(it.entry, pinnedApps) }, tab)
     }
     for (system in if (systems) systemFilters(games.map { it.entry }) else emptyList()) {
         add(system.key, system.label, ArtBookTarget(SourceTab.EMULATION.name, system.key), ArtBookGroup.SYSTEMS, games.filter { system.matches(it) })
@@ -382,6 +384,7 @@ class ArtBookState(
         games: Map<String, List<GameView>> = emptyMap(),
         actions: ArtBookGameActions? = null,
         defaultOrder: CollectionOrder? = null,
+        isRunning: (GameView) -> Boolean = { false },
     ): Boolean {
         if (entries.isEmpty()) return false
         val sound = actions?.sound ?: {}
@@ -389,11 +392,19 @@ class ArtBookState(
             val key = selectedKey ?: return false
             // the sort menu takes everything while it is up (B closes it, not the list)
             if (this.games.menuOpen) return this.games.handle(action, isRepeat, key, this.games.shown(key, games[key].orEmpty()), actions)
+            val shownGames = this.games.shown(key, games[key].orEmpty())
+            val running = this.games.selected(key, shownGames)?.let(isRunning) == true
             return when (action) {
                 InputAction.BACK -> {
                     if (!isRepeat) {
-                        closeGames()
-                        actions.closed()
+                        // B on the running game's pills steps back to the card; otherwise it closes the list
+                        if (this.games.pillFocus != 0) {
+                            this.games.pillFocus = 0
+                            sound(UiSound.MOVE)
+                        } else {
+                            closeGames()
+                            actions.closed()
+                        }
                     }
                     true
                 }
@@ -407,7 +418,7 @@ class ArtBookState(
                 }
                 else -> {
                     val order = if (key == "recent") CollectionOrder.LAST_PLAYED else defaultOrder
-                    this.games.handle(action, isRepeat, key, this.games.shown(key, games[key].orEmpty()), actions, order)
+                    this.games.handle(action, isRepeat, key, shownGames, actions, order, running)
                 }
             }
         }

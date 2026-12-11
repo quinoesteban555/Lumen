@@ -54,7 +54,7 @@ class PlayFiguresTest {
 
     @Test
     fun thisWeekNeverExceedsAllPlayTime() {
-        val games = oneCopyPerSteamGame(library().map { GameView(it, null) })
+        val games = oneCopyPerGame(library().map { GameView(it, null) })
         val activity = PlayActivity.from(sessions, today, zone, shownGameIdFor(games))
         val stats = cardInfo(SpotlightCard.ACTIVITY, games, activity).stats.toMap()
 
@@ -68,7 +68,7 @@ class PlayFiguresTest {
 
     @Test
     fun allShowsBothCopiesHistoryInItsHeaderFiltersAndSorts() {
-        val games = oneCopyPerSteamGame(library().map { GameView(it, null) })
+        val games = oneCopyPerGame(library().map { GameView(it, null) })
         val portal = games.single { it.title == "Portal 2" }
         assertEquals("gamenative:STEAM:620", portal.id)
         assertEquals(at(11), portal.entry.lastPlayedAtMillis)

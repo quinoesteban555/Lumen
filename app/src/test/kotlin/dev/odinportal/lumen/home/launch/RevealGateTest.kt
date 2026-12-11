@@ -131,7 +131,7 @@ class RevealGateTest {
         assertEquals(Next.GAME, gate.frame(true, false))
     }
 
-    /** Measured on the Odin's stream of a Windows 11 desktop (dark taskbar) and of Detroit's loading screen. */
+    /** Measured on the device's stream of a Windows 11 desktop (dark taskbar) and of Detroit's loading screen. */
     @Test
     fun aDesktopsTaskbarIsToldFromAGamesPicture() {
         val edge = IntArray(64) { 23 }
