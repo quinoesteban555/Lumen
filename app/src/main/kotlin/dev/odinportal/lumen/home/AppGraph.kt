@@ -372,12 +372,12 @@ class AppGraph(private val app: Application) {
                     return romm.copyBios(folder)
                 }
                 override suspend fun syncPlay(now: Boolean) = rommPlay.sync(now)
-                override val saveFolder = rommSaves.folder
-                override fun lastSaveFolder(): String? = rommSaves.lastFolder()
-                override suspend fun setSaveSync(folder: String?) {
-                    if (folder == null) return rommSaves.turnOff()
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafSaveFolder.keep(app, folder) }
-                    rommSaves.turnOn(folder)
+                override val saveFolders = rommSaves.folders
+                override fun lastSaveFolder(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): String? = rommSaves.lastFolder(emulator)
+                override suspend fun setSaveSync(emulator: dev.odinportal.lumen.core.romm.SaveEmulator, folder: String?) {
+                    if (folder == null) return rommSaves.turnOff(emulator)
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafFileTree.keep(app, folder) }
+                    rommSaves.turnOn(emulator, folder)
                 }
                 override fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.covers(game)
                 override suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.beforeLaunch(game)

@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 import dev.odinportal.lumen.home.theme.SeleneWallpapers
 import dev.odinportal.lumen.home.update.UpdateStatus
 import dev.odinportal.lumen.core.library.SafLocation
+import dev.odinportal.lumen.core.romm.SaveEmulator
 import androidx.core.net.toUri
 import dev.odinportal.lumen.home.screens.treeFolderLabel
 import dev.odinportal.lumen.home.update.updateNotice
@@ -171,6 +172,7 @@ class ShellDependencies(
 /** RetroArch's system folder on internal storage, where its cores look for BIOS files: the picker opens there. */
 private const val RETROARCH_SYSTEM = "primary:RetroArch/system"
 private const val RETROARCH_SAVES = "primary:RetroArch/saves"
+private const val PPSSPP_FOLDER = "primary:PSP"
 
 /** What Get BIOS says after copying the server's BIOS files, and whether it went wrong. */
 internal fun biosNotice(copy: dev.odinportal.lumen.core.romm.BiosCopy): Pair<String, Boolean> = when {
@@ -2907,20 +2909,28 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
     }
 
-    /** Game sources > RomM > Sync saves: on picks RetroArch's saves folder (once); off keeps it for next time. */
-    fun toggleSaveSync() {
+    /**
+     * Game sources > RomM > Sync [emulator]: on picks the emulator's saves folder (once); off keeps it for next time.
+     * melonDS keeps saves beside the ROMs unless told otherwise, so its picker starts at the ROMs folder.
+     */
+    fun toggleSaveSync(emulator: SaveEmulator) {
         sounds.play(UiSound.CONFIRM)
-        if (deps.romm.saveFolder.value != null) {
-            deps.scope.launch { deps.romm.setSaveSync(null) }
-            showNotice("Save sync off", "", NoticeKind.DONE)
+        if (emulator in deps.romm.saveFolders.value) {
+            deps.scope.launch { deps.romm.setSaveSync(emulator, null) }
+            showNotice("${emulator.label} save sync off", "", NoticeKind.DONE)
             return
         }
-        val initial = deps.romm.lastSaveFolder()?.let(::pickerStart) ?: SafLocation.storageFolder(RETROARCH_SAVES).toString()
+        val suggested = when (emulator) {
+            SaveEmulator.RETROARCH -> SafLocation.storageFolder(RETROARCH_SAVES).toString()
+            SaveEmulator.PPSSPP -> SafLocation.storageFolder(PPSSPP_FOLDER).toString()
+            SaveEmulator.MELONDS -> deps.libraryActions.romsFolder.value?.let(::pickerStart)
+        }
+        val initial = deps.romm.lastSaveFolder(emulator)?.let(::pickerStart) ?: suggested
         pickFolder(initial, refresh = false, sound = false, successSound = false) { treeUri ->
             try {
-                deps.romm.setSaveSync(treeUri)
+                deps.romm.setSaveSync(emulator, treeUri)
                 sounds.play(UiSound.SUCCESS)
-                showNotice("Save sync on", "", NoticeKind.DONE)
+                showNotice("${emulator.label} save sync on", "", NoticeKind.DONE)
             } catch (e: SecurityException) {
                 sounds.play(UiSound.ALERT)
                 showNotice("Lumen can't save in that folder. Choose it again.", "", NoticeKind.ALERT)

@@ -26,7 +26,10 @@ class RomMSaveSyncTest {
     private val context = RuntimeEnvironment.getApplication()
     private val db = LumenDatabase.createInMemory(context)
     private val prefs = context.getSharedPreferences("romm_saves_test", Context.MODE_PRIVATE).apply { edit().clear().commit() }
-    private val folder = FakeFolder()
+    private val folder = FakeFolder("srm")
+    private val melonFolder = FakeFolder("sav")
+    private val pspTree = MemoryTree()
+    private val folders = mapOf(SaveEmulator.RETROARCH to folder, SaveEmulator.MELONDS to melonFolder, SaveEmulator.PPSSPP to PspSaveFolder(pspTree))
     private val server = FakeServer()
     private var now = 1_000L
 
@@ -35,7 +38,8 @@ class RomMSaveSyncTest {
         prefs = prefs,
         server = { "k" to server },
         romIdFor = { _, extras -> if (extras[Emulation.EXTRA_DOCUMENT_ID]?.endsWith("Zelda.gba") == true) 7 else null },
-        folderFor = { folder },
+        folderFor = { emulator, _ -> folders.getValue(emulator) },
+        discId = { "ULUS10041" },
         device = { _, _ -> "lumen-device" },
         clock = { now },
     )
@@ -48,7 +52,7 @@ class RomMSaveSyncTest {
     @After
     fun tearDown() = db.close()
 
-    private fun on() = sync.turnOn("content://saves")
+    private fun on() = sync.turnOn(SaveEmulator.RETROARCH, "content://saves")
 
     private fun record(localMd5: String?, serverId: Long?) = runBlocking { db.rommDao().upsertSaveSync(SaveSyncEntity(zelda.id, "k", localMd5, serverId, 0)) }
 
@@ -78,9 +82,9 @@ class RomMSaveSyncTest {
         on()
         assertTrue(sync.covers(zelda))
         assertFalse(sync.covers(zelda.copy(packageName = "me.magnum.melonds")))
-        sync.turnOff()
+        sync.turnOff(SaveEmulator.RETROARCH)
         assertFalse(sync.covers(zelda))
-        assertEquals("the folder is kept for next time", "content://saves", sync.lastFolder())
+        assertEquals("the folder is kept for next time", "content://saves", sync.lastFolder(SaveEmulator.RETROARCH))
     }
 
     @Test
@@ -159,13 +163,68 @@ class RomMSaveSyncTest {
         assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
     }
 
-    private inner class FakeFolder : SaveFolder {
+    @Test
+    fun eachEmulatorIsTurnedOnByItself() {
+        val melon = zelda.copy(packageName = "me.magnum.melondualds")
+        on()
+        assertFalse(sync.covers(melon))
+        sync.turnOn(SaveEmulator.MELONDS, "content://roms")
+        assertTrue(sync.covers(melon))
+        assertFalse(sync.covers(zelda.copy(packageName = "org.ppsspp.ppssppgold")))
+        sync.turnOff(SaveEmulator.RETROARCH)
+        assertTrue("turning RetroArch off leaves melonDS on", sync.covers(melon))
+        assertEquals(setOf(SaveEmulator.MELONDS), sync.folders.value.keys)
+    }
+
+    @Test
+    fun aMelonDsSaveGoesUpAsMelonDsAndRetroArchSavesAreNotItsOwn() = runBlocking {
+        val melon = zelda.copy(packageName = "me.magnum.melonds")
+        sync.turnOn(SaveEmulator.MELONDS, "content://roms")
+        serverSave(5, byteArrayOf(1), 100)
+        assertEquals("a RetroArch .srm isn't brought down for melonDS", SaveCheck.Ready(), sync.beforeLaunch(melon))
+        assertTrue(melonFolder.files.isEmpty())
+
+        melonFolder.files["Zelda.sav"] = byteArrayOf(4)
+        sync.afterPlay(listOf(melon))
+        assertEquals(listOf("melonds:Zelda.sav"), server.uploads.map { "${it.first}:${it.second}" })
+
+        melonFolder.files.clear()
+        assertEquals(SaveCheck.Ready(restored = true), sync.beforeLaunch(melon))
+        assertArrayEquals(byteArrayOf(4), melonFolder.files["Zelda.sav"])
+    }
+
+    @Test
+    fun aPpssppGamesSaveFoldersGoUpAsOneZipAndComeBack() = runBlocking {
+        val psp = zelda.copy(packageName = "org.ppsspp.ppsspp")
+        sync.turnOn(SaveEmulator.PPSSPP, "content://psp")
+        pspTree.put("PSP/SAVEDATA/ULUS10041DATA00/DATA.BIN", byteArrayOf(1, 2))
+        pspTree.put("PSP/SAVEDATA/ULUS10041DATA00/PARAM.SFO", byteArrayOf(3))
+        pspTree.put("PSP/SAVEDATA/ULES00001SAVE/DATA.BIN", byteArrayOf(9))
+        sync.afterPlay(listOf(psp))
+        assertEquals(listOf("ppsspp:ULUS10041.zip"), server.uploads.map { "${it.first}:${it.second}" })
+        val sent = server.saves.entries.single { it.key.fileName == "ULUS10041.zip" }.value
+        assertEquals(listOf("ULUS10041DATA00/DATA.BIN", "ULUS10041DATA00/PARAM.SFO"), unzipSave(sent).map { it.first })
+        sync.afterPlay(listOf(psp))
+        assertEquals("unchanged: not sent again", 1, server.uploads.size)
+
+        // on a device without it, the folders come back
+        pspTree.remove("PSP/SAVEDATA/ULUS10041DATA00/DATA.BIN")
+        pspTree.remove("PSP/SAVEDATA/ULUS10041DATA00/PARAM.SFO")
+        db.rommDao().forgetSaveSync("k")
+        assertEquals(SaveCheck.Ready(restored = true), sync.beforeLaunch(psp))
+        assertArrayEquals(byteArrayOf(1, 2), pspTree.files["PSP/SAVEDATA/ULUS10041DATA00/DATA.BIN"])
+        assertArrayEquals("another game's save is left alone", byteArrayOf(9), pspTree.files["PSP/SAVEDATA/ULES00001SAVE/DATA.BIN"])
+        sync.afterPlay(listOf(psp))
+        assertEquals("what came down isn't sent back", 1, server.uploads.size)
+    }
+
+    private inner class FakeFolder(private val extension: String) : SaveFolder {
         val files = LinkedHashMap<String, ByteArray>()
         val cores = mutableListOf<String>()
         val backups = mutableListOf<ByteArray>()
         var modified = 10L
 
-        override fun find(romBase: String): LocalSave? = files.entries.firstOrNull { it.key.substringAfterLast('/') == "$romBase.srm" }?.let { (path, bytes) ->
+        override fun find(name: String): LocalSave? = files.entries.firstOrNull { it.key.substringAfterLast('/') == "$name.$extension" }?.let { (path, bytes) ->
             LocalSave(path.substringBeforeLast('/', "").ifEmpty { null }, path.substringAfterLast('/'), modified, bytes)
         }
 
@@ -196,7 +255,7 @@ class RomMSaveSyncTest {
         override fun uploadSave(romId: Int, emulator: String, deviceId: String, fileName: String, bytes: ByteArray): RomMSave {
             uploads += emulator to fileName
             now += 1
-            return RomMSave(nextId++, romId, fileName, "srm", emulator, now, md5(bytes), bytes.size.toLong()).also { saves[it] = bytes }
+            return RomMSave(nextId++, romId, fileName, fileName.substringAfterLast('.'), emulator, now, md5(bytes), bytes.size.toLong()).also { saves[it] = bytes }
         }
 
         override fun version(): String = "5.4.1"

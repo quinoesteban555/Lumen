@@ -1,17 +1,14 @@
 package dev.odinportal.lumen.core.romm
 
 import android.content.Context
-import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
-import android.provider.DocumentsContract
 import dev.odinportal.lumen.core.db.RomMDao
 import dev.odinportal.lumen.core.db.SaveSyncEntity
 import dev.odinportal.lumen.core.diagnostics.LumenLog
 import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
-import dev.odinportal.lumen.core.library.SafLocation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -24,19 +21,37 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.security.MessageDigest
 
-/** A game's save on the device: in [folder] (a RetroArch core's save folder; null: the saves folder itself). */
+/** A game's save on the device: in [folder] (a folder in the saves folder, such as a RetroArch core's; null: the saves folder itself). */
 class LocalSave(val folder: String?, val name: String, val modifiedAt: Long, val bytes: ByteArray) {
     val md5: String = md5(bytes)
 }
 
 internal fun md5(bytes: ByteArray): String = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
 
+/** The emulators whose saves are synced, each with its own saves folder. [extension]: the save's type on the server. */
+enum class SaveEmulator(val label: String, internal val folderKey: String, internal val onKey: String, val extension: String, internal val serverName: String?) {
+    RETROARCH("RetroArch", "folder", "on", "srm", null),
+    PPSSPP("PPSSPP", "folder.ppsspp", "on.ppsspp", "zip", "ppsspp"),
+    MELONDS("melonDS", "folder.melonds", "on.melonds", "sav", "melonds"),
+    ;
+
+    companion object {
+        /** The emulator [packageName] is, if its saves can be synced. */
+        fun of(packageName: String): SaveEmulator? = when {
+            packageName.startsWith("com.retroarch") -> RETROARCH
+            packageName.startsWith("org.ppsspp.") -> PPSSPP
+            packageName.startsWith("me.magnum.melon") -> MELONDS
+            else -> null
+        }
+    }
+}
+
 /** An emulator's saves folder on the device. */
 interface SaveFolder {
-    /** The save of the game whose ROM is named [romBase] (without its type), in the folder or a core's folder in it. */
-    fun find(romBase: String): LocalSave?
+    /** The save of the game [name] (its ROM's name without the type, or PPSSPP's disc ID), in the folder or a folder in it. */
+    fun find(name: String): LocalSave?
 
-    /** The core folders in it. */
+    /** The folders in it (RetroArch's core folders). */
     fun folders(): List<String>
 
     /** Writes [bytes] as [name] in [folder] (null: the folder itself), replacing what was there. */
@@ -82,9 +97,9 @@ sealed interface SaveCheck {
 }
 
 /**
- * Save sync with the player's RomM server, off until the player turns it on and picks RetroArch's saves folder. Before
- * a RetroArch game starts, the server's save comes down if it's newer; after it was played, the device's goes up as a
- * new version (the server keeps the earlier ones). When both changed, the player chooses, and the device's copy that
+ * Save sync with the player's RomM server, off for each emulator until the player turns it on and picks its saves
+ * folder. Before a game starts, the server's save comes down if it's newer; after it was played, the device's goes up as
+ * a new version (the server keeps the earlier ones). When both changed, the player chooses, and the device's copy that
  * loses is kept in a backup folder. A save is never deleted.
  */
 class RomMSaveSync(
@@ -92,33 +107,42 @@ class RomMSaveSync(
     private val prefs: SharedPreferences,
     private val server: suspend () -> Pair<String, RomMSaveServer>?,
     private val romIdFor: (source: String, extras: Map<String, String>) -> Int?,
-    private val folderFor: (String) -> SaveFolder?,
+    private val folderFor: (SaveEmulator, String) -> SaveFolder?,
+    /** A PSP game's disc ID, read from its file ([PspDiscId]). */
+    private val discId: (GameEntry) -> String? = { null },
     /** This device's id on the server ([RomMPlaySync.deviceId]). */
     private val device: (key: String, api: RomMPlayServer) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Mutex()
-    private val mutable = MutableStateFlow(prefs.getString(FOLDER, null)?.takeIf { prefs.getBoolean(ON, false) })
+    private val mutable = MutableStateFlow(stored())
 
-    /** RetroArch's saves folder while save sync is on; null while it's off. */
-    val folder: StateFlow<String?> = mutable.asStateFlow()
+    private fun stored(): Map<SaveEmulator, String> =
+        SaveEmulator.entries.mapNotNull { e -> prefs.getString(e.folderKey, null)?.takeIf { prefs.getBoolean(e.onKey, false) }?.let { e to it } }.toMap()
 
-    /** The folder picked last time (to start the picker there), on or off. */
-    fun lastFolder(): String? = prefs.getString(FOLDER, null)
+    /** Each emulator's saves folder while its save sync is on. */
+    val folders: StateFlow<Map<SaveEmulator, String>> = mutable.asStateFlow()
 
-    fun turnOn(folder: String) {
-        prefs.edit().putString(FOLDER, folder).putBoolean(ON, true).apply()
-        mutable.value = folder
+    /** The folder picked last time for [emulator] (to start the picker there), on or off. */
+    fun lastFolder(emulator: SaveEmulator): String? = prefs.getString(emulator.folderKey, null)
+
+    @Synchronized
+    fun turnOn(emulator: SaveEmulator, folder: String) {
+        prefs.edit().putString(emulator.folderKey, folder).putBoolean(emulator.onKey, true).apply()
+        mutable.value = mutable.value + (emulator to folder)
     }
 
-    fun turnOff() {
-        prefs.edit().putBoolean(ON, false).apply()
-        mutable.value = null
+    @Synchronized
+    fun turnOff(emulator: SaveEmulator) {
+        prefs.edit().putBoolean(emulator.onKey, false).apply()
+        mutable.value = mutable.value - emulator
     }
 
-    /** Whether [game]'s saves are synced: save sync on, a RetroArch game from the ROMs folder. */
-    fun covers(game: GameEntry): Boolean =
-        folder.value != null && game.source == GameSource.EMULATION && game.packageName.startsWith("com.retroarch") && romBase(game) != null
+    /** Whether [game]'s saves are synced: a game from the ROMs folder, in an emulator whose save sync is on. */
+    fun covers(game: GameEntry): Boolean {
+        val emulator = SaveEmulator.of(game.packageName) ?: return false
+        return emulator in folders.value && game.source == GameSource.EMULATION && romBase(game) != null
+    }
 
     /** Before [game] starts: brings the server's save down if it changed and the device's didn't. */
     suspend fun beforeLaunch(game: GameEntry): SaveCheck = withContext(Dispatchers.IO) {
@@ -126,7 +150,7 @@ class RomMSaveSync(
             val ctx = target(game) ?: return@withLock SaveCheck.Ready()
             try {
                 val newest = newest(ctx)
-                val local = ctx.saves.find(ctx.romBase)
+                val local = ctx.saves.find(ctx.name)
                 val last = romm.saveSync(game.id, ctx.key)
                 when (SaveDecision.beforeLaunch(local?.md5, newest, last)) {
                     SaveStep.NONE -> SaveCheck.Ready()
@@ -155,7 +179,7 @@ class RomMSaveSync(
         lock.withLock {
             val ctx = target(game) ?: return@withLock null
             try {
-                val local = ctx.saves.find(ctx.romBase)
+                val local = ctx.saves.find(ctx.name)
                 if (keepDevice) {
                     if (local != null) upload(ctx, game, local)
                 } else {
@@ -176,7 +200,7 @@ class RomMSaveSync(
             for (game in games) {
                 val ctx = target(game) ?: continue
                 try {
-                    val local = ctx.saves.find(ctx.romBase) ?: continue
+                    val local = ctx.saves.find(ctx.name) ?: continue
                     if (SaveDecision.uploadAfterPlay(local.md5, romm.saveSync(game.id, ctx.key))) upload(ctx, game, local)
                 } catch (e: IOException) {
                     LumenLog.w(TAG, "Save not sent", e.message)
@@ -188,18 +212,23 @@ class RomMSaveSync(
     /** Forgets what was synced with the server [key], when the player forgets it. */
     suspend fun forget(key: String): Unit = withContext(Dispatchers.IO) { lock.withLock { romm.forgetSaveSync(key) } }
 
-    private class Target(val key: String, val api: RomMSaveServer, val romId: Int, val saves: SaveFolder, val romBase: String)
+    /** [name]: what the game's save is named after (its ROM's name, or PPSSPP's disc ID). */
+    private class Target(val key: String, val api: RomMSaveServer, val romId: Int, val saves: SaveFolder, val name: String, val emulator: SaveEmulator)
 
     private suspend fun target(game: GameEntry): Target? {
         if (!covers(game)) return null
-        val saves = folder.value?.let(folderFor) ?: return null
+        val emulator = SaveEmulator.of(game.packageName) ?: return null
+        val saves = folders.value[emulator]?.let { folderFor(emulator, it) } ?: return null
         val romId = romIdFor(game.source.name, game.launchExtras) ?: return null
+        val name = (if (emulator == SaveEmulator.PPSSPP) discId(game) else romBase(game)) ?: return null
         val (key, api) = server() ?: return null
-        return Target(key, api, romId, saves, romBase(game) ?: return null)
+        return Target(key, api, romId, saves, name, emulator)
     }
 
-    /** The server's newest RetroArch save of the game. */
-    private fun newest(ctx: Target): RomMSave? = ctx.api.saves(ctx.romId).filter { it.extension == SAVE_TYPE }.maxByOrNull { it.updatedAt }
+    /** The server's newest save of the game from this emulator. */
+    private fun newest(ctx: Target): RomMSave? = ctx.api.saves(ctx.romId)
+        .filter { it.extension.equals(ctx.emulator.extension, ignoreCase = true) && (ctx.emulator.serverName == null || it.emulator.equals(ctx.emulator.serverName, ignoreCase = true)) }
+        .maxByOrNull { it.updatedAt }
 
     private suspend fun download(ctx: Target, game: GameEntry, save: RomMSave, local: LocalSave?, backUp: Boolean) {
         val bytes = ctx.api.saveContent(save, MAX_SAVE_BYTES)
@@ -209,13 +238,14 @@ class RomMSaveSync(
         if (backUp && local != null) ctx.saves.backUp(local, clock())
         // where the device keeps it, else the core's folder the server names, else the saves folder itself
         val folder = local?.folder ?: save.emulator?.let { e -> ctx.saves.folders().firstOrNull { it.equals(e, ignoreCase = true) } }
-        ctx.saves.write(folder, local?.name ?: "${ctx.romBase}.$SAVE_TYPE", bytes)
-        record(game, ctx.key, md5(bytes), save.id)
+        ctx.saves.write(folder, local?.name ?: "${ctx.name}.${ctx.emulator.extension}", bytes)
+        // as the device now reads it (a PPSSPP zip is rebuilt from the files it wrote), so it doesn't look changed
+        record(game, ctx.key, ctx.saves.find(ctx.name)?.md5 ?: md5(bytes), save.id)
     }
 
     private suspend fun upload(ctx: Target, game: GameEntry, local: LocalSave) {
         val id = device(ctx.key, ctx.api)
-        val sent = ctx.api.uploadSave(ctx.romId, RomMApi.emulatorName(local.folder), id, local.name, local.bytes)
+        val sent = ctx.api.uploadSave(ctx.romId, ctx.emulator.serverName ?: RomMApi.emulatorName(local.folder), id, local.name, local.bytes)
         record(game, ctx.key, local.md5, sent.id)
     }
 
@@ -225,12 +255,9 @@ class RomMSaveSync(
     companion object {
         private const val TAG = "LumenRomM"
         const val PREFS = "romm_saves"
-        private const val FOLDER = "folder"
-        private const val ON = "on"
-        private const val SAVE_TYPE = "srm"
         const val MAX_SAVE_BYTES = 64 * 1024 * 1024
 
-        /** The ROM's name without its type, which RetroArch names its save after; null for a game without a file. */
+        /** The ROM's name without its type, which RetroArch and melonDS name saves after; null for a game without a file. */
         fun romBase(game: GameEntry): String? =
             game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]?.substringAfterLast(':')?.substringAfterLast('/')
                 ?.substringBeforeLast('.')?.takeIf { it.isNotBlank() }
@@ -243,106 +270,34 @@ class RomMSaveSync(
             clientVersion: String,
         ): RomMSaveSync {
             val playPrefs = context.getSharedPreferences(RomMPlaySync.PREFS, Context.MODE_PRIVATE)
+            val discIds = java.util.concurrent.ConcurrentHashMap<String, String>()
             return RomMSaveSync(
                 romm = database.rommDao(),
                 prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
                 server = { library.playServer() },
                 romIdFor = library::romIdFor,
-                folderFor = { SafSaveFolder.open(context, it) },
+                folderFor = { emulator, folder ->
+                    SafFileTree.open(context, folder)?.let { if (emulator == SaveEmulator.PPSSPP) PspSaveFolder(it) else FileSaveFolder(it, emulator.extension) }
+                },
+                discId = { game -> discIdOf(context, game, discIds) },
                 device = { key, api -> RomMPlaySync.deviceId(playPrefs, key, api, deviceName, clientVersion) },
             )
         }
-    }
-}
 
-/** A saves folder picked with the folder picker (RetroArch's `saves`), read and written through Android's documents. */
-class SafSaveFolder private constructor(private val context: Context, private val treeUri: Uri, private val rootId: String) : SaveFolder {
-    private val resolver = context.contentResolver
-
-    private class Child(val id: String, val name: String, val folder: Boolean, val modified: Long)
-
-    private fun children(parentId: String): List<Child> {
-        val uri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-        val columns = arrayOf(
-            DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-            DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-            DocumentsContract.Document.COLUMN_MIME_TYPE,
-            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-        )
-        return resolver.query(uri, columns, null, null, null)?.use { c ->
-            buildList {
-                while (c.moveToNext()) {
-                    add(Child(c.getString(0), c.getString(1), c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR, if (c.isNull(3)) 0L else c.getLong(3)))
+        private fun discIdOf(context: Context, game: GameEntry, cache: MutableMap<String, String>): String? {
+            val uri = game.launchExtras[Emulation.EXTRA_DOCUMENT_URI] ?: return null
+            cache[uri]?.let { return it }
+            val fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]) ?: return null
+            val id = try {
+                context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { fd ->
+                    java.io.FileInputStream(fd.fileDescriptor).channel.use { PspDiscId.of(fileName, PspDiscId.ChannelSource(it)) }
                 }
+            } catch (e: IOException) {
+                null
+            } catch (e: SecurityException) {
+                null
             }
-        }.orEmpty()
-    }
-
-    private fun read(id: String): ByteArray {
-        val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
-        return resolver.openInputStream(uri)?.use { input ->
-            val out = java.io.ByteArrayOutputStream()
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val n = input.read(buffer)
-                if (n < 0) break
-                out.write(buffer, 0, n)
-                if (out.size() > RomMSaveSync.MAX_SAVE_BYTES) throw IOException("The save is too big to sync.")
-            }
-            out.toByteArray()
-        } ?: throw IOException("Lumen can't read the saves folder. Choose it again in Game sources.")
-    }
-
-    override fun find(romBase: String): LocalSave? {
-        val name = "$romBase.srm"
-        val top = children(rootId)
-        // RetroArch keeps a save in its core's folder when it sorts saves, else in the folder itself; the newest wins
-        val found = top.filter { !it.folder && it.name.equals(name, ignoreCase = true) }.map { null as String? to it } +
-            top.filter { it.folder && it.name != BACKUP }.flatMap { dir ->
-                children(dir.id).filter { !it.folder && it.name.equals(name, ignoreCase = true) }.map { dir.name to it }
-            }
-        val (folder, file) = found.maxByOrNull { it.second.modified } ?: return null
-        return LocalSave(folder, file.name, file.modified, read(file.id))
-    }
-
-    override fun folders(): List<String> = children(rootId).filter { it.folder && it.name != BACKUP }.map { it.name }
-
-    override fun write(folder: String?, name: String, bytes: ByteArray) {
-        val parentId = folder?.let { f -> children(rootId).firstOrNull { it.folder && it.name == f }?.id } ?: rootId
-        val existing = children(parentId).firstOrNull { !it.folder && it.name.equals(name, ignoreCase = true) }
-        val uri = existing?.let { DocumentsContract.buildDocumentUriUsingTree(treeUri, it.id) }
-            ?: DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId), "application/octet-stream", name)
-            ?: throw IOException("Lumen can't save in the saves folder. Choose it again in Game sources.")
-        resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } ?: throw IOException("Lumen can't save in the saves folder. Choose it again in Game sources.")
-    }
-
-    override fun backUp(save: LocalSave, at: Long) {
-        val dir = children(rootId).firstOrNull { it.folder && it.name == BACKUP }?.id
-            ?: DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId), DocumentsContract.Document.MIME_TYPE_DIR, BACKUP)
-                ?.let(DocumentsContract::getDocumentId)
-            ?: throw IOException("Lumen can't save in the saves folder. Choose it again in Game sources.")
-        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", java.util.Locale.US).format(java.util.Date(at))
-        val name = "${save.name.substringBeforeLast('.')} ($stamp).${save.name.substringAfterLast('.', "srm")}"
-        val uri = DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, dir), "application/octet-stream", name)
-            ?: throw IOException("Lumen can't save in the saves folder. Choose it again in Game sources.")
-        resolver.openOutputStream(uri, "wt")?.use { it.write(save.bytes) } ?: throw IOException("Lumen can't keep a copy of the save.")
-    }
-
-    companion object {
-        /** The backup folder in the saves folder, for the device's copies the player chose not to keep. */
-        const val BACKUP = "Lumen backups"
-
-        /** The folder [folder] names, with a persisted read and write grant kept; null when Lumen has lost it. */
-        fun open(context: Context, folder: String): SafSaveFolder? {
-            val location = Uri.parse(folder)
-            val treeUri = SafLocation.grantUri(location)
-            if (context.contentResolver.persistedUriPermissions.none { it.uri == treeUri && it.isWritePermission }) return null
-            return SafSaveFolder(context, treeUri, SafLocation.documentId(location))
-        }
-
-        /** Keeps a read and write grant on [folder], picked with the folder picker. */
-        fun keep(context: Context, folder: String) {
-            context.contentResolver.takePersistableUriPermission(Uri.parse(folder), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+            return id?.also { cache[uri] = it }
         }
     }
 }
