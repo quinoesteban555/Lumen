@@ -70,6 +70,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
     val keyboardUp = fields.any { it.keyboardUp }
     val connected = state.address != null
     val enabled = state.enabled
@@ -105,9 +106,11 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     fun toggle() {
         if (busy) return
         busy = true
+        checking = !enabled
         controller.deps.scope.launch {
             controller.deps.romm.setEnabled(!enabled)
             busy = false
+            checking = false
             controller.sounds.play(UiSound.CONFIRM)
         }
     }
@@ -220,9 +223,9 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
             }
             Spacer(Modifier.height(LumenSpacing.S26.su))
             Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
-                ActionPill(if (busy) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
+                ActionPill(if (busy && !checking) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
                 if (connected) {
-                    ActionPill(if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
+                    ActionPill(if (checking) "Checking" else if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
                     ActionPill("Forget", focus, RomMKeys.DISCONNECT, ::disconnect)
                 }
             }

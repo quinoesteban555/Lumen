@@ -127,9 +127,11 @@ class RomMTest {
         restarted.discover(emptyMap())
         assertEquals(0, asked)
 
+        // turned on with the server down: it says so at once, not "Connected" (user, 2026-12-10)
         restarted.setEnabled(true)
-        restarted.discover(emptyMap())
         assertEquals("on again, the server is asked without signing in", 1, asked)
+        assertEquals("The server didn't answer.", restarted.state.value.error)
+        assertNull(restarted.state.value.games)
         assertTrue(store.load()!!.enabled)
     }
 

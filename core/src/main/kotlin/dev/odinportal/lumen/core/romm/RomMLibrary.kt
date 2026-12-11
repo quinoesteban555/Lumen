@@ -113,20 +113,33 @@ class RomMLibrary(
 
     /**
      * Turns the server off or back on, keeping its login: off, Lumen doesn't contact it and its games leave the library
-     * (games already downloaded stay in the ROMs folder); on, they come back without signing in again.
+     * (games already downloaded stay in the ROMs folder); on, they come back without signing in again. Turned on, the
+     * server is asked at once, so its status says whether it answers rather than "Connected" while it's down.
      */
-    suspend fun setEnabled(enabled: Boolean) {
+    suspend fun setEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
         current()
         val changed = lock.withLock {
-            val cfg = config ?: return
-            if (cfg.enabled == enabled) return
+            val cfg = config ?: return@withContext
+            if (cfg.enabled == enabled) return@withContext
             cfg.copy(enabled = enabled).also {
                 store.save(it)
                 config = it
                 if (!enabled) forget()
             }
         }
-        mutable.update { it.copy(enabled = changed.enabled, error = null, games = if (changed.enabled) it.games else null) }
+        if (!changed.enabled) {
+            mutable.update { it.copy(enabled = false, error = null, games = null) }
+            return@withContext
+        }
+        val (games, error) = try {
+            clientFor(changed).platforms().filter { RomMApi.systemFor(it) != null }.sumOf { it.romCount } to null
+        } catch (e: RomMException) {
+            null to e.message
+        } catch (e: IOException) {
+            LumenLog.w(TAG, "RomM unreachable", e.message)
+            null to (e.message ?: "The server didn't answer at ${changed.address}.")
+        }
+        mutable.update { it.copy(enabled = true, error = error, games = games) }
     }
 
     /** Forgets the server and its login. */
