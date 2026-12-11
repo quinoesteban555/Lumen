@@ -77,6 +77,7 @@ private val SYSTEM_BADGES = listOf(
     SystemBadge("nds", "NDS", "Nintendo DS", SystemShape.CLAMSHELL),
     SystemBadge("n3ds", "3DS", "Nintendo 3DS", SystemShape.CLAMSHELL),
     SystemBadge("switch", "Switch", "Nintendo Switch", SystemShape.HANDHELD_WIDE),
+    SystemBadge("switch2", "Switch 2", "Nintendo Switch 2", SystemShape.HANDHELD_WIDE),
     SystemBadge("gc", "GC", "Nintendo GameCube", SystemShape.PAD_ROUND),
     SystemBadge("wii", "Wii", "Wii", SystemShape.REMOTE),
     SystemBadge("wiiu", "Wii U", "Wii U", SystemShape.HANDHELD_WIDE),

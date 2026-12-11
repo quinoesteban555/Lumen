@@ -38,8 +38,8 @@ sealed interface EmulatorLaunch {
     ) : EmulatorLaunch
 
     /**
-     * A player-added emulator ([CustomEmulator]): Android's own VIEW of the ROM's document, sent to the app (no activity
-     * named), with a read grant.
+     * Android's own VIEW of the ROM's document, sent to the app (no activity named), with a read grant: player-added
+     * emulators ([CustomEmulator]) and Joey64.
      */
     data class Open(override val packageName: String) : EmulatorLaunch
 
@@ -86,6 +86,17 @@ object Emulation {
     private val MELONDS_DUALDS = EmulatorLaunch.Saf("me.magnum.melondualds", "me.magnum.melonds.ui.emulator.EmulatorActivity", "me.magnum.melondualds.LAUNCH_ROM", "uri")
     private val FLYCAST = EmulatorLaunch.Saf("com.flycast.emulator", "com.flycast.emulator.MainActivity")
     private val AZAHAR = EmulatorLaunch.Saf("org.azahar_emu.azahar", "org.citra.citra_emu.activities.EmulationActivity")
+    // azahar-rf (an Azahar fork under its own package): Azahar's activity
+    private const val AZAHAR_RF = "io.github.rfandango.azahar"
+    private val AZAHAR_FORK = EmulatorLaunch.Saf(AZAHAR_RF, "org.citra.citra_emu.activities.EmulationActivity")
+    // Joey64 opens the ROM Android's VIEW sends it, with a read grant
+    private const val JOEY64 = "com.joeysretro.joey64"
+    // PokeDaisy (Game Boy to 3DS) and ARMSX1 (PlayStation) take the ROM's path in a string extra
+    private const val POKEDAISY = "com.pokedaisy.app"
+    private val POKEDAISY_LAUNCH = EmulatorLaunch.Path(POKEDAISY, "$POKEDAISY.LaunchActivity", "rom")
+    private const val ARMSX1 = "com.nanodata.armsx"
+    // Pizza Boy Double Slice takes the ROM's document in the extra rom_uri
+    private const val PIZZA_BOY_DS = "com.pizzaemulators.pbds"
     // XenDroid+ (the fork) first, as ES-DE lists it; both take the disc image as the intent's data
     private val XENDROID = listOf("xendroid.compose.fork", "xendroid.compose").map { EmulatorLaunch.Saf(it, "xendroid.compose.EmulatorHostActivity") }
     // Xenra plays both Xboxes: the disc image as the intent's data, on its launcher
@@ -134,6 +145,11 @@ object Emulation {
         EmulatorLaunch.Saf(it, "org.yuzu.yuzu_emu.activities.EmulationActivity", "android.nfc.action.TECH_DISCOVERED", extensions = SWITCH_DUMPS)
     }
 
+    // Eden NX2, Eden's fork for Switch 2 games: Eden's launch
+    const val SWITCH_2 = "switch2"
+    private const val EDEN_NX2 = "dev.eden.nx2"
+    private val EDEN_NX2_LAUNCH = EmulatorLaunch.Saf(EDEN_NX2, "org.yuzu.yuzu_emu.activities.EmulationActivity", "android.nfc.action.TECH_DISCOVERED")
+
     // Skyline (ES-DE's SKYLINE rule): its emulation activity, given the dump's document
     private val SKYLINE = EmulatorLaunch.Saf("skyline.emu", "emu.skyline.EmulationActivity", extensions = setOf("nsp", "xci"))
 
@@ -144,17 +160,23 @@ object Emulation {
     val systems: List<EmuSystem> = listOf(
         EmuSystem("nes", "NES", setOf("nes", "famicom"), setOf("nes", "fds", "unf", "unif"), retroArch("fceumm"), setOf("nes")),
         EmuSystem("snes", "SNES", setOf("snes", "sfc", "superfamicom"), setOf("sfc", "smc", "swc", "fig", "bs"), retroArch("snes9x"), setOf("snes")),
-        EmuSystem("n64", "Nintendo 64", setOf("n64"), setOf("n64", "z64", "v64"), retroArch("mupen64plus_next_gles3"), setOf("n64")),
-        EmuSystem("gb", "Game Boy", setOf("gb"), setOf("gb"), retroArch("gambatte"), setOf("gb")),
-        EmuSystem("gbc", "Game Boy Color", setOf("gbc"), setOf("gbc"), retroArch("gambatte"), setOf("gbc")),
-        EmuSystem("gba", "Game Boy Advance", setOf("gba"), setOf("gba"), retroArch("mgba"), setOf("gba")),
-        EmuSystem("nds", "Nintendo DS", setOf("nds"), setOf("nds"), listOf(MELONDS, MELONDS_DUALDS) + retroArch("melondsds"), setOf("nds")),
+        EmuSystem("n64", "Nintendo 64", setOf("n64"), setOf("n64", "z64", "v64"), retroArch("mupen64plus_next_gles3") + EmulatorLaunch.Open(JOEY64), setOf("n64")),
+        EmuSystem("gb", "Game Boy", setOf("gb"), setOf("gb"), retroArch("gambatte") + POKEDAISY_LAUNCH, setOf("gb")),
+        EmuSystem("gbc", "Game Boy Color", setOf("gbc"), setOf("gbc"), retroArch("gambatte") + POKEDAISY_LAUNCH, setOf("gbc")),
+        EmuSystem("gba", "Game Boy Advance", setOf("gba"), setOf("gba"), retroArch("mgba") + POKEDAISY_LAUNCH, setOf("gba")),
+        EmuSystem(
+            "nds", "Nintendo DS", setOf("nds"), setOf("nds"),
+            listOf(MELONDS, MELONDS_DUALDS) + retroArch("melondsds") + EmulatorLaunch.Saf(PIZZA_BOY_DS, "$PIZZA_BOY_DS.MainActivity", Intent.ACTION_MAIN, "rom_uri") + POKEDAISY_LAUNCH,
+            setOf("nds"),
+        ),
         // a dump plays in Eden first, a native port's .nup only in Peanuts or Banana ([EmulatorLaunch.extensions])
-        EmuSystem("switch", "Nintendo Switch", setOf("switch", "nx", "nsw", "nintendoswitch", "banananative", "peanutsnative"), setOf("nup", "nutshell") + SWITCH_DUMPS, EDEN_FAMILY + KENJI + SKYLINE + NATIVE_SWITCH, setOf("switch", "switch-2")),
-        EmuSystem("n3ds", "Nintendo 3DS", setOf("n3ds", "3ds"), setOf("3ds", "cci", "cxi", "3dsx", "app"), listOf(AZAHAR), setOf("3ds")),
+        EmuSystem("switch", "Nintendo Switch", setOf("switch", "nx", "nsw", "nintendoswitch", "banananative", "peanutsnative"), setOf("nup", "nutshell") + SWITCH_DUMPS, EDEN_FAMILY + KENJI + SKYLINE + NATIVE_SWITCH, setOf("switch")),
+        // Switch 2 dumps (RomM's own platform) play in Eden NX2 only
+        EmuSystem(SWITCH_2, "Nintendo Switch 2", setOf("switch2", "nintendoswitch2", "ns2"), SWITCH_DUMPS, listOf(EDEN_NX2_LAUNCH), setOf("switch-2")),
+        EmuSystem("n3ds", "Nintendo 3DS", setOf("n3ds", "3ds"), setOf("3ds", "cci", "cxi", "3dsx", "app"), listOf(AZAHAR, AZAHAR_FORK, POKEDAISY_LAUNCH), setOf("3ds")),
         EmuSystem("gc", "GameCube", setOf("gc", "gamecube"), setOf("iso", "gcm", "gcz", "rvz", "ciso"), DOLPHIN, setOf("ngc")),
         EmuSystem("wii", "Wii", setOf("wii"), setOf("iso", "wbfs", "wad", "rvz"), DOLPHIN, setOf("wii")),
-        EmuSystem("psx", "PlayStation", setOf("psx", "ps1", "playstation"), setOf("chd", "cue", "pbp", "m3u", "ccd", "iso", "img"), listOf(DUCKSTATION) + retroArch("swanstation"), setOf("ps")),
+        EmuSystem("psx", "PlayStation", setOf("psx", "ps1", "playstation"), setOf("chd", "cue", "pbp", "m3u", "ccd", "iso", "img"), listOf(DUCKSTATION) + retroArch("swanstation") + EmulatorLaunch.Path(ARMSX1, "com.armsx2.BootSplashActivity", "path"), setOf("ps")),
         EmuSystem("ps2", "PlayStation 2", setOf("ps2"), setOf("chd", "iso", "cso", "gz"), listOf(NETHERSX2, ARMSX2), setOf("ps2")),
         // disc images only: an unpacked game's folder isn't one file to list
         EmuSystem("ps3", "PlayStation 3", setOf("ps3"), setOf("iso"), PS3, setOf("ps3")),
@@ -216,7 +238,8 @@ object Emulation {
     // types several kinds of file share (an archive, a disc image): a loose one says nothing about its system
     private val GENERIC_TYPES = setOf("zip", "7z", "gz", "bin", "iso", "img", "app", "m3u")
 
-    private val byOwnType: Map<String, EmuSystem> = systems.flatMap { s -> s.extensions.map { it to s } }
+    // Switch 2 dumps share Switch's file types: a loose .nsp is a Switch game, only the switch2 folder holds Switch 2 ones
+    private val byOwnType: Map<String, EmuSystem> = systems.filter { it.id != SWITCH_2 }.flatMap { s -> s.extensions.map { it to s } }
         .groupBy({ it.first }, { it.second })
         .filter { (type, owners) -> owners.size == 1 && type !in GENERIC_TYPES }
         .mapValues { it.value.single() }
@@ -294,6 +317,12 @@ object Emulation {
         packageName == "me.magnum.melondualds" -> "melonDS DualDS"
         packageName == "com.flycast.emulator" -> "Flycast"
         packageName == "org.azahar_emu.azahar" -> "Azahar"
+        packageName == AZAHAR_RF -> "azahar-rf"
+        packageName == JOEY64 -> "Joey64"
+        packageName == POKEDAISY -> "PokeDaisy"
+        packageName == ARMSX1 -> "ARMSX1"
+        packageName == PIZZA_BOY_DS -> "Pizza Boy DS"
+        packageName == EDEN_NX2 -> "Eden NX2"
         packageName == PEANUTS_NATIVE -> "Peanuts Native"
         packageName == BANANA_NATIVE -> "Banana Native"
         packageName == EDEN -> "Eden"

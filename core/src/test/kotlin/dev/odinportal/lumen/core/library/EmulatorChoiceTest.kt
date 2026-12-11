@@ -202,6 +202,71 @@ class EmulatorChoiceTest {
     }
 
     @Test
+    fun newerEmulatorsAreChoicesAfterTheOnesAlreadyThereAndLaunchTheirOwnWay() {
+        val retroN64 = Emulation.system("n64")!!
+        // Joey64: Android's VIEW of the ROM; RetroArch stays the default beside it
+        assertEquals(EmulatorLaunch.Open("com.joeysretro.joey64"), Emulation.resolveEmulator(retroN64, installed("com.joeysretro.joey64")))
+        assertEquals(retro, Emulation.resolveEmulator(retroN64, installed(retro, "com.joeysretro.joey64"))?.packageName)
+        assertEquals("Joey64", Emulation.emulatorName("com.joeysretro.joey64"))
+
+        // PokeDaisy plays Game Boy to 3DS by the ROM's path in `rom`
+        for (id in listOf("gb", "gbc", "gba", "nds", "n3ds")) {
+            val daisy = Emulation.resolveEmulator(Emulation.system(id)!!, installed("com.pokedaisy.app")) as EmulatorLaunch.Path
+            assertEquals("com.pokedaisy.app.LaunchActivity", daisy.activity)
+            assertEquals("rom", daisy.extra)
+        }
+        assertEquals("PokeDaisy", Emulation.emulatorName("com.pokedaisy.app"))
+
+        // Pizza Boy DS: the ROM's document in `rom_uri`; melonDS stays first
+        val nds = Emulation.system("nds")!!
+        val pbds = Emulation.resolveEmulator(nds, installed("com.pizzaemulators.pbds")) as EmulatorLaunch.Saf
+        assertEquals("com.pizzaemulators.pbds.MainActivity", pbds.activity)
+        assertEquals("rom_uri", pbds.extra)
+        assertEquals("me.magnum.melonds", Emulation.resolveEmulator(nds, installed("com.pizzaemulators.pbds", "me.magnum.melonds"))?.packageName)
+        assertEquals("Pizza Boy DS", Emulation.emulatorName("com.pizzaemulators.pbds"))
+
+        // ARMSX1 opens PlayStation discs by path, after DuckStation
+        val armsx1 = Emulation.resolveEmulator(psx, installed("com.nanodata.armsx")) as EmulatorLaunch.Path
+        assertEquals("com.armsx2.BootSplashActivity", armsx1.activity)
+        assertEquals("path", armsx1.extra)
+        assertEquals(duck, Emulation.resolveEmulator(psx, installed("com.nanodata.armsx", duck))?.packageName)
+        assertEquals("ARMSX1", Emulation.emulatorName("com.nanodata.armsx"))
+
+        // azahar-rf: Azahar's activity under the fork's package
+        val fork = Emulation.resolveEmulator(Emulation.system("n3ds")!!, installed("io.github.rfandango.azahar")) as EmulatorLaunch.Saf
+        assertEquals("org.citra.citra_emu.activities.EmulationActivity", fork.activity)
+        assertEquals("azahar-rf", Emulation.emulatorName("io.github.rfandango.azahar"))
+        for (pkg in listOf("com.joeysretro.joey64", "com.pokedaisy.app", "com.pizzaemulators.pbds", "com.nanodata.armsx", "io.github.rfandango.azahar", "dev.eden.nx2")) {
+            assertTrue("$pkg is an emulator, not an Android game", pkg in Emulation.emulatorPackages)
+        }
+    }
+
+    @Test
+    fun switch2DumpsHaveTheirOwnSystemInEdenNx2AndALooseDumpStaysSwitch() {
+        val switch2 = Emulation.systemForFolder("switch2")!!
+        assertEquals(Emulation.SWITCH_2, switch2.id)
+        assertEquals(switch2, Emulation.systemForFolder("Nintendo Switch 2"))
+        val nx2 = Emulation.resolveEmulator(switch2, installed("dev.eden.nx2", "dev.eden.eden_emulator")) as EmulatorLaunch.Saf
+        assertEquals("dev.eden.nx2", nx2.packageName)
+        assertEquals("org.yuzu.yuzu_emu.activities.EmulationActivity", nx2.activity)
+        assertEquals("Eden NX2", Emulation.emulatorName("dev.eden.nx2"))
+        // Eden plays Switch games, not Switch 2 ones
+        assertNull(Emulation.resolveEmulator(switch2, installed("dev.eden.eden_emulator")))
+        assertEquals("switch", Emulation.systemForFile("Zelda.nsp")?.id)
+        assertEquals("switch", Emulation.systemForFile("Zelda.xcz")?.id)
+    }
+
+    @Test
+    fun aCompressedSwitchDumpStaysCompressedAndPlaysOnlyWhereItOpens() {
+        // Lumen keeps .nsz/.xcz as they are: Kenji-NX and Skyline can't open them, so Eden plays them
+        val switch = Emulation.system("switch")!!
+        val kenji = "org.kenjinx.android"
+        assertNull(Emulation.resolveEmulator(switch, installed(kenji, "skyline.emu"), fileName = "Zelda.nsz"))
+        assertEquals("dev.eden.eden_emulator", Emulation.resolveEmulator(switch, installed(kenji, "dev.eden.eden_emulator"), gameChoice = kenji, fileName = "Zelda.xcz")?.packageName)
+        assertEquals(kenji, Emulation.resolveEmulator(switch, installed(kenji, "dev.eden.eden_emulator"), gameChoice = kenji, fileName = "Zelda.nsp")?.packageName)
+    }
+
+    @Test
     fun windowsShortcutsPlayInWinlatorAndEachBuildIsAChoice() {
         val windows = Emulation.systemForFolder("windows")!!
         assertTrue(Emulation.isGameFile(windows, "MCC Launcher.desktop"))
