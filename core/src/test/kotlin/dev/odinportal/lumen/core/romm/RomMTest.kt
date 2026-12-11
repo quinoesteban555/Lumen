@@ -235,4 +235,26 @@ class RomMTest {
         assertNull(sessions[1].romId)
         assertEquals(1_765_450_800_000L, sessions[2].startedAt)
     }
+
+    @Test
+    fun theServersSavesAreReadAndThoseItLacksAreLeftOut() {
+        val saves = RomMApi.parseSaves(
+            """[{"id":3,"rom_id":7,"file_name":"Zelda [2025-12-11_10-00-00].srm","file_extension":"srm","emulator":"mGBA","updated_at":"2025-12-11T10:00:00Z","content_hash":"ABC","file_size_bytes":8192,"missing_from_fs":false},
+               {"id":4,"rom_id":7,"file_name":"gone.srm","file_extension":"srm","updated_at":"2025-12-11T10:00:00Z","missing_from_fs":true},
+               {"id":5,"rom_id":7,"file_name":"Zelda.state","file_extension":"state","emulator":null,"updated_at":"2025-12-11T11:00:00","content_hash":null}]""",
+        )
+        assertEquals(listOf(3L, 5L), saves.map { it.id })
+        assertEquals(RomMSave(3, 7, "Zelda [2025-12-11_10-00-00].srm", "srm", "mGBA", 1_765_447_200_000L, "abc", 8192), saves[0])
+        assertNull(saves[1].emulator)
+        assertNull(saves[1].md5)
+    }
+
+    @Test
+    fun aCoresSaveFolderIsTheSavesEmulatorAndOddCharactersArePlain() {
+        assertEquals("mGBA", RomMApi.emulatorName("mGBA"))
+        assertEquals("Beetle PSX HW", RomMApi.emulatorName("Beetle PSX HW"))
+        assertEquals("a_b", RomMApi.emulatorName("a/b"))
+        assertEquals("retroarch", RomMApi.emulatorName(null))
+        assertEquals("retroarch", RomMApi.emulatorName("../"))
+    }
 }

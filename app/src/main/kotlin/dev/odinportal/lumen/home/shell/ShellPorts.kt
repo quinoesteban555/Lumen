@@ -807,7 +807,32 @@ interface RomMPort {
 
     /** Sends this device's play time to the server and reads other devices'; [now] skips the wait between runs. */
     suspend fun syncPlay(now: Boolean = false) = Unit
+
+    /** RetroArch's saves folder while save sync is on; null while it's off. */
+    val saveFolder: kotlinx.coroutines.flow.StateFlow<String?>
+        get() = NO_SAVE_FOLDER
+
+    /** The saves folder picked last time, on or off (where the picker starts). */
+    fun lastSaveFolder(): String? = null
+
+    /** Turns save sync on with [folder] (picked with the folder picker), or off with null. */
+    suspend fun setSaveSync(folder: String?) = Unit
+
+    /** Whether [game]'s save is synced (save sync on, a RetroArch game). */
+    fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry): Boolean = false
+
+    /** Before [game] starts: the server's save comes down if only it changed; both changed asks the player. */
+    suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry): dev.odinportal.lumen.core.romm.SaveCheck =
+        dev.odinportal.lumen.core.romm.SaveCheck.Ready()
+
+    /** The player's pick when both saves changed; null when done, else why not. */
+    suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean): String? = null
+
+    /** After [games] were played: their saves go to the server if they changed. */
+    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>) = Unit
 }
+
+private val NO_SAVE_FOLDER = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
 
 private val NO_PLAY_TIME = kotlinx.coroutines.flow.MutableStateFlow<dev.odinportal.lumen.core.romm.RomMPlayTime?>(null)
 

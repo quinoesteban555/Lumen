@@ -9,10 +9,10 @@ import androidx.room.TypeConverters
 @Database(
     entities = [
         GameEntity::class, SessionEntity::class, MetadataEntity::class, MetadataMatchEntity::class,
-        RomMLinkEntity::class, RomMUploadEntity::class, RemotePlayEntity::class,
+        RomMLinkEntity::class, RomMUploadEntity::class, RemotePlayEntity::class, SaveSyncEntity::class,
     ],
     views = [PlayStats::class],
-    version = 12,
+    version = 13,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)

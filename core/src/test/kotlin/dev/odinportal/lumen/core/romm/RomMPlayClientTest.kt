@@ -77,4 +77,31 @@ class RomMPlayClientTest {
         assertEquals("GET /api/play-sessions?start_after=2025-12-11T10%3A00%3A00Z HTTP/1.1", requests[0].first)
         assertNull(client.playSessions(0L))
     }
+
+    @Test
+    fun aSaveGoesUpAsAFormWithItsFileAndComesBackAsItIs() {
+        val save = """{"id":9,"rom_id":7,"file_name":"Zelda [x].srm","file_extension":"srm","emulator":"mGBA","updated_at":"2025-12-11T10:00:00Z","content_hash":"c4ca4238a0b923820dcc509a6f75849b","file_size_bytes":1,"missing_from_fs":false}"""
+        answer { line ->
+            when {
+                line.startsWith("POST /api/saves") -> ok(save)
+                line.startsWith("GET /api/saves/9/content") -> "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n1"
+                else -> ok("[$save]")
+            }
+        }
+        val sent = client.uploadSave(7, "Beetle PSX HW", "d-1", "Zelda.srm", byteArrayOf(1, 2, 0, 3))
+        assertEquals(9L, sent.id)
+        val (line, headers, body) = requests[0]
+        assertEquals("POST /api/saves?rom_id=7&emulator=Beetle+PSX+HW&slot=autosave&device_id=d-1&overwrite=true HTTP/1.1", line)
+        val boundary = headers.getValue("content-type").substringAfter("boundary=")
+        assertEquals("multipart/form-data; boundary=$boundary", headers["content-type"])
+        assertEquals(
+            "--$boundary\r\nContent-Disposition: form-data; name=\"saveFile\"; filename=\"Zelda.srm\"\r\nContent-Type: application/octet-stream\r\n\r\n" +
+                "\u0001\u0002\u0000\u0003\r\n--$boundary--\r\n",
+            body,
+        )
+
+        val listed = client.saves(7)
+        assertEquals("GET /api/saves?rom_id=7 HTTP/1.1", requests[1].first)
+        assertEquals("1", String(client.saveContent(listed.single(), 1024)))
+    }
 }

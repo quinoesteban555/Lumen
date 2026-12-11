@@ -108,8 +108,80 @@ interface RomMPlayServer {
     fun playSessions(startAfter: Long): List<RomMPlaySession>?
 }
 
+/**
+ * A save on the server (`GET /api/saves`): its [emulator] (for RetroArch, the core's save folder), when it was last
+ * written ([updatedAt], epoch ms), and the MD5 of its bytes ([md5], null when the server hasn't worked it out).
+ */
+data class RomMSave(
+    val id: Long,
+    val romId: Int,
+    val fileName: String,
+    val extension: String,
+    val emulator: String?,
+    val updatedAt: Long,
+    val md5: String?,
+    val sizeBytes: Long,
+)
+
+/** The save calls of a RomM server ([RomMClient]), for [RomMSaveSync]. */
+interface RomMSaveServer : RomMPlayServer {
+    /** The player's saves of RomM game [romId], those whose file is gone from the server left out. */
+    fun saves(romId: Int): List<RomMSave>
+
+    /** [save]'s bytes, at most [maxBytes]. */
+    fun saveContent(save: RomMSave, maxBytes: Int): ByteArray
+
+    /** Sends [bytes] as a new version of [romId]'s save named [fileName], written by [emulator], from [deviceId]. */
+    fun uploadSave(romId: Int, emulator: String, deviceId: String, fileName: String, bytes: ByteArray): RomMSave
+}
+
 /** RomM's API (backend/endpoints: `GET /api/platforms`, `GET /api/roms`, `GET /api/roms/{id}/content/{file}`). */
 object RomMApi {
+    fun parseSaves(json: String): List<RomMSave> = try {
+        val list = JSONArray(json)
+        (0 until list.length()).mapNotNull { i -> list.optJSONObject(i)?.let(::save) }
+    } catch (e: JSONException) {
+        throw RomMException("The server's saves couldn't be read.")
+    }
+
+    fun parseSave(json: String): RomMSave = try {
+        save(JSONObject(json))
+    } catch (e: JSONException) {
+        null
+    } ?: throw RomMException("The server's answer couldn't be read.")
+
+    private fun save(o: JSONObject): RomMSave? {
+        if (o.optBoolean("missing_from_fs", false)) return null
+        val name = o.text("file_name") ?: return null
+        return RomMSave(
+            id = o.optLong("id", -1L).takeIf { it >= 0 } ?: return null,
+            romId = o.optInt("rom_id", -1),
+            fileName = name,
+            extension = (o.text("file_extension") ?: name.substringAfterLast('.', "")).lowercase().removePrefix("."),
+            emulator = o.text("emulator"),
+            updatedAt = parseTime(o.text("updated_at")) ?: 0L,
+            md5 = o.text("content_hash")?.lowercase(),
+            sizeBytes = o.optLong("file_size_bytes", -1L),
+        )
+    }
+
+    /**
+     * A name RomM takes as the save's emulator (it is a folder there): a RetroArch core's save folder as it is, other
+     * characters made plain; [fallback] when nothing is left.
+     */
+    fun emulatorName(folder: String?, fallback: String = "retroarch"): String {
+        val clean = folder.orEmpty().map { if (it.isLetterOrDigit() || it in " -_+()") it else '_' }.joinToString("").trim().trim('_')
+        return clean.take(64).ifEmpty { fallback }
+    }
+
+    /** A form with one file, as `POST /api/saves` takes it (`saveFile`); [boundary] separates the parts. */
+    fun multipart(boundary: String, field: String, fileName: String, bytes: ByteArray): ByteArray {
+        val safeName = fileName.replace("\"", "_").replace("\r", "").replace("\n", "")
+        val head = "--$boundary\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"$safeName\"\r\n" +
+            "Content-Type: application/octet-stream\r\n\r\n"
+        return head.toByteArray(Charsets.UTF_8) + bytes + "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+    }
+
     /** RomM keeps play sessions from 4.9 on. */
     fun keepsPlaySessions(version: String?): Boolean {
         val v = version?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() } ?: return false
@@ -378,7 +450,7 @@ object RomMApi {
  * own network settings refuse; plain HTTP is used here only for an address on the local network ([isLocal]), everything
  * else needs HTTPS.
  */
-class RomMClient(private val config: RomMConfig) : RomMPlayServer {
+class RomMClient(private val config: RomMConfig) : RomMSaveServer {
     private val base: URI = parseAddress(config.address) ?: throw RomMException("Enter the server's address, such as http://192.168.1.50:8080.")
 
     private val authorization: String =
@@ -491,6 +563,29 @@ class RomMClient(private val config: RomMConfig) : RomMPlayServer {
             if (status == 403) return@request null
             check(status, path)
             RomMApi.parsePlaySessions(String(readAll(body), Charsets.UTF_8))
+        }
+    }
+
+    override fun saves(romId: Int): List<RomMSave> = RomMApi.parseSaves(getText("/api/saves?rom_id=$romId"))
+
+    override fun saveContent(save: RomMSave, maxBytes: Int): ByteArray {
+        val path = "/api/saves/${save.id}/content"
+        return request(path) { status, _, body ->
+            check(status, path)
+            readAll(body, maxBytes)
+        }
+    }
+
+    override fun uploadSave(romId: Int, emulator: String, deviceId: String, fileName: String, bytes: ByteArray): RomMSave {
+        fun q(value: String) = URLEncoder.encode(value, "UTF-8")
+        // a version in the slot each time (the server keeps the earlier ones); Lumen has already decided which copy wins
+        val path = "/api/saves?rom_id=$romId&emulator=${q(emulator)}&slot=autosave&device_id=${q(deviceId)}&overwrite=true"
+        val boundary = "lumen-" + java.util.UUID.randomUUID().toString().replace("-", "")
+        val body = RomMApi.multipart(boundary, "saveFile", fileName, bytes)
+        return send(path, "POST", mapOf("Content-Type" to "multipart/form-data; boundary=$boundary"), body) { reply ->
+            if (reply.status == 413) throw RomMException("The save is bigger than the server takes.")
+            check(reply.status, path)
+            RomMApi.parseSave(String(readAll(reply.body), Charsets.UTF_8))
         }
     }
 

@@ -97,12 +97,7 @@ class RomMPlaySync(
         return changed.any { it.romId !in roms }
     }
 
-    private fun deviceId(key: String, api: RomMPlayServer): String {
-        prefs.getString(DEVICE + key, null)?.let { return it }
-        // a name of its own for this install, so registering again finds the same device on the server
-        val install = prefs.getString(INSTALL, null) ?: "lumen-${UUID.randomUUID()}".also { prefs.edit().putString(INSTALL, it).apply() }
-        return api.registerDevice(deviceName, clientVersion, install).also { prefs.edit().putString(DEVICE + key, it).apply() }
-    }
+    private fun deviceId(key: String, api: RomMPlayServer): String = deviceId(prefs, key, api, deviceName, clientVersion)
 
     private suspend fun upload(key: String, api: RomMPlayServer, device: String, at: Long) {
         val linked = romm.links(key).associate { it.gameId to it.romId }
@@ -142,6 +137,17 @@ class RomMPlaySync(
     }
 
     companion object {
+        /**
+         * This device's id on the server [key], kept in [prefs] ([PREFS]); registered as [deviceName] the first time,
+         * under a name of its own for this install, so registering again finds the same device on the server.
+         */
+        @Synchronized
+        fun deviceId(prefs: SharedPreferences, key: String, api: RomMPlayServer, deviceName: String, clientVersion: String): String {
+            prefs.getString(DEVICE + key, null)?.let { return it }
+            val install = prefs.getString(INSTALL, null) ?: "lumen-${UUID.randomUUID()}".also { prefs.edit().putString(INSTALL, it).commit() }
+            return api.registerDevice(deviceName, clientVersion, install).also { prefs.edit().putString(DEVICE + key, it).commit() }
+        }
+
         /** Play time with [library]'s server, kept in [database]; this device goes by [deviceName] there. */
         fun create(
             context: android.content.Context,

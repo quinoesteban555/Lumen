@@ -140,3 +140,17 @@ data class RemotePlayEntity(
     val startedAt: Long,
     val durationMs: Long,
 )
+
+/**
+ * What a game's save was when Lumen last synced it with a RomM server ([serverKey]): the MD5 of the copy on the device
+ * ([localMd5], null when there was none) and the server's save it matched ([serverSaveId]). A change on either side
+ * since is what a sync acts on; a change on both asks the player.
+ */
+@Entity(tableName = "save_sync", primaryKeys = ["gameId", "serverKey"])
+data class SaveSyncEntity(
+    val gameId: String,
+    val serverKey: String,
+    val localMd5: String?,
+    val serverSaveId: Long?,
+    val syncedAt: Long,
+)

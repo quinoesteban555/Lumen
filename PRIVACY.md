@@ -2,7 +2,7 @@
 
 Lumen has no account of its own, no analytics, no ads and no telemetry. Nothing about you or your device is sent to
 Lumen's author. Your library, play history, profiles, captures and settings stay on your device; only the play time of
-your RomM server's games goes to that server, if you connect one.
+your RomM server's games, and their saves if you turn on Sync saves, go to that server, if you connect one.
 
 Lumen goes online only to fetch things for the screens you open. Each request goes straight from your device to the
 service named below, which sees your IP address as with any website.
@@ -24,7 +24,7 @@ downloads altogether, in Settings > Art and Downloads.
 | Games installed on your PC (only with PC streaming and a Steam sign-in) | Steam (`api.steampowered.com`) | Your Steam sign-in, to list the computers signed in to your Steam account and the games installed on your PC, so only those are added to it |
 | Your Steam Family's shared games (only with a Steam sign-in) | Steam (`api.steampowered.com`) | Your Steam sign-in, to list the games your Steam Family shares with you, so one you installed in GameNative shows in Lumen; kept in memory only |
 | ROM achievements (only if you sign in) | RetroAchievements (`retroachievements.org`, badges from `media.retroachievements.org`) | Your RetroAchievements username and Web API key, and the RetroAchievements ids of the games you open. Your ROM files never leave the device: Lumen hashes them on the device |
-| Your RomM server's games (only if you connect one) | Your own RomM server; cover pictures it names on IGDB (`images.igdb.com`) | Your RomM login, to list its games, download the ones you install, copy its BIOS files when you choose Get BIOS, and (RomM 4.9 and later) send your play sessions of its games (game, start and end time) with the device model as this device's name, and read the sessions your other devices sent. Their details, covers and screenshots come from the server itself, so those games aren't looked up on Steam, IGDB, SteamGridDB or YouTube |
+| Your RomM server's games (only if you connect one) | Your own RomM server; cover pictures it names on IGDB (`images.igdb.com`) | Your RomM login, to list its games, download the ones you install, copy its BIOS files when you choose Get BIOS, and (RomM 4.9 and later) send your play sessions of its games (game, start and end time) with the device model as this device's name, and read the sessions your other devices sent. With Sync saves on, your RetroArch saves of its games (the save file, its name and core folder) go to the server after you play, and the server's come back before you play. Their details, covers and screenshots come from the server itself, so those games aren't looked up on Steam, IGDB, SteamGridDB or YouTube |
 | Update check (can be turned off in Settings > Notifications) | GitHub (`api.github.com`) | Nothing about you |
 
 ## On your device only
@@ -39,7 +39,9 @@ downloads altogether, in Settings > Art and Downloads.
   the username, never the key.
 - **Your RomM server's address and login**, if you connect one: stored encrypted the same way, and sent only to that
   server, as is Lumen's id there. The play sessions your other devices sent to it are kept on the device to add to each
-  game's play time, and removed when you choose Forget; they never change your own play history.
+  game's play time, and removed when you choose Forget; they never change your own play history. With Sync saves on,
+  Lumen reads and writes the saves folder you pick, keeps a note of each save's checksum at its last sync, and puts a
+  save it replaces at your choice in a "Lumen backups" folder there.
 - **Usage access** (play time and recently played): read on the device. Only the play time of your RomM server's games
   leaves it, for that server.
 - **Layout previews**: a screenshot of each home layout, taken by Lumen itself for Settings > Home Screen > Layout, kept

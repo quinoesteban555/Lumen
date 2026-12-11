@@ -507,8 +507,8 @@ class RomMLibrary(
         return null
     }
 
-    /** The server while it's turned on: its key (what Lumen keeps of it is filed under it) and its play-time calls. */
-    suspend fun playServer(): Pair<String, RomMPlayServer>? = active()?.let { serverKey(it.address) to clientFor(it) }
+    /** The server while it's turned on: its key (what Lumen keeps of it is filed under it), its play-time and save calls. */
+    suspend fun playServer(): Pair<String, RomMSaveServer>? = active()?.let { serverKey(it.address) to clientFor(it) }
 
     companion object {
         /** A short name for the server at [address], for what Lumen keeps of it (game ids, downloads, play time). */

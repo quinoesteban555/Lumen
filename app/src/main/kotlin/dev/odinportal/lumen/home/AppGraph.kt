@@ -104,6 +104,11 @@ class AppGraph(private val app: Application) {
         dev.odinportal.lumen.core.romm.RomMPlaySync.create(app, database, romm, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
     }
 
+    /** Save sync with the RomM server (RetroArch games), off until the player turns it on. */
+    val rommSaves: dev.odinportal.lumen.core.romm.RomMSaveSync by lazy {
+        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
+    }
+
     /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
     val gameNativeInstalls: dev.odinportal.lumen.core.library.GameNativeInstallStore by lazy {
         dev.odinportal.lumen.core.library.GameNativeInstallStore(java.io.File(app.noBackupFilesDir, "gamenative_installs.txt"))
@@ -338,7 +343,10 @@ class AppGraph(private val app: Application) {
                     romm.connect(address, username, secret).also { if (it == null) libraryRepository.refresh() }
                 override val playTime = rommPlay.state
                 override suspend fun disconnect() {
-                    romm.disconnect()?.let { rommPlay.forget(it) }
+                    romm.disconnect()?.let {
+                        rommPlay.forget(it)
+                        rommSaves.forget(it)
+                    }
                     libraryRepository.refresh()
                 }
                 override suspend fun setEnabled(enabled: Boolean) {
@@ -364,6 +372,17 @@ class AppGraph(private val app: Application) {
                     return romm.copyBios(folder)
                 }
                 override suspend fun syncPlay(now: Boolean) = rommPlay.sync(now)
+                override val saveFolder = rommSaves.folder
+                override fun lastSaveFolder(): String? = rommSaves.lastFolder()
+                override suspend fun setSaveSync(folder: String?) {
+                    if (folder == null) return rommSaves.turnOff()
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafSaveFolder.keep(app, folder) }
+                    rommSaves.turnOn(folder)
+                }
+                override fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.covers(game)
+                override suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.beforeLaunch(game)
+                override suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean) = rommSaves.resolve(game, keepDevice)
+                override suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>) = rommSaves.afterPlay(games)
             },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),
             updates = run {

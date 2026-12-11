@@ -46,6 +46,7 @@ object RomMKeys {
     const val ENABLE = "romm:enable"
     const val DISCONNECT = "romm:disconnect"
     const val BIOS = "romm:bios"
+    const val SAVES = "romm:saves"
 }
 
 internal const val ROMM_OFF = "Turned off. Your login is saved; Lumen doesn't contact the server."
@@ -80,7 +81,11 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     val enabled = state.enabled
     // Get BIOS only while the server is on: an off server isn't contacted
     val biosShown = connected && enabled
-    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.BIOS.takeIf { biosShown }, RomMKeys.DISCONNECT.takeIf { connected })
+    val saveFolder by controller.deps.romm.saveFolder.collectAsStateWithLifecycle()
+    // two rows: the login's buttons, then what the server offers (too many for one row)
+    val loginButtons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.DISCONNECT.takeIf { connected })
+    val serverButtons = if (biosShown) listOf(RomMKeys.BIOS, RomMKeys.SAVES) else emptyList()
+    val buttons = loginButtons + serverButtons
 
     fun connect() {
         if (busy) return
@@ -168,21 +173,29 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                     else -> action.isMove
                 }
             }
-            button >= 0 -> when (action) {
+            button >= 0 -> {
+                val row = if (focus.focusedKey in serverButtons) serverButtons else loginButtons
+                val at = row.indexOf(focus.focusedKey)
+                when (action) {
                 InputAction.UP -> {
-                    fields.last().select()
+                    if (row === serverButtons) focus.focus(loginButtons.first()) else fields.last().select()
+                    true
+                }
+                InputAction.DOWN -> {
+                    if (row === loginButtons) serverButtons.firstOrNull()?.let { focus.focus(it) }
                     true
                 }
                 InputAction.LEFT -> {
-                    buttons.getOrNull(button - 1)?.let { focus.focus(it) }
+                    row.getOrNull(at - 1)?.let { focus.focus(it) }
                     true
                 }
                 InputAction.RIGHT -> {
-                    buttons.getOrNull(button + 1)?.let { focus.focus(it) }
+                    row.getOrNull(at + 1)?.let { focus.focus(it) }
                     true
                 }
                 InputAction.CONFIRM -> focus.activateFocused()
                 else -> action.isMove
+            }
             }
             action.isMove || action == InputAction.CONFIRM -> {
                 fields.first().select()
@@ -233,8 +246,14 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 ActionPill(if (busy && !checking) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
                 if (connected) {
                     ActionPill(if (checking) "Checking" else if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
-                    if (biosShown) ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
                     ActionPill("Forget", focus, RomMKeys.DISCONNECT, ::disconnect)
+                }
+            }
+            if (biosShown) {
+                Spacer(Modifier.height(LumenSpacing.S14.su))
+                Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
+                    ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
+                    ActionPill(if (saveFolder != null) "Stop save sync" else "Sync saves", focus, RomMKeys.SAVES, controller::toggleSaveSync)
                 }
             }
         }

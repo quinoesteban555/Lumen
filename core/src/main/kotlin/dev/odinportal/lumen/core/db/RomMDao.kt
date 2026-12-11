@@ -37,6 +37,15 @@ interface RomMDao {
     )
     suspend fun remotePlayMillis(gameId: String): Long
 
+    @Query("SELECT * FROM save_sync WHERE gameId = :gameId AND serverKey = :serverKey")
+    suspend fun saveSync(gameId: String, serverKey: String): SaveSyncEntity?
+
+    @Upsert
+    suspend fun upsertSaveSync(row: SaveSyncEntity)
+
+    @Query("DELETE FROM save_sync WHERE serverKey = :serverKey")
+    suspend fun forgetSaveSync(serverKey: String)
+
     @Query("DELETE FROM romm_links WHERE serverKey = :serverKey")
     suspend fun forgetLinks(serverKey: String)
 

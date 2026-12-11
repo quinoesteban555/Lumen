@@ -170,6 +170,7 @@ class ShellDependencies(
 /** The Steam sign-in reminder's line: "Sign in by 3 Jun". */
 /** RetroArch's system folder on internal storage, where its cores look for BIOS files: the picker opens there. */
 private const val RETROARCH_SYSTEM = "primary:RetroArch/system"
+private const val RETROARCH_SAVES = "primary:RetroArch/saves"
 
 /** What Get BIOS says after copying the server's BIOS files, and whether it went wrong. */
 internal fun biosNotice(copy: dev.odinportal.lumen.core.romm.BiosCopy): Pair<String, Boolean> = when {
@@ -1127,6 +1128,12 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             askToCloseForRunner(open, game)
             return
         }
+        if (saveCheckedFor == game.id) {
+            saveCheckedFor = null
+        } else if (needsSaveCheck(game)) {
+            checkSaveThenLaunch(game)
+            return
+        }
         // taken for ended only on Lumen's return: if it was still open, its task comes back as it was (no reload)
         val resumeIntent = game.id == inferredEnd
         inferredEnd = null
@@ -1156,6 +1163,70 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             // the game being launched is itself a suspended slot: bring its live task back instead of a fresh launch
             if (targetSlot != null) resumeSlotNow(game, targetSlot) else playFromLibrary(game, resumeIntent)
         }
+    }
+
+    /** The game whose save was just checked: its launch goes on without checking again. */
+    private var saveCheckedFor: String? = null
+
+    /**
+     * A fresh start of a game whose save is synced with RomM: not one still open (running, paused, kept in the background
+     * or about to come back as it was), whose save the emulator holds and would write over; skipped while the server
+     * is known not to answer, so the game doesn't wait on it.
+     */
+    private fun needsSaveCheck(game: GameEntry): Boolean =
+        deps.romm.syncsSave(game) && deps.romm.state.value.error == null &&
+            runningGameId != game.id && game.id != inferredEnd && suspendedGames.none { it.gameId == game.id }
+
+    /**
+     * Brings the server's save down before [game] starts, or asks which save to keep when both changed (B keeps this
+     * device's: nothing on the device is replaced). A server that doesn't answer in time doesn't hold the game up.
+     */
+    private fun checkSaveThenLaunch(game: GameEntry) {
+        deps.scope.launch {
+            val check = withTimeoutOrNull(SAVE_CHECK_MILLIS) { deps.romm.saveBeforeLaunch(game) }
+            when (check) {
+                is dev.odinportal.lumen.core.romm.SaveCheck.Ask -> openDialog(
+                    ShellDialog(
+                        icon = LumenIcon.HISTORY,
+                        title = "Which save?",
+                        body = "Both changed since the last sync. This device: ${saveTime(check.deviceAt)}. RomM: ${saveTime(check.serverAt)}.",
+                        yesLabel = "RomM's",
+                        noLabel = "This device's",
+                        warning = false,
+                        widthSu = ShellDialog.WIDTH,
+                        onYes = { resolveSaveThenLaunch(game, keepDevice = false) },
+                        onNo = { resolveSaveThenLaunch(game, keepDevice = true) },
+                    ),
+                )
+                else -> {
+                    if (check is dev.odinportal.lumen.core.romm.SaveCheck.Ready && check.restored) showNotice(game.title, "Save from RomM", NoticeKind.DONE, art = tileArtOf(game))
+                    launchAfterSaveCheck(game)
+                }
+            }
+        }
+    }
+
+    private fun resolveSaveThenLaunch(game: GameEntry, keepDevice: Boolean) {
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch {
+            val failure = withTimeoutOrNull(SAVE_CHECK_MILLIS) { deps.romm.resolveSave(game, keepDevice) }
+            if (failure != null) showNotice(game.title, failure, NoticeKind.ALERT, art = tileArtOf(game))
+            launchAfterSaveCheck(game)
+        }
+    }
+
+    private fun launchAfterSaveCheck(game: GameEntry) {
+        saveCheckedFor = game.id
+        startLaunch(game)
+    }
+
+    /** A save's time for the conflict question: today's as the time, an older one as the date. */
+    private fun saveTime(at: Long): String {
+        val zone = java.time.ZoneId.systemDefault()
+        val time = java.time.Instant.ofEpochMilli(at).atZone(zone)
+        val today = java.time.LocalDate.now(zone)
+        val pattern = if (time.toLocalDate() == today) "h:mm a" else "MMM d, h:mm a"
+        return java.time.format.DateTimeFormatter.ofPattern(pattern, java.util.Locale.getDefault()).format(time)
     }
 
     /**
@@ -2039,6 +2110,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
      * counted as play.
      */
     private fun reportEnded(ended: List<EndedSession>, gone: GoneGame?) {
+        // the games that ended: their saves go to RomM if they changed (a quick exit wrote nothing new: nothing goes)
+        val played = ended.mapNotNull { deps.library.game(it.gameId) }.filter(deps.romm::syncsSave)
+        if (played.isNotEmpty()) deps.scope.launch { deps.romm.savesAfterPlay(played) }
         if (!lumenInFront) {
             // ended while the player is elsewhere (GameNative's library): the card waits for Lumen
             endedWhileAway = endedWhileAway + ended
@@ -2833,6 +2907,27 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
     }
 
+    /** Game sources > RomM > Sync saves: on picks RetroArch's saves folder (once); off keeps it for next time. */
+    fun toggleSaveSync() {
+        sounds.play(UiSound.CONFIRM)
+        if (deps.romm.saveFolder.value != null) {
+            deps.scope.launch { deps.romm.setSaveSync(null) }
+            showNotice("Save sync off", "", NoticeKind.DONE)
+            return
+        }
+        val initial = deps.romm.lastSaveFolder()?.let(::pickerStart) ?: SafLocation.storageFolder(RETROARCH_SAVES).toString()
+        pickFolder(initial, refresh = false, sound = false, successSound = false) { treeUri ->
+            try {
+                deps.romm.setSaveSync(treeUri)
+                sounds.play(UiSound.SUCCESS)
+                showNotice("Save sync on", "", NoticeKind.DONE)
+            } catch (e: SecurityException) {
+                sounds.play(UiSound.ALERT)
+                showNotice("Lumen can't save in that folder. Choose it again.", "", NoticeKind.ALERT)
+            }
+        }
+    }
+
     /** Another folder read for ROMs beside the ROMs folder (Game sources > ROMs > Add another folder). */
     fun addRomsFolder() {
         sounds.play(UiSound.CONFIRM)
@@ -3115,6 +3210,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
         /** A privileged look slower than this tells nothing (Shizuku still connecting, a busy system). */
         private const val PRIVILEGED_LOOK_MILLIS = 1_500L
+
+        /** How long a game waits for its save from RomM before it starts anyway. */
+        private const val SAVE_CHECK_MILLIS = 10_000L
 
         /** How long Switch to waits for Lumen to come forward before it goes ahead anyway. */
         private const val PANEL_SWITCH_FRONT_WAIT_MILLIS = 3_000L

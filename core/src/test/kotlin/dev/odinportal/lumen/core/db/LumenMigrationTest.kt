@@ -346,6 +346,29 @@ class LumenMigrationTest {
         assertEquals(listOf(1L), romm.uploadedSessionIds("k"))
     }
 
+    @Test
+    fun migrationTwelveToThirteenKeepsEverythingAndAddsSaveSync() = runBlocking {
+        createVersion(12)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(dbName).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE games SET favourite = 1 WHERE id = 'android:com.example'")
+            db.execSQL("INSERT INTO romm_links (gameId, serverKey, romId, linkedAt) VALUES ('android:com.example', 'k', 7, 1)")
+            db.execSQL("INSERT INTO remote_play (serverKey, remoteId, romId, deviceId, startedAt, durationMs) VALUES ('k', 1, 7, 'p', 10, 500)")
+        }
+        val db = Room.databaseBuilder(context, LumenDatabase::class.java, dbName)
+            .addMigrations(*LumenMigrations.ALL)
+            .build()
+            .also { room = it }
+
+        assertEquals(true, db.gameDao().get("android:com.example")!!.favourite)
+        assertEquals(1, db.sessionDao().sessionsFor("android:com.example").size)
+        assertEquals("play time from RomM is kept", 1500L, db.gameDao().observeLibrary().first().single().totalPlayMillis)
+
+        val romm = db.rommDao()
+        assertNull(romm.saveSync("android:com.example", "k"))
+        romm.upsertSaveSync(SaveSyncEntity("android:com.example", "k", "abc", 3, 4))
+        assertEquals(3L, romm.saveSync("android:com.example", "k")!!.serverSaveId)
+    }
+
     private fun createVersionOne() = createVersion(1)
 
     private fun createVersion(version: Int) {

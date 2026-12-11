@@ -1,0 +1,207 @@
+package dev.odinportal.lumen.core.romm
+
+import android.content.Context
+import dev.odinportal.lumen.core.db.LumenDatabase
+import dev.odinportal.lumen.core.db.SaveSyncEntity
+import dev.odinportal.lumen.core.library.Emulation
+import dev.odinportal.lumen.core.library.GameEntry
+import dev.odinportal.lumen.core.library.GameSource
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/** RetroArch saves with a RomM server: which copy wins, and that the device's copy is never lost. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class RomMSaveSyncTest {
+    private val context = RuntimeEnvironment.getApplication()
+    private val db = LumenDatabase.createInMemory(context)
+    private val prefs = context.getSharedPreferences("romm_saves_test", Context.MODE_PRIVATE).apply { edit().clear().commit() }
+    private val folder = FakeFolder()
+    private val server = FakeServer()
+    private var now = 1_000L
+
+    private val sync = RomMSaveSync(
+        romm = db.rommDao(),
+        prefs = prefs,
+        server = { "k" to server },
+        romIdFor = { _, extras -> if (extras[Emulation.EXTRA_DOCUMENT_ID]?.endsWith("Zelda.gba") == true) 7 else null },
+        folderFor = { folder },
+        device = { _, _ -> "lumen-device" },
+        clock = { now },
+    )
+
+    private val zelda = GameEntry(
+        id = "rom:gba:Zelda", title = "Zelda", packageName = "com.retroarch.aarch64", component = null, source = GameSource.EMULATION,
+        lastPlayedAtMillis = null, totalPlayMillis = 0, launchExtras = mapOf(Emulation.EXTRA_DOCUMENT_ID to "primary:ROMs/gba/Zelda.gba"),
+    )
+
+    @After
+    fun tearDown() = db.close()
+
+    private fun on() = sync.turnOn("content://saves")
+
+    private fun record(localMd5: String?, serverId: Long?) = runBlocking { db.rommDao().upsertSaveSync(SaveSyncEntity(zelda.id, "k", localMd5, serverId, 0)) }
+
+    private fun serverSave(id: Long, bytes: ByteArray, at: Long, emulator: String? = "mGBA") =
+        RomMSave(id, 7, "Zelda.srm", "srm", emulator, at, md5(bytes), bytes.size.toLong()).also { server.saves[it] = bytes }
+
+    @Test
+    fun theDecisionTableTakesTheSideThatChangedAndAsksWhenBothDid() {
+        val last = SaveSyncEntity("g", "k", "a", 1, 0)
+        fun server(id: Long, md5: String?) = RomMSave(id, 7, "s.srm", "srm", null, 0, md5, 1)
+        assertEquals(SaveStep.NONE, SaveDecision.beforeLaunch("a", null, last))
+        assertEquals("the device has none", SaveStep.DOWNLOAD, SaveDecision.beforeLaunch(null, server(1, "a"), last))
+        assertEquals(SaveStep.NONE, SaveDecision.beforeLaunch("a", server(1, "a"), last))
+        assertEquals("only the device changed: it goes up after play", SaveStep.NONE, SaveDecision.beforeLaunch("b", server(1, "a"), last))
+        assertEquals(SaveStep.DOWNLOAD, SaveDecision.beforeLaunch("a", server(2, "c"), last))
+        assertEquals(SaveStep.ASK, SaveDecision.beforeLaunch("b", server(2, "c"), last))
+        assertEquals("both changed to the same save", SaveStep.RECORD, SaveDecision.beforeLaunch("c", server(2, "c"), last))
+        assertEquals("first sync, different copies", SaveStep.ASK, SaveDecision.beforeLaunch("b", server(2, "c"), null))
+        assertTrue(SaveDecision.uploadAfterPlay("b", last))
+        assertFalse(SaveDecision.uploadAfterPlay("a", last))
+        assertFalse(SaveDecision.uploadAfterPlay(null, last))
+    }
+
+    @Test
+    fun onlyRetroArchGamesAreSyncedAndOnlyWhileItIsOn() {
+        assertFalse(sync.covers(zelda))
+        on()
+        assertTrue(sync.covers(zelda))
+        assertFalse(sync.covers(zelda.copy(packageName = "me.magnum.melonds")))
+        sync.turnOff()
+        assertFalse(sync.covers(zelda))
+        assertEquals("the folder is kept for next time", "content://saves", sync.lastFolder())
+    }
+
+    @Test
+    fun aMissingSaveComesDownIntoTheCoresFolderTheServerNames() = runBlocking {
+        on()
+        folder.cores += "mGBA"
+        val bytes = byteArrayOf(1, 2, 3)
+        serverSave(5, bytes, 100)
+        assertEquals(SaveCheck.Ready(restored = true), sync.beforeLaunch(zelda))
+        assertArrayEquals(bytes, folder.files["mGBA/Zelda.srm"])
+        // nothing changed since: nothing happens before the next play, and nothing goes up after it
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
+        sync.afterPlay(listOf(zelda))
+        assertTrue(server.uploads.isEmpty())
+    }
+
+    @Test
+    fun aSaveChangedOnlyHereGoesUpAfterPlayOnce() = runBlocking {
+        on()
+        val old = byteArrayOf(1)
+        serverSave(5, old, 100)
+        folder.files["mGBA/Zelda.srm"] = old
+        record(md5(old), 5)
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(9)
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
+        sync.afterPlay(listOf(zelda))
+        assertEquals(listOf("mGBA:Zelda.srm"), server.uploads.map { "${it.first}:${it.second}" })
+        sync.afterPlay(listOf(zelda))
+        assertEquals(1, server.uploads.size)
+    }
+
+    @Test
+    fun aSaveChangedOnlyOnTheServerReplacesTheDevicesWhichIsAlreadyThere() = runBlocking {
+        on()
+        val old = byteArrayOf(1)
+        folder.files["mGBA/Zelda.srm"] = old
+        record(md5(old), 5)
+        serverSave(6, byteArrayOf(2), 200)
+        assertEquals(SaveCheck.Ready(restored = true), sync.beforeLaunch(zelda))
+        assertArrayEquals(byteArrayOf(2), folder.files["mGBA/Zelda.srm"])
+        assertTrue("the device's copy was on the server already", folder.backups.isEmpty())
+    }
+
+    @Test
+    fun whenBothChangedThePlayerChoosesAndTheDevicesCopyIsKept() = runBlocking {
+        on()
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(3)
+        folder.modified = 50
+        record(md5(byteArrayOf(1)), 5)
+        serverSave(6, byteArrayOf(2), 200)
+        assertEquals(SaveCheck.Ask(deviceAt = 50, serverAt = 200), sync.beforeLaunch(zelda))
+        assertArrayEquals("nothing changes until the player picks", byteArrayOf(3), folder.files["mGBA/Zelda.srm"])
+
+        assertNull(sync.resolve(zelda, keepDevice = false))
+        assertArrayEquals(byteArrayOf(2), folder.files["mGBA/Zelda.srm"])
+        assertArrayEquals(byteArrayOf(3), folder.backups.single())
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
+    }
+
+    @Test
+    fun keepingTheDevicesSaveSendsItUp() = runBlocking {
+        on()
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(3)
+        record(md5(byteArrayOf(1)), 5)
+        serverSave(6, byteArrayOf(2), 200)
+        assertNull(sync.resolve(zelda, keepDevice = true))
+        assertEquals(1, server.uploads.size)
+        assertArrayEquals(byteArrayOf(3), folder.files["mGBA/Zelda.srm"])
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
+    }
+
+    @Test
+    fun aServerThatDoesNotAnswerLetsTheGameStart() = runBlocking {
+        on()
+        server.down = true
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(zelda))
+    }
+
+    private inner class FakeFolder : SaveFolder {
+        val files = LinkedHashMap<String, ByteArray>()
+        val cores = mutableListOf<String>()
+        val backups = mutableListOf<ByteArray>()
+        var modified = 10L
+
+        override fun find(romBase: String): LocalSave? = files.entries.firstOrNull { it.key.substringAfterLast('/') == "$romBase.srm" }?.let { (path, bytes) ->
+            LocalSave(path.substringBeforeLast('/', "").ifEmpty { null }, path.substringAfterLast('/'), modified, bytes)
+        }
+
+        override fun folders(): List<String> = cores + files.keys.mapNotNull { it.substringBeforeLast('/', "").ifEmpty { null } }
+
+        override fun write(folder: String?, name: String, bytes: ByteArray) {
+            files[if (folder == null) name else "$folder/$name"] = bytes
+        }
+
+        override fun backUp(save: LocalSave, at: Long) {
+            backups += save.bytes
+        }
+    }
+
+    private inner class FakeServer : RomMSaveServer {
+        val saves = LinkedHashMap<RomMSave, ByteArray>()
+        val uploads = mutableListOf<Pair<String, String>>()
+        var down = false
+        private var nextId = 100L
+
+        override fun saves(romId: Int): List<RomMSave> {
+            if (down) throw java.io.IOException("down")
+            return saves.keys.filter { it.romId == romId }
+        }
+
+        override fun saveContent(save: RomMSave, maxBytes: Int): ByteArray = saves.getValue(save)
+
+        override fun uploadSave(romId: Int, emulator: String, deviceId: String, fileName: String, bytes: ByteArray): RomMSave {
+            uploads += emulator to fileName
+            now += 1
+            return RomMSave(nextId++, romId, fileName, "srm", emulator, now, md5(bytes), bytes.size.toLong()).also { saves[it] = bytes }
+        }
+
+        override fun version(): String = "5.4.1"
+        override fun registerDevice(name: String, clientVersion: String, hostname: String) = "lumen-device"
+        override fun uploadPlay(deviceId: String, sessions: List<RomMPlayUpload>) = emptyMap<Int, RomMUploadResult>()
+        override fun playSessions(startAfter: Long) = emptyList<RomMPlaySession>()
+    }
+}
