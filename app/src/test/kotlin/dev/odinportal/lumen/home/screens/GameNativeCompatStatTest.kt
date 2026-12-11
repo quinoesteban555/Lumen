@@ -137,6 +137,8 @@ class GameNativeCompatStatTest {
         assertEquals("Mixed", libraryStats(view, null, GameNativeVerdict.MIXED).last().value)
         assertEquals(listOf("Playtime", "Last played", "Platform"), captions(detailsStats(view, null)))
         assertEquals("Likely broken", detailsStats(view, null, GameNativeVerdict.LIKELY_BROKEN).last().value)
+        assertEquals("a game on the RomM server says so", listOf("Playtime", "Last played", "Platform", "RomM"), captions(detailsStats(view, null, onRomM = true)))
+        assertEquals("Linked", detailsStats(view, null, onRomM = true).last().value)
         assertNull(compatibilityStat(null))
     }
 

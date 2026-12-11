@@ -818,6 +818,9 @@ interface RomMPort {
     /** Turns [emulator]'s save sync on with [folder] (picked with the folder picker), or off with null. */
     suspend fun setSaveSync(emulator: dev.odinportal.lumen.core.romm.SaveEmulator, folder: String?) = Unit
 
+    /** Whether [game] is linked to a game on the server (its play time and saves sync). */
+    fun isOnRomM(game: dev.odinportal.lumen.core.library.GameEntry): Boolean = false
+
     /** Whether [emulator]'s saves may be in its own Android/data folder and Shizuku is installed to reach it. */
     fun appDataPossible(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean = false
 

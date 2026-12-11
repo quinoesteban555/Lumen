@@ -381,6 +381,7 @@ class AppGraph(private val app: Application) {
                     }
                     rommSaves.turnOn(emulator, folder)
                 }
+                override fun isOnRomM(game: dev.odinportal.lumen.core.library.GameEntry) = romm.romIdFor(game.source.name, game.launchExtras) != null
                 override fun appDataPossible(emulator: dev.odinportal.lumen.core.romm.SaveEmulator) = emulator.appData && privilegedGateway.reachesAppData
                 override suspend fun reachesAppData(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean {
                     if (rommSaves.reachesAppData(emulator)) return true

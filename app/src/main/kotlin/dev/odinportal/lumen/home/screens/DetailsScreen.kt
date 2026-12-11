@@ -133,12 +133,21 @@ private const val BAND_VEIL_TOP_ALPHA = 0xE0 / 255f
 /** su a second with the stick all the way (Selene's description `TopSpeed`). */
 private const val DESCRIPTION_STICK_TOP_SPEED = 240f
 
-/** RELEASED is omitted without a date, as on Selene's page; COMPATIBILITY (GameNative's list) when it's known. */
-internal fun detailsStats(game: GameView, sourcePackage: String?, compat: dev.odinportal.lumen.core.library.GameNativeVerdict? = null): List<Stat> = listOfNotNull(
+/**
+ * RELEASED is omitted without a date, as on Selene's page; ROMM when the game is linked to the RomM server (its play time
+ * and saves sync); COMPATIBILITY (GameNative's list) when it's known.
+ */
+internal fun detailsStats(
+    game: GameView,
+    sourcePackage: String?,
+    compat: dev.odinportal.lumen.core.library.GameNativeVerdict? = null,
+    onRomM: Boolean = false,
+): List<Stat> = listOfNotNull(
     Stat("Playtime", formatPlaytime(game.entry.totalPlayMillis)),
     Stat("Last played", formatLastPlayed(game.entry.lastPlayedAtMillis)),
     game.meta?.releaseDate?.takeIf { it.isNotBlank() }?.let { Stat("Released", releaseDay(it)) },
     sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM], game.entry.id),
+    Stat("RomM", "Linked").takeIf { onRomM },
     compatibilityStat(compat),
 )
 
@@ -273,7 +282,10 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
                         }
                         Spacer(Modifier.height(LumenSpacing.S26.su))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            StatRow(detailsStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), rememberGameNativeVerdict(controller.deps.gameNativeCompat, shown.id)))
+                            // links are known once the server's list is read: looked at again each time its state changes
+                            val rommState by controller.deps.romm.state.collectAsStateWithLifecycle()
+                            val onRomM = remember(rommState, shown.entry) { controller.deps.romm.isOnRomM(shown.entry) }
+                            StatRow(detailsStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), rememberGameNativeVerdict(controller.deps.gameNativeCompat, shown.id), onRomM))
                             achievements?.let { (unlocked, total) -> AchievementsStat(unlocked, total) }
                         }
                         val genres = shown.meta?.genres.orEmpty()
