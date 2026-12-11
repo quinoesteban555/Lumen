@@ -23,7 +23,7 @@ downloads altogether, in Settings > Art and Downloads.
 | Games installed on your PC (only with PC streaming and a Steam sign-in) | Steam (`api.steampowered.com`) | Your Steam sign-in, to list the computers signed in to your Steam account and the games installed on your PC, so only those are added to it |
 | Your Steam Family's shared games (only with a Steam sign-in) | Steam (`api.steampowered.com`) | Your Steam sign-in, to list the games your Steam Family shares with you, so one you installed in GameNative shows in Lumen; kept in memory only |
 | ROM achievements (only if you sign in) | RetroAchievements (`retroachievements.org`, badges from `media.retroachievements.org`) | Your RetroAchievements username and Web API key, and the RetroAchievements ids of the games you open. Your ROM files never leave the device: Lumen hashes them on the device |
-| Your RomM server's games (only if you connect one) | Your own RomM server; cover pictures it names on IGDB (`images.igdb.com`) | Your RomM login, to list its games and download the ones you install. Their details, covers and screenshots come from the server itself, so those games aren't looked up on Steam, IGDB, SteamGridDB or YouTube |
+| Your RomM server's games (only if you connect one) | Your own RomM server; cover pictures it names on IGDB (`images.igdb.com`) | Your RomM login, to list its games, download the ones you install, and copy its BIOS files when you choose Get BIOS. Their details, covers and screenshots come from the server itself, so those games aren't looked up on Steam, IGDB, SteamGridDB or YouTube |
 | Update check (can be turned off in Settings > Notifications) | GitHub (`api.github.com`) | Nothing about you |
 
 ## On your device only

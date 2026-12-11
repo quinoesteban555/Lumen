@@ -349,7 +349,13 @@ class AppGraph(private val app: Application) {
                         extras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM].orEmpty(),
                         game.title,
                         uiSettingsRepository.currentAppPreferences().romsTreeUri,
+                        multipleFiles = extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_MULTI] == "1",
                     )
+                }
+                override fun biosFolder(): String? = romm.biosFolder()
+                override suspend fun copyBios(folder: String): dev.odinportal.lumen.core.romm.BiosCopy {
+                    romm.setBiosFolder(folder)
+                    return romm.copyBios(folder)
                 }
             },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),

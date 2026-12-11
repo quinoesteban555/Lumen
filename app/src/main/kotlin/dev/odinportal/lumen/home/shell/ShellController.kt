@@ -168,6 +168,20 @@ class ShellDependencies(
 )
 
 /** The Steam sign-in reminder's line: "Sign in by 3 Jun". */
+/** RetroArch's system folder on internal storage, where its cores look for BIOS files: the picker opens there. */
+private const val RETROARCH_SYSTEM = "primary:RetroArch/system"
+
+/** What Get BIOS says after copying the server's BIOS files, and whether it went wrong. */
+internal fun biosNotice(copy: dev.odinportal.lumen.core.romm.BiosCopy): Pair<String, Boolean> = when {
+    copy.copied > 0 && copy.failed > 0 -> "Copied ${biosFiles(copy.copied)}. ${biosFiles(copy.failed).replaceFirstChar(Char::uppercase)} couldn't be saved." to true
+    copy.copied > 0 -> "Copied ${biosFiles(copy.copied)}." to false
+    copy.failed > 0 -> "${biosFiles(copy.failed).replaceFirstChar(Char::uppercase)} couldn't be saved." to true
+    copy.kept > 0 -> "The BIOS files are already there." to false
+    else -> "Your RomM server has no BIOS files for the consoles Lumen plays." to false
+}
+
+private fun biosFiles(count: Int) = if (count == 1) "1 BIOS file" else "$count BIOS files"
+
 internal fun steamSignInByNotice(atMillis: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String {
     val date = java.time.Instant.ofEpochMilli(atMillis).atZone(zone).toLocalDate()
     return "Sign in by " + java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH).format(date)
@@ -2796,6 +2810,23 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 ?: deps.libraryActions.suggestedRomsFolder()
                 ?: deps.libraryActions.libraryFolder.value?.let(::pickerStart)
             pickFolder(initial, sound = false) { treeUri -> deps.libraryActions.setRomsFolder(treeUri) }
+        }
+    }
+
+    /**
+     * Game sources > RomM server > Get BIOS: the picker opens on the folder used last time, else RetroArch's system
+     * folder, and the server's BIOS files are copied there.
+     */
+    fun getBiosFromRomM() {
+        val initial = deps.romm.biosFolder()?.let(::pickerStart) ?: SafLocation.storageFolder(RETROARCH_SYSTEM).toString()
+        pickFolder(initial, refresh = false, successSound = false) { treeUri ->
+            val (title, failed) = try {
+                biosNotice(deps.romm.copyBios(treeUri))
+            } catch (e: java.io.IOException) {
+                (e.message ?: "The BIOS files couldn't be copied.") to true
+            }
+            sounds.play(if (failed) UiSound.ALERT else UiSound.SUCCESS)
+            showNotice(title, "", if (failed) NoticeKind.ALERT else NoticeKind.DONE)
         }
     }
 

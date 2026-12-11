@@ -19,10 +19,31 @@ class RomMTest {
         val platforms = RomMApi.parsePlatforms(
             """[{"id":1,"slug":"gbc","fs_slug":"gbc","name":"Game Boy Color","igdb_slug":"gbc","rom_count":3,"custom_name":null},
                {"id":2,"slug":"ngc","fs_slug":"gamecube","name":"GameCube","igdb_slug":"ngc","rom_count":1},
-               {"id":3,"slug":"win","fs_slug":"win","name":"PC","igdb_slug":"win","rom_count":9}]""",
+               {"id":3,"slug":"win","fs_slug":"win","name":"PC","igdb_slug":"win","rom_count":9},
+               {"id":4,"slug":"switch","fs_slug":"switch","name":"Nintendo Switch","igdb_slug":"switch","rom_count":2},
+               {"id":5,"slug":"switch-2","fs_slug":"switch-2","name":"Nintendo Switch 2","igdb_slug":"switch-2","rom_count":1},
+               {"id":6,"slug":"ns2","fs_slug":"Switch 2 dumps","name":"Switch 2","igdb_slug":"switch-2","rom_count":1}]""",
         )
-        assertEquals(listOf("gbc", "gc", null), platforms.map { RomMApi.systemFor(it)?.id })
+        // Switch 2 games are their own platform, not Switch's
+        assertEquals(listOf("gbc", "gc", null, "switch", "switch2", "switch2"), platforms.map { RomMApi.systemFor(it)?.id })
         assertEquals("Game Boy Color", platforms[0].name)
+    }
+
+    @Test
+    fun theServersBiosFilesAreReadAndThoseItLacksOrThatNameAFolderAreLeftOut() {
+        val files = RomMApi.parseFirmware(
+            """[{"id":1,"file_name":"scph5501.bin","file_size_bytes":524288,"md5_hash":"490F666E1AFB15B7362B406ED1CEA246","platform_id":4,"missing_from_fs":false},
+               {"id":2,"file_name":"gba_bios.bin","file_size_bytes":16384,"md5_hash":null,"platform_id":5},
+               {"id":3,"file_name":"gone.bin","platform_id":5,"missing_from_fs":true},
+               {"id":4,"file_name":"../escape.bin","platform_id":5}]""",
+        )
+        assertEquals(listOf("scph5501.bin", "gba_bios.bin"), files.map { it.fileName })
+        assertEquals("490f666e1afb15b7362b406ed1cea246", files[0].md5)
+        assertNull(files[1].md5)
+        // Flycast and the PS2 core read a folder inside RetroArch's system folder
+        assertEquals("dc", RomMApi.biosFolder("dreamcast"))
+        assertEquals("pcsx2/bios", RomMApi.biosFolder("ps2"))
+        assertNull(RomMApi.biosFolder("psx"))
     }
 
     @Test

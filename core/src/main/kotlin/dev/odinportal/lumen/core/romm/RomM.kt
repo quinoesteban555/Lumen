@@ -69,6 +69,21 @@ data class RomMInfo(
 /** Why the server couldn't be used, for the player. */
 class RomMException(message: String) : IOException(message)
 
+/** A BIOS or firmware file on the server for [platformId] (`GET /api/firmware`); [md5] null when it has none. */
+data class RomMFirmware(val id: Int, val fileName: String, val sizeBytes: Long, val md5: String?, val platformId: Int)
+
+/** A server's answer: status, body length (-1 unknown), headers (lower-case names) and body. */
+class Reply(val status: Int, val length: Long, val headers: Map<String, String>, val body: InputStream)
+
+/** Where a download picks up: [offset] bytes already saved, and the [validator] (ETag or Last-Modified) they came with. */
+data class Resume(val offset: Long, val validator: String?)
+
+/**
+ * What the server sends of a file: bytes from [start] (0: the whole file again), of [total] (-1 unknown), with its
+ * [validator]; [complete] when there was nothing left to send.
+ */
+data class Transfer(val start: Long, val total: Long, val validator: String?, val complete: Boolean = false)
+
 /** RomM's API (backend/endpoints: `GET /api/platforms`, `GET /api/roms`, `GET /api/roms/{id}/content/{file}`). */
 object RomMApi {
     fun parsePlatforms(json: String): List<RomMPlatform> = try {
@@ -194,20 +209,56 @@ object RomMApi {
         componentClass = null,
         source = GameSource.EMULATION,
         artwork = GameArtwork(),
-        launchExtras = mapOf(
-            Emulation.EXTRA_SYSTEM to system.id,
-            EXTRA_ROM_ID to rom.id.toString(),
-            EXTRA_FILE to rom.fileName,
-            EXTRA_SIZE to rom.sizeBytes.toString(),
-            EXTRA_SERVER to address,
-        ),
+        launchExtras = buildMap {
+            put(Emulation.EXTRA_SYSTEM, system.id)
+            put(EXTRA_ROM_ID, rom.id.toString())
+            put(EXTRA_FILE, rom.fileName)
+            put(EXTRA_SIZE, rom.sizeBytes.toString())
+            put(EXTRA_SERVER, address)
+            if (rom.multipleFiles) put(EXTRA_MULTI, "1")
+        },
         installState = InstallState.NOT_INSTALLED,
     )
+
+    /** The server's BIOS files (`GET /api/firmware`), those it lists as missing left out. */
+    fun parseFirmware(json: String): List<RomMFirmware> {
+        val list = try {
+            JSONArray(json)
+        } catch (e: JSONException) {
+            throw RomMException("The server's BIOS list couldn't be read.")
+        }
+        return (0 until list.length()).mapNotNull { i ->
+            val o = list.optJSONObject(i) ?: return@mapNotNull null
+            val name = o.optString("file_name").takeIf { it.isNotBlank() && !it.contains('/') && !it.contains('\\') } ?: return@mapNotNull null
+            if (o.optBoolean("missing_from_fs", false)) return@mapNotNull null
+            RomMFirmware(o.optInt("id"), name, o.optLong("file_size_bytes", -1L), o.optString("md5_hash").takeIf { it.isNotBlank() && it != "null" }?.lowercase(), o.optInt("platform_id", -1))
+        }
+    }
+
+    /**
+     * The folder inside RetroArch's system folder a [systemId]'s BIOS goes in: Flycast reads `dc/`, the PS2 core
+     * `pcsx2/bios/`; the rest the folder itself.
+     */
+    fun biosFolder(systemId: String): String? = when (systemId) {
+        "dreamcast" -> "dc"
+        "ps2" -> "pcsx2/bios"
+        else -> null
+    }
+
+    /**
+     * The name a game from RomM is saved under: its file's, or for a game of several files (RomM's [fileName] is then its
+     * folder) the zip RomM sends, so the ROMs folder's scan sees a `.zip`.
+     */
+    fun savedName(fileName: String, multipleFiles: Boolean): String =
+        if (multipleFiles && !fileName.endsWith(".zip", ignoreCase = true)) "$fileName.zip" else fileName
 
     const val EXTRA_ROM_ID = "romm.rom"
     const val EXTRA_FILE = "romm.file"
     const val EXTRA_SIZE = "romm.size"
     const val EXTRA_SERVER = "romm.server"
+
+    /** Set on a game of several files, which RomM sends as one zip. */
+    const val EXTRA_MULTI = "romm.multi"
 
     fun isRomM(extras: Map<String, String>): Boolean = extras[EXTRA_ROM_ID] != null
 }
@@ -265,12 +316,48 @@ class RomMClient(private val config: RomMConfig) {
         return all
     }
 
-    /** Streams [rom]'s file to [sink], reporting bytes done of the total; RomM zips a game of several files. */
-    fun download(rom: RomMRom, sink: (InputStream, Long) -> Unit) {
+    /**
+     * Streams [rom]'s file to [sink]; RomM zips a game of several files. With [resume] (bytes already saved and the
+     * validator they came with) only the rest is asked for, and only if the file hasn't changed since ([Transfer.start]
+     * says where the bytes sent begin: 0 when the server sends it all again).
+     */
+    fun download(rom: RomMRom, resume: Resume? = null, sink: (InputStream, Transfer) -> Unit) {
         val path = "/api/roms/${rom.id}/content/" + URLEncoder.encode(rom.fileName, "UTF-8").replace("+", "%20")
-        request(path) { status, length, body ->
+        val from = resume?.takeIf { it.offset > 0 && it.validator != null }
+        val headers = mutableMapOf("Accept-Encoding" to "identity")
+        when {
+            from != null -> {
+                headers["Range"] = "bytes=${from.offset}-"
+                headers["If-Range"] = from.validator!!
+            }
+            // RomM 5.1 and later answer a ranged request with a stored zip, which can be resumed (its streamed one can't)
+            rom.multipleFiles -> headers["Range"] = "bytes=0-"
+        }
+        send(path, headers = headers) { reply ->
+            // asked for the rest of a file that is already whole
+            if (reply.status == 416 && from != null) {
+                sink(InputStream.nullInputStream(), Transfer(from.offset, from.offset, from.validator, complete = true))
+                return@send
+            }
+            check(reply.status, path)
+            val encoding = reply.headers["content-encoding"]
+            if (encoding != null && !encoding.equals("identity", ignoreCase = true)) throw RomMException("The server sent the game compressed, so it can't be saved.")
+            val validator = reply.headers["etag"]?.takeUnless { it.startsWith("W/") } ?: reply.headers["last-modified"]
+            val range = if (reply.status == 206) reply.headers["content-range"]?.let(::parseContentRange) else null
+            val transfer = if (range != null) Transfer(range.first, range.second, validator) else Transfer(0, reply.length, validator)
+            sink(reply.body, transfer)
+        }
+    }
+
+    /** The BIOS files the server holds for [platformId]. */
+    fun firmware(platformId: Int): List<RomMFirmware> = RomMApi.parseFirmware(getText("/api/firmware?platform_id=$platformId"))
+
+    /** [firmware]'s file, at most [maxBytes]. */
+    fun firmwareFile(firmware: RomMFirmware, maxBytes: Int = MAX_BIOS_BYTES): ByteArray {
+        val path = "/api/firmware/${firmware.id}/content/" + URLEncoder.encode(firmware.fileName, "UTF-8").replace("+", "%20")
+        return request(path) { status, _, body ->
             check(status, path)
-            sink(body, length)
+            readAll(body, maxBytes)
         }
     }
 
@@ -288,21 +375,35 @@ class RomMClient(private val config: RomMConfig) {
         }
     }
 
-    private fun <T> request(path: String, read: (Int, Long, InputStream) -> T): T {
+    private fun <T> request(path: String, read: (Int, Long, InputStream) -> T): T = send(path) { read(it.status, it.length, it.body) }
+
+    /** [method] on [path] with extra [headers] and a [body] ([headers] then name its Content-Type). */
+    private fun <T> send(path: String, method: String = "GET", headers: Map<String, String> = emptyMap(), body: ByteArray? = null, read: (Reply) -> T): T {
         val url = base.resolve(base.path.trimEnd('/') + path)
-        return if (base.scheme == "https") httpsRequest(url, read) else plainRequest(url, read)
+        val request = Request(method, headers, body)
+        return if (base.scheme == "https") httpsRequest(url, request, read) else plainRequest(url, request, read)
     }
 
-    private fun <T> httpsRequest(url: URI, read: (Int, Long, InputStream) -> T): T {
+    private class Request(val method: String, val headers: Map<String, String>, val body: ByteArray?)
+
+    private fun <T> httpsRequest(url: URI, request: Request, read: (Reply) -> T): T {
         val connection = url.toURL().openConnection() as HttpURLConnection
         connection.connectTimeout = TIMEOUT_MS
         connection.readTimeout = READ_TIMEOUT_MS
+        connection.requestMethod = request.method
         connection.setRequestProperty("Authorization", authorization)
         connection.setRequestProperty("Accept", "application/json, */*")
+        request.headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         try {
+            request.body?.let { bytes ->
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(bytes.size)
+                connection.outputStream.use { it.write(bytes) }
+            }
             val status = connection.responseCode
             val body = if (status in 200..299) connection.inputStream else (connection.errorStream ?: InputStream.nullInputStream())
-            return body.use { read(status, connection.contentLengthLong, it) }
+            val headers = connection.headerFields.filterKeys { it != null }.mapKeys { it.key.lowercase() }.mapValues { it.value.firstOrNull().orEmpty() }
+            return body.use { read(Reply(status, connection.contentLengthLong, headers, it)) }
         } catch (e: IOException) {
             if (e is RomMException) throw e
             throw RomMException("The server didn't answer at ${config.address}.")
@@ -312,7 +413,7 @@ class RomMClient(private val config: RomMConfig) {
     }
 
     /** HTTP/1.1 over a socket for a local server ([isLocal]), with redirects to the same kind of address followed. */
-    private fun <T> plainRequest(url: URI, read: (Int, Long, InputStream) -> T, redirects: Int = 0): T {
+    private fun <T> plainRequest(url: URI, request: Request, read: (Reply) -> T, redirects: Int = 0): T {
         val host = url.host ?: throw RomMException("Enter the server's address, such as http://192.168.1.50:8080.")
         if (!isLocal(host)) throw RomMException("Use https:// for a server outside your home network.")
         val port = if (url.port > 0) url.port else 80
@@ -321,9 +422,11 @@ class RomMClient(private val config: RomMConfig) {
             Socket().use { socket ->
                 socket.connect(InetSocketAddress(host, port), TIMEOUT_MS)
                 socket.soTimeout = READ_TIMEOUT_MS
-                val head = "GET $target HTTP/1.1\r\nHost: $host:$port\r\nAuthorization: $authorization\r\n" +
-                    "Accept: application/json, */*\r\nUser-Agent: Lumen\r\nConnection: close\r\n\r\n"
-                socket.getOutputStream().apply { write(head.toByteArray(Charsets.ISO_8859_1)); flush() }
+                socket.getOutputStream().apply {
+                    write(requestHead(request, target, "$host:$port", authorization).toByteArray(Charsets.ISO_8859_1))
+                    request.body?.let(::write)
+                    flush()
+                }
                 val input = BufferedInputStream(socket.getInputStream())
                 val statusLine = readLine(input) ?: throw RomMException("The server didn't answer at ${config.address}.")
                 val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: throw RomMException("That address isn't a RomM server.")
@@ -336,7 +439,7 @@ class RomMClient(private val config: RomMConfig) {
                 }
                 if (status in 300..399 && redirects < 3) {
                     val location = headers["location"] ?: throw RomMException("The server answered $status.")
-                    return plainRequest(url.resolve(location), read, redirects + 1)
+                    return plainRequest(url.resolve(location), request, read, redirects + 1)
                 }
                 val length = headers["content-length"]?.toLongOrNull() ?: -1L
                 val body: InputStream = when {
@@ -344,7 +447,7 @@ class RomMClient(private val config: RomMConfig) {
                     length >= 0 -> LimitedInput(input, length)
                     else -> input
                 }
-                return read(status, length, body)
+                return read(Reply(status, length, headers, body))
             }
         } catch (e: IOException) {
             if (e is RomMException) throw e
@@ -389,8 +492,26 @@ class RomMClient(private val config: RomMConfig) {
     companion object {
         private const val PAGE = 500
         private const val MAX_ROMS = 20_000
+
+        /** BIOS files are small (the PS2's are the biggest, a few MB); a bigger one isn't a BIOS. */
+        const val MAX_BIOS_BYTES = 64 * 1024 * 1024
         private const val TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 60_000
+
+        /** A request's line and headers for the socket client; the body, if any, follows them. */
+        private fun requestHead(request: Request, target: String, hostPort: String, authorization: String): String = buildString {
+            append("${request.method} $target HTTP/1.1\r\nHost: $hostPort\r\nAuthorization: $authorization\r\n")
+            append("Accept: application/json, */*\r\nUser-Agent: Lumen\r\nConnection: close\r\n")
+            request.headers.forEach { (name, value) -> append("$name: $value\r\n") }
+            request.body?.let { append("Content-Length: ${it.size}\r\n") }
+            append("\r\n")
+        }
+
+        /** `Content-Range: bytes 100-199/1000` as (100, 1000); the total is -1 when the server says `*`. */
+        internal fun parseContentRange(value: String): Pair<Long, Long>? {
+            val match = Regex("""bytes\s+(\d+)-\d+/(\d+|\*)""", RegexOption.IGNORE_CASE).find(value) ?: return null
+            return match.groupValues[1].toLong() to (match.groupValues[2].toLongOrNull() ?: -1L)
+        }
 
         /** `192.168.1.50:8080` or `http://...`; a scheme is added when it has none (http, as servers at home are). */
         fun parseAddress(text: String): URI? {

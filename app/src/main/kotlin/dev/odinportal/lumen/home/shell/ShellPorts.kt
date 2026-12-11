@@ -794,6 +794,12 @@ interface RomMPort {
 
     /** Downloads a RomM game into the ROMs folder; null when it's there, else why not. */
     suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String?
+
+    /** The folder the server's BIOS files were last copied to; null before. */
+    fun biosFolder(): String? = null
+
+    /** Copies the server's BIOS files into [folder] (picked with the folder picker), kept for next time. */
+    suspend fun copyBios(folder: String): dev.odinportal.lumen.core.romm.BiosCopy = throw java.io.IOException("RomM isn't available.")
 }
 
 object NoRomM : RomMPort {

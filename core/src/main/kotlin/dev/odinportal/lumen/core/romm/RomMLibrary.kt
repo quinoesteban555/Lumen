@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.core.romm
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import dev.odinportal.lumen.core.diagnostics.LumenLog
@@ -32,6 +33,9 @@ data class RomMState(
     val downloading: String? = null,
     val progress: Float = 0f,
 )
+
+/** What copying the server's BIOS files did: files saved, files already there, files that couldn't be saved. */
+data class BiosCopy(val copied: Int, val kept: Int, val failed: Int)
 
 /** What the RomM server knows of its games, for the media downloads (instead of Steam, IGDB and SteamGridDB). */
 interface RomMMetadataSource {
@@ -169,9 +173,9 @@ class RomMLibrary(
                 client.roms(platform.id)
                     .onEach { rom ->
                         infos[rom.id] = rom.info
-                        files[fileKey(system.id, rom.fileName)] = rom.id
+                        files[fileKey(system.id, RomMApi.savedName(rom.fileName, rom.multipleFiles))] = rom.id
                     }
-                    .filter { it.fileName.lowercase() !in localFiles[system.id].orEmpty() }
+                    .filter { RomMApi.savedName(it.fileName, it.multipleFiles).lowercase() !in localFiles[system.id].orEmpty() }
                     // a game of several files comes as RomM's zip, which only some emulators open: those that list zip
                     .filter { !it.multipleFiles || "zip" in system.extensions }
                     .map { RomMApi.entry(key, it, system, cfg.address) }
@@ -186,10 +190,20 @@ class RomMLibrary(
     }
 
     /**
-     * Downloads [title] (RomM [romId], file [fileName], [systemId]) into the ROMs folder [romsTree]: into its folder for
-     * the system (made when there is none), as a partial file renamed when complete. Null when it's there, else why not.
+     * Downloads [title] (RomM [romId], file [fileName], [systemId]; [multipleFiles] when RomM sends it as a zip) into the
+     * ROMs folder [romsTree]: into its folder for the system (made when there is none), as a partial file renamed when
+     * complete. A download that stops keeps its partial file and goes on from there next time, if the server's file
+     * hasn't changed. Null when it's there, else why not.
      */
-    suspend fun download(romId: Int, fileName: String, sizeBytes: Long, systemId: String, title: String, romsTree: String?): String? =
+    suspend fun download(
+        romId: Int,
+        fileName: String,
+        sizeBytes: Long,
+        systemId: String,
+        title: String,
+        romsTree: String?,
+        multipleFiles: Boolean = false,
+    ): String? =
         withContext(Dispatchers.IO) {
             val cfg = current() ?: return@withContext "Set up your RomM server in Game sources first."
             val tree = romsTree?.let(Uri::parse) ?: return@withContext "Choose a ROMs folder in Game sources first: games from RomM are saved there."
@@ -202,24 +216,43 @@ class RomMLibrary(
                 return@withContext ROMS_READ_ONLY
             }
             val rootId = SafLocation.documentId(tree)
-            val partialName = "$fileName.part"
+            val savedName = RomMApi.savedName(fileName, multipleFiles)
+            val partialName = "$savedName.part"
+            val marks = context.getSharedPreferences(RESUME_PREFS, Context.MODE_PRIVATE)
+            val markKey = "${serverKey(cfg.address)}:$romId"
             var partial: Uri? = null
+            // the partial file can be resumed: it is kept when the download stops
+            var keep = false
             mutable.update { it.copy(downloading = title, progress = 0f) }
             try {
                 val folderId = childFolder(treeUri, rootId, system.folders.first())
                     ?: return@withContext "Lumen can't save in your ROMs folder. Choose it again in Game sources."
                 val folderUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, folderId)
-                // a partial file left by a download that stopped goes first
-                findChild(treeUri, folderId, partialName)?.let { DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, it)) }
-                val created = DocumentsContract.createDocument(resolver, folderUri, "application/octet-stream", partialName)
+                // a partial file left by a download that stopped: picked up where it stopped, if Lumen knows what it holds
+                val left = findChild(treeUri, folderId, partialName)?.let { DocumentsContract.buildDocumentUriUsingTree(treeUri, it) }
+                val validator = marks.getString(markKey, null)
+                val leftSize = left?.let(::sizeOf) ?: 0L
+                val resume = if (left != null && validator != null && leftSize > 0) Resume(leftSize, validator) else null
+                if (left != null && resume == null) DocumentsContract.deleteDocument(resolver, left)
+                val target = (if (resume != null) left else null)
+                    ?: DocumentsContract.createDocument(resolver, folderUri, "application/octet-stream", partialName)
                     ?: return@withContext "Lumen can't save in your ROMs folder. Choose it again in Game sources."
-                partial = created
-                val rom = RomMRom(romId, title, fileName, sizeBytes, -1, false, null)
-                clientFor(cfg).download(rom) { body, length ->
-                    val total = if (length > 0) length else sizeBytes
-                    resolver.openOutputStream(created, "w")?.use { out ->
+                partial = target
+                val rom = RomMRom(romId, title, fileName, sizeBytes, -1, multipleFiles, null)
+                clientFor(cfg).download(rom, resume) { body, transfer ->
+                    val append = transfer.start > 0
+                    // the server sent a part Lumen didn't ask for: start again next time
+                    if (append && transfer.start != resume?.offset) {
+                        marks.edit().remove(markKey).apply()
+                        throw IOException("The download stopped. Try again.")
+                    }
+                    if (transfer.validator != null) marks.edit().putString(markKey, transfer.validator).apply() else marks.edit().remove(markKey).apply()
+                    keep = transfer.validator != null
+                    if (transfer.complete) return@download
+                    val total = if (transfer.total > 0) transfer.total else sizeBytes
+                    resolver.openOutputStream(target, if (append) "wa" else "wt")?.use { out ->
                         val buffer = ByteArray(256 * 1024)
-                        var done = 0L
+                        var done = transfer.start
                         var shown = -1
                         while (true) {
                             val n = body.read(buffer)
@@ -234,27 +267,115 @@ class RomMLibrary(
                                 }
                             }
                         }
-                        if (length > 0 && done < length) throw IOException("The download stopped before the end.")
+                        if (transfer.total > 0 && done < transfer.total) throw IOException("The download stopped before the end.")
                     } ?: throw IOException("Lumen can't write in your ROMs folder.")
                 }
-                findChild(treeUri, folderId, fileName)?.let { DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, it)) }
-                DocumentsContract.renameDocument(resolver, created, fileName)
+                findChild(treeUri, folderId, savedName)?.let { DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, it)) }
+                DocumentsContract.renameDocument(resolver, target, savedName)
                 partial = null
+                marks.edit().remove(markKey).apply()
                 null
             } catch (e: SecurityException) {
                 LumenLog.w(TAG, "Download refused by the ROMs folder", e.message)
+                keep = false
                 "Lumen can't save in your ROMs folder. Choose it again in Game sources."
             } catch (e: IOException) {
                 LumenLog.w(TAG, "Download failed", "${e.javaClass.simpleName}: ${e.message}")
-                e.message ?: "The download stopped."
+                val reason = e.message ?: "The download stopped."
+                if (keep) "$reason $RESUMES" else reason
             } catch (e: RuntimeException) {
                 LumenLog.w(TAG, "Download failed", "${e.javaClass.simpleName}: ${e.message}")
-                "The download stopped."
+                if (keep) "The download stopped. $RESUMES" else "The download stopped."
             } finally {
-                partial?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                partial?.takeUnless { keep }?.let {
+                    runCatching { DocumentsContract.deleteDocument(resolver, it) }
+                    marks.edit().remove(markKey).apply()
+                }
                 mutable.update { it.copy(downloading = null, progress = 0f) }
             }
         }
+
+    /** The folder BIOS files from the server were last copied to (RetroArch's system folder); null before. */
+    fun biosFolder(): String? = context.getSharedPreferences(BIOS_PREFS, Context.MODE_PRIVATE).getString(BIOS_FOLDER, null)
+
+    /** Keeps [folder] (picked with the folder picker) for BIOS files, with write access. */
+    suspend fun setBiosFolder(folder: String) = withContext(Dispatchers.IO) {
+        val uri = Uri.parse(folder)
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        context.getSharedPreferences(BIOS_PREFS, Context.MODE_PRIVATE).edit().putString(BIOS_FOLDER, folder).apply()
+    }
+
+    /**
+     * Copies the server's BIOS files for the consoles Lumen plays into [folder] (RetroArch's system folder; some cores
+     * read a folder inside it, [RomMApi.biosFolder]). A file already there with the same contents is left alone, and one
+     * that doesn't match the server's checksum isn't saved.
+     */
+    suspend fun copyBios(folder: String): BiosCopy = withContext(Dispatchers.IO) {
+        val cfg = current() ?: throw RomMException("Set up your RomM server in Game sources first.")
+        val resolver = context.contentResolver
+        val location = Uri.parse(folder)
+        val treeUri = SafLocation.grantUri(location)
+        if (resolver.persistedUriPermissions.none { it.uri == treeUri && it.isWritePermission }) {
+            throw RomMException("Lumen can't save in that folder. Choose it again.")
+        }
+        val rootId = SafLocation.documentId(location)
+        val client = clientFor(cfg)
+        var copied = 0
+        var kept = 0
+        var failed = 0
+        for (platform in client.platforms()) {
+            val system = RomMApi.systemFor(platform) ?: continue
+            val files = client.firmware(platform.id)
+            if (files.isEmpty()) continue
+            var folderId: String? = rootId
+            RomMApi.biosFolder(system.id)?.split('/')?.forEach { name -> folderId = folderId?.let { childFolder(treeUri, it, name) } }
+            val parent = folderId
+            if (parent == null) {
+                failed += files.size
+                continue
+            }
+            for (file in files) {
+                try {
+                    val existing = findChild(treeUri, parent, file.fileName)?.let { DocumentsContract.buildDocumentUriUsingTree(treeUri, it) }
+                    if (existing != null && sameBios(existing, file)) {
+                        kept++
+                        continue
+                    }
+                    val bytes = client.firmwareFile(file)
+                    if (file.md5 != null && md5(bytes) != file.md5) {
+                        LumenLog.w(TAG, "BIOS checksum differs", file.fileName)
+                        failed++
+                        continue
+                    }
+                    val target = existing
+                        ?: DocumentsContract.createDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, parent), "application/octet-stream", file.fileName)
+                    val written = target?.let { uri -> resolver.openOutputStream(uri, "wt")?.use { it.write(bytes) } } != null
+                    if (written) copied++ else failed++
+                } catch (e: IOException) {
+                    LumenLog.w(TAG, "BIOS copy failed", "${file.fileName}: ${e.message}")
+                    failed++
+                }
+            }
+        }
+        BiosCopy(copied, kept, failed)
+    }
+
+    /** Whether the file at [uri] is [file]: the same checksum, or the same size when the server has none. */
+    private fun sameBios(uri: Uri, file: RomMFirmware): Boolean {
+        val size = sizeOf(uri)
+        if (file.sizeBytes > 0 && size != file.sizeBytes) return false
+        val md5 = file.md5 ?: return size > 0
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return false
+        return md5(bytes) == md5
+    }
+
+    private fun md5(bytes: ByteArray): String = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** A document's size in bytes; 0 when unknown. */
+    private fun sizeOf(uri: Uri): Long =
+        context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use { c ->
+            if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        } ?: 0L
 
     override fun romIdFor(source: String, extras: Map<String, String>): Int? {
         if (source != GameSource.EMULATION.name) return null
@@ -311,6 +432,12 @@ class RomMLibrary(
 
     companion object {
         private const val TAG = "LumenRomM"
+
+        /** The validator each partial download came with, by server and game, so it can go on where it stopped. */
+        private const val RESUME_PREFS = "romm_downloads"
+        const val RESUMES = "Install it again to go on from there."
+        private const val BIOS_PREFS = "romm_bios"
+        private const val BIOS_FOLDER = "folder"
         const val ROMS_READ_ONLY = "Lumen can only read your ROMs folder. Choose it again in Game sources to save games there."
     }
 }

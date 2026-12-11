@@ -44,6 +44,7 @@ object RomMKeys {
     const val CONNECT = "romm:connect"
     const val ENABLE = "romm:enable"
     const val DISCONNECT = "romm:disconnect"
+    const val BIOS = "romm:bios"
 }
 
 internal const val ROMM_OFF = "Turned off. Your login is saved; Lumen doesn't contact the server."
@@ -74,7 +75,9 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     val keyboardUp = fields.any { it.keyboardUp }
     val connected = state.address != null
     val enabled = state.enabled
-    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.DISCONNECT.takeIf { connected })
+    // Get BIOS only while the server is on: an off server isn't contacted
+    val biosShown = connected && enabled
+    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.BIOS.takeIf { biosShown }, RomMKeys.DISCONNECT.takeIf { connected })
 
     fun connect() {
         if (busy) return
@@ -226,6 +229,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 ActionPill(if (busy && !checking) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
                 if (connected) {
                     ActionPill(if (checking) "Checking" else if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
+                    if (biosShown) ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
                     ActionPill("Forget", focus, RomMKeys.DISCONNECT, ::disconnect)
                 }
             }
