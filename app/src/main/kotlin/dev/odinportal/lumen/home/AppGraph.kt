@@ -106,7 +106,7 @@ class AppGraph(private val app: Application) {
 
     /** Save sync with the RomM server (RetroArch games), off until the player turns it on. */
     val rommSaves: dev.odinportal.lumen.core.romm.RomMSaveSync by lazy {
-        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
+        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, privilegedGateway, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
     }
 
     /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
@@ -376,8 +376,17 @@ class AppGraph(private val app: Application) {
                 override fun lastSaveFolder(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): String? = rommSaves.lastFolder(emulator)
                 override suspend fun setSaveSync(emulator: dev.odinportal.lumen.core.romm.SaveEmulator, folder: String?) {
                     if (folder == null) return rommSaves.turnOff(emulator)
-                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafFileTree.keep(app, folder) }
+                    if (folder != dev.odinportal.lumen.core.romm.RomMSaveSync.APP_DATA) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafFileTree.keep(app, folder) }
+                    }
                     rommSaves.turnOn(emulator, folder)
+                }
+                override fun appDataPossible(emulator: dev.odinportal.lumen.core.romm.SaveEmulator) = emulator.appData && privilegedGateway.reachesAppData
+                override suspend fun reachesAppData(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean {
+                    if (rommSaves.reachesAppData(emulator)) return true
+                    // Shizuku running but Lumen not allowed yet: its prompt, then the player tries again
+                    if (privilegedGateway.state.value == PrivilegedState.PermissionRequired) privilegedGateway.requestAppFreezePermission()
+                    return false
                 }
                 override fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.covers(game)
                 override suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.beforeLaunch(game)

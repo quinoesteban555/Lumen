@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.privileged;
 
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import dev.odinportal.lumen.privileged.ServiceInfo;
 
 interface ILumenPrivileged {
@@ -19,6 +20,12 @@ interface ILumenPrivileged {
     int enableOwnAccessibilityService() = 7;
 
     int taskIdOf(String packageName) = 8;
+
+    String[] listAppData(String path) = 9;
+
+    ParcelFileDescriptor openAppData(String path, boolean write) = 10;
+
+    boolean makeAppDataFolder(String path) = 11;
 
     oneway void destroy() = 16777114;
 }

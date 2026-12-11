@@ -9,12 +9,15 @@ import dev.odinportal.lumen.core.diagnostics.LumenLog
 import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.privileged.AppDataPolicy
+import dev.odinportal.lumen.privileged.PrivilegedGateway
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,11 +31,22 @@ class LocalSave(val folder: String?, val name: String, val modifiedAt: Long, val
 
 internal fun md5(bytes: ByteArray): String = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
 
-/** The emulators whose saves are synced, each with its own saves folder. [extension]: the save's type on the server. */
-enum class SaveEmulator(val label: String, internal val folderKey: String, internal val onKey: String, val extension: String, internal val serverName: String?) {
+/**
+ * The emulators whose saves are synced, each with its own saves folder. [extension]: the save's type on the server;
+ * [appData]: its saves may be in its own Android/data folder, which Lumen reaches through Shizuku.
+ */
+enum class SaveEmulator(
+    val label: String,
+    internal val folderKey: String,
+    internal val onKey: String,
+    val extension: String,
+    internal val serverName: String?,
+    val appData: Boolean = false,
+) {
     RETROARCH("RetroArch", "folder", "on", "srm", null),
-    PPSSPP("PPSSPP", "folder.ppsspp", "on.ppsspp", "zip", "ppsspp"),
+    PPSSPP("PPSSPP", "folder.ppsspp", "on.ppsspp", "zip", "ppsspp", appData = true),
     MELONDS("melonDS", "folder.melonds", "on.melonds", "sav", "melonds"),
+    EDEN("Eden", "folder.eden", "on.eden", "zip", "eden", appData = true),
     ;
 
     companion object {
@@ -41,6 +55,7 @@ enum class SaveEmulator(val label: String, internal val folderKey: String, inter
             packageName.startsWith("com.retroarch") -> RETROARCH
             packageName.startsWith("org.ppsspp.") -> PPSSPP
             packageName.startsWith("me.magnum.melon") -> MELONDS
+            packageName.startsWith("dev.eden.eden_emulator") || packageName.startsWith("dev.legacy.eden_emulator") || packageName == "dev.igawa6.edenduo" -> EDEN
             else -> null
         }
     }
@@ -107,9 +122,12 @@ class RomMSaveSync(
     private val prefs: SharedPreferences,
     private val server: suspend () -> Pair<String, RomMSaveServer>?,
     private val romIdFor: (source: String, extras: Map<String, String>) -> Int?,
-    private val folderFor: (SaveEmulator, String) -> SaveFolder?,
-    /** A PSP game's disc ID, read from its file ([PspDiscId]). */
-    private val discId: (GameEntry) -> String? = { null },
+    /** [emulator]'s saves folder: the picked one, or with [APP_DATA] the files folder of the game's emulator (its package). */
+    private val folderFor: (emulator: SaveEmulator, folder: String, packageName: String) -> SaveFolder?,
+    /** What PPSSPP and Eden name a game's saves after (a disc ID, a title ID), read from its file. */
+    private val idOf: (SaveEmulator, GameEntry) -> String? = { _, _ -> null },
+    /** Whether Shizuku reaches an installed [SaveEmulator]'s Android/data folder now. */
+    private val appDataReach: suspend (SaveEmulator) -> Boolean = { false },
     /** This device's id on the server ([RomMPlaySync.deviceId]). */
     private val device: (key: String, api: RomMPlayServer) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -137,6 +155,9 @@ class RomMSaveSync(
         prefs.edit().putBoolean(emulator.onKey, false).apply()
         mutable.value = mutable.value - emulator
     }
+
+    /** Whether Lumen reaches [emulator]'s own Android/data folder now (Shizuku running and allowed, the emulator installed). */
+    suspend fun reachesAppData(emulator: SaveEmulator): Boolean = emulator.appData && withContext(Dispatchers.IO) { appDataReach(emulator) }
 
     /** Whether [game]'s saves are synced: a game from the ROMs folder, in an emulator whose save sync is on. */
     fun covers(game: GameEntry): Boolean {
@@ -218,9 +239,9 @@ class RomMSaveSync(
     private suspend fun target(game: GameEntry): Target? {
         if (!covers(game)) return null
         val emulator = SaveEmulator.of(game.packageName) ?: return null
-        val saves = folders.value[emulator]?.let { folderFor(emulator, it) } ?: return null
+        val saves = folders.value[emulator]?.let { folderFor(emulator, it, game.packageName) } ?: return null
         val romId = romIdFor(game.source.name, game.launchExtras) ?: return null
-        val name = (if (emulator == SaveEmulator.PPSSPP) discId(game) else romBase(game)) ?: return null
+        val name = (if (emulator == SaveEmulator.PPSSPP || emulator == SaveEmulator.EDEN) idOf(emulator, game) else romBase(game)) ?: return null
         val (key, api) = server() ?: return null
         return Target(key, api, romId, saves, name, emulator)
     }
@@ -255,6 +276,9 @@ class RomMSaveSync(
     companion object {
         private const val TAG = "LumenRomM"
         const val PREFS = "romm_saves"
+
+        /** The folder value for saves in the emulator's own Android/data folder ([SaveEmulator.appData]). */
+        const val APP_DATA = "appdata"
         const val MAX_SAVE_BYTES = 64 * 1024 * 1024
 
         /** The ROM's name without its type, which RetroArch and melonDS name saves after; null for a game without a file. */
@@ -266,38 +290,81 @@ class RomMSaveSync(
             context: Context,
             database: dev.odinportal.lumen.core.db.LumenDatabase,
             library: RomMLibrary,
+            gateway: PrivilegedGateway,
             deviceName: String,
             clientVersion: String,
         ): RomMSaveSync {
             val playPrefs = context.getSharedPreferences(RomMPlaySync.PREFS, Context.MODE_PRIVATE)
-            val discIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val ids = java.util.concurrent.ConcurrentHashMap<String, String>()
+            val appData = GatewayAppDataFiles(gateway)
             return RomMSaveSync(
                 romm = database.rommDao(),
                 prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
                 server = { library.playServer() },
                 romIdFor = library::romIdFor,
-                folderFor = { emulator, folder ->
-                    SafFileTree.open(context, folder)?.let { if (emulator == SaveEmulator.PPSSPP) PspSaveFolder(it) else FileSaveFolder(it, emulator.extension) }
+                folderFor = { emulator, folder, packageName ->
+                    val tree = if (folder == APP_DATA) {
+                        AppDataTree(appData, AppDataPolicy.filesOf(packageName)).takeIf { packageName in AppDataPolicy.PACKAGES }
+                    } else {
+                        SafFileTree.open(context, folder)
+                    }
+                    tree?.let {
+                        when (emulator) {
+                            SaveEmulator.PPSSPP -> PspSaveFolder(it)
+                            SaveEmulator.EDEN -> SwitchSaveFolder(it)
+                            else -> FileSaveFolder(it, emulator.extension)
+                        }
+                    }
                 },
-                discId = { game -> discIdOf(context, game, discIds) },
+                idOf = { emulator, game -> idOf(context, emulator, game, ids) },
+                appDataReach = { emulator ->
+                    AppDataPolicy.PACKAGES.filter { SaveEmulator.of(it) == emulator && installed(context, it) }
+                        .any { gateway.listAppData(AppDataPolicy.filesOf(it)) != null }
+                },
                 device = { key, api -> RomMPlaySync.deviceId(playPrefs, key, api, deviceName, clientVersion) },
             )
         }
 
-        private fun discIdOf(context: Context, game: GameEntry, cache: MutableMap<String, String>): String? {
+        private fun installed(context: Context, packageName: String) = try {
+            context.packageManager.getApplicationInfo(packageName, 0)
+            true
+        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
+            false
+        }
+
+        /** A PSP disc ID or a Switch title ID, read from the game's file (a Switch title ID often from its name alone). */
+        private fun idOf(context: Context, emulator: SaveEmulator, game: GameEntry, cache: MutableMap<String, String>): String? {
             val uri = game.launchExtras[Emulation.EXTRA_DOCUMENT_URI] ?: return null
-            cache[uri]?.let { return it }
+            val key = "${emulator.name}|$uri"
+            cache[key]?.let { return it }
             val fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]) ?: return null
+            if (emulator == SaveEmulator.EDEN) SwitchTitleId.fromName(fileName)?.let { return it.also { cache[key] = it } }
             val id = try {
                 context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { fd ->
-                    java.io.FileInputStream(fd.fileDescriptor).channel.use { PspDiscId.of(fileName, PspDiscId.ChannelSource(it)) }
+                    java.io.FileInputStream(fd.fileDescriptor).channel.use {
+                        val source = PspDiscId.ChannelSource(it)
+                        if (emulator == SaveEmulator.EDEN) SwitchTitleId.of(fileName, source) else PspDiscId.of(fileName, source)
+                    }
                 }
             } catch (e: IOException) {
                 null
             } catch (e: SecurityException) {
                 null
             }
-            return id?.also { cache[uri] = it }
+            return id?.also { cache[key] = it }
         }
     }
+}
+
+/** [AppDataFiles] through the privileged gateway (Shizuku); each call waits for it, on save sync's IO thread. */
+private class GatewayAppDataFiles(private val gateway: PrivilegedGateway) : AppDataFiles {
+    override fun list(path: String): List<FileTree.Entry>? = runBlocking {
+        gateway.listAppData(path)?.map { FileTree.Entry("$path/${it.name}", it.name, it.folder, it.modified) }
+    }
+
+    override fun read(path: String): ByteArray? = runBlocking { gateway.readAppData(path, RomMSaveSync.MAX_SAVE_BYTES) }
+
+    override fun write(path: String, bytes: ByteArray): Boolean = runBlocking { gateway.writeAppData(path, bytes) }
+
+    override fun makeFolder(path: String): Boolean = runBlocking { gateway.makeAppDataFolder(path) }
 }

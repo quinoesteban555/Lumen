@@ -324,6 +324,18 @@ class ShizukuGatewayTest {
     }
 
     @Test
+    fun appDataOutsideAnEmulatorsFilesFolderIsNeverSent() = runBlocking {
+        val client = connect()
+        val psp = "/storage/emulated/0/Android/data/org.ppsspp.ppsspp/files"
+        assertEquals(listOf(AppDataEntry("PSP", true, 5)), gateway.listAppData(psp))
+        assertNull(gateway.listAppData("/storage/emulated/0/Android/data/com.whatsapp/files"))
+        assertNull(gateway.listAppData("$psp/../../com.whatsapp/files"))
+        assertFalse(gateway.makeAppDataFolder("/data/data/org.ppsspp.ppsspp"))
+        assertTrue(gateway.makeAppDataFolder("$psp/PSP"))
+        assertEquals(listOf("list $psp", "mkdir $psp/PSP"), client.appDataCalls)
+    }
+
+    @Test
     fun runStateOfAMalformedPackageIsRefusedWithoutCallingTheService() = runBlocking {
         val client = connect()
         assertEquals(RunStateResult.Refused, gateway.readRunState("com.retroarch; ps -A"))
@@ -570,6 +582,23 @@ class ShizukuGatewayTest {
         override fun taskIdOf(packageName: String): Int {
             freezeCalls += "taskIdOf $packageName"
             return taskIdReply
+        }
+
+        val appDataCalls = mutableListOf<String>()
+
+        override fun listAppData(path: String): List<String>? {
+            appDataCalls += "list $path"
+            return listOf(AppDataPolicy.encode(AppDataEntry("PSP", true, 5)))
+        }
+
+        override fun openAppData(path: String, write: Boolean): android.os.ParcelFileDescriptor? {
+            appDataCalls += "open $path $write"
+            return null
+        }
+
+        override fun makeAppDataFolder(path: String): Boolean {
+            appDataCalls += "mkdir $path"
+            return true
         }
 
         var accessibilityReply = OwnAccessibilityPolicy.REPLY_ENABLED

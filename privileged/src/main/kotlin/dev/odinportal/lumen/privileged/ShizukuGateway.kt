@@ -25,6 +25,7 @@ class ShizukuGateway internal constructor(
     private val freezeCalls: BoundedCaller = BoundedCaller("lumen-shizuku-freeze", FREEZE_TIMEOUT_MILLIS),
     private val runStateCalls: BoundedCaller = BoundedCaller("lumen-shizuku-run-state", RUN_STATE_TIMEOUT_MILLIS),
     private val accessibilityCalls: BoundedCaller = BoundedCaller("lumen-shizuku-accessibility", ACCESSIBILITY_TIMEOUT_MILLIS),
+    private val appDataCalls: BoundedCaller = BoundedCaller("lumen-shizuku-app-data", APP_DATA_TIMEOUT_MILLIS),
 ) : PrivilegedGateway {
 
     constructor(context: Context) : this(
@@ -166,6 +167,54 @@ class ShizukuGateway internal constructor(
             }
         }
     }
+
+    override val reachesAppData: Boolean get() = isInstalled()
+
+    private fun connectedClient(): PrivilegedServiceClient? =
+        synchronized(lock) { client.takeIf { mutableState.value is PrivilegedState.Connected } }
+
+    /** The service checks [path] too ([AppDataPolicy]); a refused one isn't sent at all. */
+    private suspend fun <T> appData(path: String, block: (PrivilegedServiceClient) -> T?): T? {
+        if (!AppDataPolicy.allowed(path)) return null
+        val current = connectedClient() ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                appDataCalls.call { block(current) }
+            } catch (failure: PrivilegedFailure) {
+                null
+            }
+        }
+    }
+
+    override suspend fun listAppData(path: String): List<AppDataEntry>? =
+        appData(path) { it.listAppData(path) }?.mapNotNull(AppDataPolicy::decode)
+
+    override suspend fun readAppData(path: String, maxBytes: Int): ByteArray? {
+        val fd = appData(path) { it.openAppData(path, write = false) } ?: return null
+        return withContext(Dispatchers.IO) {
+            try {
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { input ->
+                    input.readNBytes(maxBytes + 1).takeIf { it.size <= maxBytes }
+                }
+            } catch (failure: java.io.IOException) {
+                null
+            }
+        }
+    }
+
+    override suspend fun writeAppData(path: String, bytes: ByteArray): Boolean {
+        val fd = appData(path) { it.openAppData(path, write = true) } ?: return false
+        return withContext(Dispatchers.IO) {
+            try {
+                android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd).use { it.write(bytes) }
+                true
+            } catch (failure: java.io.IOException) {
+                false
+            }
+        }
+    }
+
+    override suspend fun makeAppDataFolder(path: String): Boolean = appData(path) { it.makeAppDataFolder(path) } ?: false
 
     /**
      * The service builds the component from Lumen's own package and keeps every other entry; this only needs a connection.
@@ -458,5 +507,8 @@ class ShizukuGateway internal constructor(
 
         /** Two reads and at most two writes of secure settings (as root, three `settings` runs). */
         const val ACCESSIBILITY_TIMEOUT_MILLIS = 3_000L
+
+        /** One folder listed or one file opened in an emulator's Android/data folder. */
+        const val APP_DATA_TIMEOUT_MILLIS = 3_000L
     }
 }

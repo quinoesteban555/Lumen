@@ -208,6 +208,55 @@ class LumenPrivilegedService(context: Context) : ILumenPrivileged.Stub() {
     }
 
     /**
+     * Save sync: the files in [path], an emulator's Android/data files folder or a folder in it ([AppDataPolicy]); null
+     * when refused or missing. Links are left out, so nothing outside is reached through one.
+     */
+    override fun listAppData(path: String?): Array<String>? {
+        val dir = appDataFile(path) ?: return null
+        val children = dir.listFiles() ?: return null
+        return children.asSequence()
+            .filter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
+            .take(AppDataPolicy.MAX_ENTRIES)
+            .map { AppDataPolicy.encode(AppDataEntry(it.name, it.isDirectory, it.lastModified())) }
+            .toList().toTypedArray()
+    }
+
+    /** Opens the file [path] ([AppDataPolicy]) to read, or to write (made or emptied first); null when refused. */
+    override fun openAppData(path: String?, write: Boolean): android.os.ParcelFileDescriptor? {
+        val file = appDataFile(path) ?: return null
+        if (file.isDirectory) return null
+        val mode = if (write) {
+            android.os.ParcelFileDescriptor.MODE_WRITE_ONLY or android.os.ParcelFileDescriptor.MODE_CREATE or android.os.ParcelFileDescriptor.MODE_TRUNCATE
+        } else {
+            android.os.ParcelFileDescriptor.MODE_READ_ONLY
+        }
+        return try {
+            android.os.ParcelFileDescriptor.open(file, mode)
+        } catch (missing: java.io.FileNotFoundException) {
+            null
+        }
+    }
+
+    /** Makes the folder [path] ([AppDataPolicy]); true when it's there. */
+    override fun makeAppDataFolder(path: String?): Boolean {
+        val dir = appDataFile(path) ?: return false
+        return dir.isDirectory || dir.mkdirs()
+    }
+
+    /** [path] when [AppDataPolicy] allows it and no link inside leads elsewhere; else null. */
+    private fun appDataFile(path: String?): File? {
+        if (path == null || !AppDataPolicy.allowed(path)) return null
+        val file = File(path)
+        val files = File(AppDataPolicy.filesOf(path.removePrefix(AppDataPolicy.ROOT).substringBefore('/')))
+        // the nearest part that exists must resolve inside the files folder
+        var existing: File? = file
+        while (existing != null && !existing.exists()) existing = existing.parentFile
+        val resolved = existing?.canonicalPath ?: return null
+        val root = files.canonicalPath
+        return file.takeIf { resolved == root || resolved.startsWith("$root/") || (!files.exists() && root.startsWith(resolved)) }
+    }
+
+    /**
      * D-4: puts Lumen's own accessibility service back in Android's enabled list (a force-stop of Lumen takes it out) and
      * turns Android's accessibility switch on. The component is Lumen's package and its fixed service class, never a
      * caller's value, and it must be an accessibility service of Lumen's package. Every other entry stays, in its order.

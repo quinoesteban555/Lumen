@@ -4,6 +4,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /** Where RetroArch, melonDS and PPSSPP keep saves, and that writing one never removes another. */
@@ -79,5 +80,81 @@ class SaveFoldersTest {
     @Test(expected = java.io.IOException::class)
     fun somethingThatIsNotAPspSaveIsRefused() {
         PspSaveFolder(MemoryTree()).write(null, "ULUS10041.zip", byteArrayOf(1, 2, 3))
+    }
+}
+
+/** Eden's Switch saves, Switch title IDs, and Android/data reached through Shizuku. */
+class SwitchSavesTest {
+    private val profile = "nand/user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396"
+
+    @Test
+    fun anEdenSaveIsTheTitlesFolderInTheProfileThatPlayedLast() {
+        val tree = MemoryTree()
+        tree.put("$profile/01007EF00011E000/0/game_data.sav", byteArrayOf(1), at = 5)
+        tree.put("nand/user/save/0000000000000000/F64B9479FE9A0A69D8962846C5866CCB/01007EF00011E000/0/game_data.sav", byteArrayOf(2), at = 9)
+        tree.put("$profile/0100DCA0064A6000/LMnis.save", byteArrayOf(3))
+        val save = SwitchSaveFolder(tree).find("01007EF00011E000")!!
+        assertEquals("F64B9479FE9A0A69D8962846C5866CCB", save.folder)
+        assertEquals(listOf("01007EF00011E000/0/game_data.sav"), unzipSave(save.bytes, depth = 8).map { it.first })
+        assertNull(SwitchSaveFolder(tree).find("0100A5C00D162000"))
+    }
+
+    @Test
+    fun thePickedFolderMayBeEdensUserOrSave() {
+        for (prefix in listOf("nand/user/save/", "user/save/", "save/", "")) {
+            val tree = MemoryTree()
+            tree.put("${prefix}0000000000000000/A5BF017C06C0648616731DD61EB00396/01007EF00011E000/option.sav", byteArrayOf(4))
+            assertEquals(prefix, "A5BF017C06C0648616731DD61EB00396", SwitchSaveFolder(tree).find("01007EF00011E000")!!.folder)
+        }
+    }
+
+    @Test
+    fun aSaveFromTheServerOnlyWritesItsOwnTitleAndNeedsAProfile() {
+        val tree = MemoryTree()
+        val zip = zipSave(listOf("01007EF00011E000/0/game_data.sav" to byteArrayOf(1), "0100DCA0064A6000/x.save" to byteArrayOf(2), "01007EF00011E000/../../x" to byteArrayOf(3)))
+        try {
+            SwitchSaveFolder(tree).write(null, "01007EF00011E000.zip", zip)
+            fail("no profile yet")
+        } catch (e: java.io.IOException) {
+            assertEquals("Start Eden once, then try again.", e.message)
+        }
+        tree.folder(tree.folder(tree.folder(tree.folder("", "user"), "save"), "0000000000000000"), "A5BF017C06C0648616731DD61EB00396")
+        SwitchSaveFolder(tree).write(null, "01007EF00011E000.zip", zip)
+        assertEquals(setOf("user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396/01007EF00011E000/0/game_data.sav"), tree.files.keys)
+    }
+
+    @Test
+    fun aTitleIdComesFromTheNameElseFromTheNspsTicket() {
+        assertEquals("0100A5C00D162000", SwitchTitleId.of("Cuphead__0100A5C00D162000(axekin.fr).nsp", null))
+        assertEquals("the update's game", "0100E870163CA000", SwitchTitleId.of("Batman [0100E870163CA800][v65536].nsp", null))
+        assertNull(SwitchTitleId.of("Super Smash Bros. Ultimate (World).xci", null))
+        val names = listOf("a1b2.nca", "01007ef00011e0000000000000000005.tik")
+        val table = names.joinToString("\u0000", postfix = "\u0000").toByteArray()
+        val pfs0 = java.nio.ByteBuffer.allocate(16 + names.size * 24 + table.size).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            put("PFS0".toByteArray()); putInt(names.size); putInt(table.size); putInt(0)
+            var at = 0
+            for (name in names) {
+                putLong(0); putLong(0); putInt(at); putInt(0)
+                at += name.length + 1
+            }
+            put(table)
+        }.array()
+        val source = object : PspDiscId.Source {
+            override val size = pfs0.size.toLong()
+            override fun read(offset: Long, length: Int) = pfs0.copyOfRange(offset.toInt(), minOf(pfs0.size, offset.toInt() + length))
+        }
+        assertEquals("01007EF00011E000", SwitchTitleId.of("Zelda BotW.nsp", source))
+        assertNull(SwitchTitleId.of("Zelda BotW.xci", source))
+    }
+
+    @Test(expected = java.io.IOException::class)
+    fun anAppDataFolderShizukuCannotReachIsAnErrorNotAnEmptyFolder() {
+        val unreachable = object : AppDataFiles {
+            override fun list(path: String): List<FileTree.Entry>? = null
+            override fun read(path: String): ByteArray? = null
+            override fun write(path: String, bytes: ByteArray) = false
+            override fun makeFolder(path: String) = false
+        }
+        PspSaveFolder(AppDataTree(unreachable, "/storage/emulated/0/Android/data/org.ppsspp.ppsspp/files")).find("ULUS10041")
     }
 }

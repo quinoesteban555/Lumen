@@ -29,7 +29,8 @@ class RomMSaveSyncTest {
     private val folder = FakeFolder("srm")
     private val melonFolder = FakeFolder("sav")
     private val pspTree = MemoryTree()
-    private val folders = mapOf(SaveEmulator.RETROARCH to folder, SaveEmulator.MELONDS to melonFolder, SaveEmulator.PPSSPP to PspSaveFolder(pspTree))
+    private val edenTree = MemoryTree()
+    private val folders = mapOf(SaveEmulator.RETROARCH to folder, SaveEmulator.MELONDS to melonFolder, SaveEmulator.PPSSPP to PspSaveFolder(pspTree), SaveEmulator.EDEN to SwitchSaveFolder(edenTree))
     private val server = FakeServer()
     private var now = 1_000L
 
@@ -38,8 +39,8 @@ class RomMSaveSyncTest {
         prefs = prefs,
         server = { "k" to server },
         romIdFor = { _, extras -> if (extras[Emulation.EXTRA_DOCUMENT_ID]?.endsWith("Zelda.gba") == true) 7 else null },
-        folderFor = { emulator, _ -> folders.getValue(emulator) },
-        discId = { "ULUS10041" },
+        folderFor = { emulator, _, _ -> folders.getValue(emulator) },
+        idOf = { emulator, _ -> if (emulator == SaveEmulator.EDEN) "01007EF00011E000" else "ULUS10041" },
         device = { _, _ -> "lumen-device" },
         clock = { now },
     )
@@ -215,6 +216,31 @@ class RomMSaveSyncTest {
         assertArrayEquals(byteArrayOf(1, 2), pspTree.files["PSP/SAVEDATA/ULUS10041DATA00/DATA.BIN"])
         assertArrayEquals("another game's save is left alone", byteArrayOf(9), pspTree.files["PSP/SAVEDATA/ULES00001SAVE/DATA.BIN"])
         sync.afterPlay(listOf(psp))
+        assertEquals("what came down isn't sent back", 1, server.uploads.size)
+    }
+
+    @Test
+    fun anEdenSaveGoesUpWithoutItsProfileAndComesBackIntoThisDevicesProfile() = runBlocking {
+        val switch = zelda.copy(packageName = "dev.eden.eden_emulator.nightly")
+        val here = "nand/user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396"
+        sync.turnOn(SaveEmulator.EDEN, RomMSaveSync.APP_DATA)
+        assertTrue(sync.covers(switch))
+        edenTree.put("$here/01007EF00011E000/0/game_data.sav", byteArrayOf(1))
+        edenTree.put("$here/01007EF00011E000/option.sav", byteArrayOf(2))
+        sync.afterPlay(listOf(switch))
+        assertEquals(listOf("eden:01007EF00011E000.zip"), server.uploads.map { "${it.first}:${it.second}" })
+        val sent = server.saves.entries.single().value
+        assertEquals(listOf("01007EF00011E000/0/game_data.sav", "01007EF00011E000/option.sav"), unzipSave(sent, depth = 8).map { it.first })
+
+        // another device, with its own profile
+        edenTree.files.clear()
+        edenTree.dirs.clear()
+        edenTree.dirs += ""
+        edenTree.folder(edenTree.folder(edenTree.folder(edenTree.folder(edenTree.folder("", "nand"), "user"), "save"), "0000000000000000"), "F64B9479FE9A0A69D8962846C5866CCB")
+        db.rommDao().forgetSaveSync("k")
+        assertEquals(SaveCheck.Ready(restored = true), sync.beforeLaunch(switch))
+        assertArrayEquals(byteArrayOf(1), edenTree.files["nand/user/save/0000000000000000/F64B9479FE9A0A69D8962846C5866CCB/01007EF00011E000/0/game_data.sav"])
+        sync.afterPlay(listOf(switch))
         assertEquals("what came down isn't sent back", 1, server.uploads.size)
     }
 

@@ -1,7 +1,7 @@
 package dev.odinportal.lumen.privileged
 
 object PrivilegedApi {
-    const val VERSION = 5
+    const val VERSION = 6
     const val BACKEND_SHIZUKU = "shizuku"
     const val BACKEND_PSERVER = "pserver"
 

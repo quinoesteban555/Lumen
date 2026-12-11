@@ -91,7 +91,14 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     // rows: the login's buttons, then what the server offers, then save sync per emulator (too many for one row)
     val loginButtons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.DISCONNECT.takeIf { connected })
     val rows = listOf(loginButtons) +
-        if (biosShown) listOf(listOf(RomMKeys.BIOS), SaveEmulator.entries.map(RomMKeys::saves)) else emptyList()
+        if (biosShown) {
+            listOf(
+                listOf(RomMKeys.BIOS, RomMKeys.saves(SaveEmulator.RETROARCH)),
+                (SaveEmulator.entries - SaveEmulator.RETROARCH).map(RomMKeys::saves),
+            )
+        } else {
+            emptyList()
+        }
     val buttons = rows.flatten()
 
     fun connect() {
@@ -258,22 +265,23 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 }
             }
             if (biosShown) {
-                Spacer(Modifier.height(LumenSpacing.S14.su))
-                ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
-                Spacer(Modifier.height(LumenSpacing.S14.su))
-                // each emulator's saves: a check while they sync
-                Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
-                    for (emulator in SaveEmulator.entries) {
-                        val on = emulator in saveFolders
-                        ActionPill(
-                            "${emulator.label} saves",
-                            focus,
-                            RomMKeys.saves(emulator),
-                            { controller.toggleSaveSync(emulator) },
-                            leading = if (on) { ink -> LumenIconImage(LumenIcon.DONE, ink, Modifier.size(24.su)) } else null,
-                            // all three checked still fit the column
-                            paddingSu = 28f,
-                        )
+                // each emulator's saves, a check while they sync: RetroArch beside Get BIOS, the rest below (one row is too wide)
+                @Composable
+                fun SavesPill(emulator: SaveEmulator) = ActionPill(
+                    "${emulator.label} saves",
+                    focus,
+                    RomMKeys.saves(emulator),
+                    { controller.toggleSaveSync(emulator) },
+                    leading = if (emulator in saveFolders) { ink -> LumenIconImage(LumenIcon.DONE, ink, Modifier.size(24.su)) } else null,
+                    paddingSu = 28f,
+                )
+                for (row in rows.drop(1)) {
+                    Spacer(Modifier.height(LumenSpacing.S14.su))
+                    Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
+                        for (key in row) {
+                            if (key == RomMKeys.BIOS) ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
+                            else SaveEmulator.entries.firstOrNull { RomMKeys.saves(it) == key }?.let { SavesPill(it) }
+                        }
                     }
                 }
             }

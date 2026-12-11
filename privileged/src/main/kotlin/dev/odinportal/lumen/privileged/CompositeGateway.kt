@@ -234,6 +234,28 @@ class CompositeGateway internal constructor(
         return root.taskIdOf(packageName)
     }
 
+    override val reachesAppData: Boolean get() = fallbackAvailable()
+
+    /**
+     * Save sync's Android/data files go through Shizuku only: a PServer command may not carry a path (SECURITY.md
+     * principle 7). Shizuku is started beside PServer the first time, like for freezing.
+     */
+    private suspend fun appDataBackend(): PrivilegedGateway? {
+        val backend = synchronized(lock) { freezeBackendLocked() } ?: return null
+        if (backend.state.value == PrivilegedState.Connecting) {
+            withTimeoutOrNull(APP_DATA_CONNECT_WAIT_MILLIS) { backend.state.first { it != PrivilegedState.Connecting } }
+        }
+        return backend
+    }
+
+    override suspend fun listAppData(path: String): List<AppDataEntry>? = appDataBackend()?.listAppData(path)
+
+    override suspend fun readAppData(path: String, maxBytes: Int): ByteArray? = appDataBackend()?.readAppData(path, maxBytes)
+
+    override suspend fun writeAppData(path: String, bytes: ByteArray): Boolean = appDataBackend()?.writeAppData(path, bytes) ?: false
+
+    override suspend fun makeAppDataFolder(path: String): Boolean = appDataBackend()?.makeAppDataFolder(path) ?: false
+
     /** Only PServer can read it: GameNative's files are its own, out of Shizuku's (the shell uid's) reach. */
     override suspend fun gameNativeContainer(): String? {
         val root = synchronized(lock) { primary.takeIf { started } } ?: return null
@@ -356,6 +378,9 @@ class CompositeGateway internal constructor(
     internal companion object {
         const val FREEZE_CONNECT_WAIT_MILLIS = 2_000L
         const val RUN_STATE_CONNECT_WAIT_MILLIS = 1_000L
+
+        /** Save sync can wait for Shizuku to bind the first time (it runs before a game starts, or after). */
+        const val APP_DATA_CONNECT_WAIT_MILLIS = 5_000L
         const val ACCESSIBILITY_CONNECT_WAIT_MILLIS = 3_000L
     }
 }

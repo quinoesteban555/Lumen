@@ -129,8 +129,8 @@ internal fun zipSave(files: List<Pair<String, ByteArray>>): ByteArray {
 
 private const val ZIP_TIME = 315_532_800_000L // 1980-01-01, the earliest a zip holds
 
-/** The files in a save zip, as folder/file: anything else (deeper paths, `..`) is left out. */
-internal fun unzipSave(bytes: ByteArray): List<Pair<String, ByteArray>> = try {
+/** The files in a save zip, as folder/.../file at most [depth] parts deep: anything else (deeper, `..`) is left out. */
+internal fun unzipSave(bytes: ByteArray, depth: Int = 2): List<Pair<String, ByteArray>> = try {
     val out = mutableListOf<Pair<String, ByteArray>>()
     var total = 0L
     ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
@@ -138,7 +138,7 @@ internal fun unzipSave(bytes: ByteArray): List<Pair<String, ByteArray>> = try {
             val entry = zip.nextEntry ?: break
             if (entry.isDirectory) continue
             val parts = entry.name.replace('\\', '/').split('/')
-            if (parts.size != 2 || parts.any { it.isBlank() || it == "." || it == ".." }) continue
+            if (parts.size !in 2..depth || parts.any { it.isBlank() || it == "." || it == ".." }) continue
             val data = ByteArrayOutputStream()
             val buffer = ByteArray(64 * 1024)
             while (true) {
@@ -148,12 +148,12 @@ internal fun unzipSave(bytes: ByteArray): List<Pair<String, ByteArray>> = try {
                 if (total > RomMSaveSync.MAX_SAVE_BYTES) throw IOException("The save is too big to sync.")
                 data.write(buffer, 0, n)
             }
-            out += "${parts[0]}/${parts[1]}" to data.toByteArray()
+            out += parts.joinToString("/") to data.toByteArray()
         }
     }
     out
 } catch (e: ZipException) {
-    throw IOException("The save from RomM isn't a PPSSPP save.")
+    throw IOException("The save from RomM isn't a zip.")
 }
 
 /** A folder picked with the folder picker, read and written through Android's documents. */
@@ -221,5 +221,104 @@ class SafFileTree private constructor(context: Context, private val treeUri: Uri
         fun keep(context: Context, folder: String) {
             context.contentResolver.takePersistableUriPermission(Uri.parse(folder), Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
         }
+    }
+}
+
+/**
+ * Eden's (yuzu's) Switch saves: a game's is the folder named after its title ID in `save/0000000000000000/<profile>/`,
+ * sent to the server as one zip of the folder (profile left out, since each device's profile ID differs). The picked
+ * folder may be Eden's own (holding nand), nand, user, or save.
+ */
+class SwitchSaveFolder(private val tree: FileTree) : SaveFolder {
+    private fun child(id: String, name: String) = tree.children(id).firstOrNull { it.folder && it.name.equals(name, ignoreCase = true) }
+
+    /** The folder holding the profiles' folders (Eden makes it); null when it isn't there. */
+    private fun profiles(): String? {
+        var at = tree.rootId
+        for (step in listOf("nand", "user", "save")) child(at, step)?.let { at = it.id }
+        return child(at, SYSTEM_SAVES)?.id
+    }
+
+    private fun profileDirs(root: String) = tree.children(root).filter { it.folder && PROFILE.matches(it.name) }
+
+    override fun find(name: String): LocalSave? {
+        val root = profiles() ?: return null
+        val found = profileDirs(root).mapNotNull { profile ->
+            val game = child(profile.id, name) ?: return@mapNotNull null
+            val files = collect(tree, game.id, game.name)
+            if (files.isEmpty()) null else profile to files
+        }
+        // more than one profile with the game: the one played last
+        val (profile, files) = found.maxByOrNull { (_, files) -> files.maxOf { it.second.modified } } ?: return null
+        val zip = zipSave(files.map { (path, entry) -> path to tree.read(entry.id) })
+        if (zip.size > RomMSaveSync.MAX_SAVE_BYTES) throw IOException("The save is too big to sync.")
+        return LocalSave(profile.name, "$name.zip", files.maxOf { it.second.modified }, zip)
+    }
+
+    override fun folders(): List<String> = emptyList()
+
+    override fun write(folder: String?, name: String, bytes: ByteArray) {
+        val id = name.substringBeforeLast('.')
+        val entries = unzipSave(bytes, depth = MAX_DEPTH).filter { (path, _) -> path.substringBefore('/').equals(id, ignoreCase = true) }
+        if (entries.isEmpty()) throw IOException("The save from RomM isn't an Eden save.")
+        val profiles = profiles()?.let(::profileDirs).orEmpty()
+        // the profile that had it, else the only (or newest) one: Eden makes one the first time it starts
+        val profile = profiles.firstOrNull { it.name == folder } ?: profiles.maxByOrNull { it.modified }
+            ?: throw IOException("Start Eden once, then try again.")
+        for ((path, data) in entries) {
+            var at = profile.id
+            val parts = path.split('/')
+            for (dir in parts.dropLast(1)) at = tree.folder(at, dir)
+            tree.write(at, parts.last(), data)
+        }
+    }
+
+    override fun backUp(save: LocalSave, at: Long) {
+        tree.write(tree.folder(tree.rootId, SAVE_BACKUPS), backupName(save.name, at, "zip"), save.bytes)
+    }
+
+    private companion object {
+        const val SYSTEM_SAVES = "0000000000000000"
+        val PROFILE = Regex("[0-9A-Fa-f]{32}")
+        const val MAX_DEPTH = 8
+    }
+}
+
+/** Every file under [id], as [prefix]/path, in name order, at most a few folders deep. */
+private fun collect(tree: FileTree, id: String, prefix: String, depth: Int = 0): List<Pair<String, FileTree.Entry>> =
+    tree.children(id).sortedBy { it.name }.flatMap { entry ->
+        when {
+            !entry.folder -> listOf("$prefix/${entry.name}" to entry)
+            depth < 6 -> collect(tree, entry.id, "$prefix/${entry.name}", depth + 1)
+            else -> emptyList()
+        }
+    }
+
+/** File access to an emulator's own Android/data folder, which only Shizuku reaches ([privileged.AppDataPolicy]). */
+interface AppDataFiles {
+    fun list(path: String): List<FileTree.Entry>?
+    fun read(path: String): ByteArray?
+    fun write(path: String, bytes: ByteArray): Boolean
+    fun makeFolder(path: String): Boolean
+}
+
+/** A folder in an emulator's Android/data folder ([root]), read and written through [files]. Ids are paths. */
+class AppDataTree(private val files: AppDataFiles, override val rootId: String) : FileTree {
+    // unreachable (Shizuku stopped) is an error, never "no save": nothing then comes down over a save Lumen can't see
+    override fun children(id: String): List<FileTree.Entry> = files.list(id) ?: throw IOException(LOST)
+
+    override fun read(id: String): ByteArray = files.read(id) ?: throw IOException(LOST)
+
+    override fun write(parentId: String, name: String, bytes: ByteArray) {
+        if (!files.write("$parentId/$name", bytes)) throw IOException(LOST)
+    }
+
+    override fun folder(parentId: String, name: String): String {
+        children(parentId).firstOrNull { it.folder && it.name == name }?.let { return it.id }
+        return "$parentId/$name".also { if (!files.makeFolder(it)) throw IOException(LOST) }
+    }
+
+    private companion object {
+        const val LOST = "Lumen can't reach the emulator's saves. Check that Shizuku is running."
     }
 }

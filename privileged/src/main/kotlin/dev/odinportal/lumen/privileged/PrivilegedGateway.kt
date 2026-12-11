@@ -144,6 +144,21 @@ interface PrivilegedGateway {
      */
     suspend fun enableOwnAccessibilityService(): AccessibilityEnableResult = AccessibilityEnableResult.Unavailable(state.value)
 
+    /** Whether a backend that reaches emulators' Android/data folders (Shizuku) is installed, running or not. */
+    val reachesAppData: Boolean get() = false
+
+    /** Save sync: the files in [path] ([AppDataPolicy]); null when it's refused, missing, or no backend can reach it. */
+    suspend fun listAppData(path: String): List<AppDataEntry>? = null
+
+    /** The file [path] ([AppDataPolicy]); null when it can't be read or is over [maxBytes]. */
+    suspend fun readAppData(path: String, maxBytes: Int): ByteArray? = null
+
+    /** Writes [bytes] as the file [path] ([AppDataPolicy]), replacing it; true when written. */
+    suspend fun writeAppData(path: String, bytes: ByteArray): Boolean = false
+
+    /** Makes the folder [path] ([AppDataPolicy]); true when it's there. */
+    suspend fun makeAppDataFolder(path: String): Boolean = false
+
     /** A game that may be frozen later is starting: a backend that needs time to connect may start now. */
     fun prepareAppFreeze() = Unit
 

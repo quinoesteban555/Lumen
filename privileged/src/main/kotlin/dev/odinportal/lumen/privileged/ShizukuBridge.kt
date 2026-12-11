@@ -28,6 +28,9 @@ internal interface PrivilegedServiceClient {
     fun unfreezeApp(packageName: String): Int
     fun runState(packageName: String): Int
     fun taskIdOf(packageName: String): Int
+    fun listAppData(path: String): List<String>?
+    fun openAppData(path: String, write: Boolean): android.os.ParcelFileDescriptor?
+    fun makeAppDataFolder(path: String): Boolean
     fun enableOwnAccessibilityService(): Int
     fun destroy()
     fun linkToDeath(onDeath: () -> Unit): Boolean
@@ -156,6 +159,12 @@ internal class AidlPrivilegedServiceClient(private val binder: IBinder) : Privil
     override fun runState(packageName: String): Int = service.runState(packageName)
 
     override fun taskIdOf(packageName: String): Int = service.taskIdOf(packageName)
+
+    override fun listAppData(path: String): List<String>? = service.listAppData(path)?.toList()
+
+    override fun openAppData(path: String, write: Boolean): android.os.ParcelFileDescriptor? = service.openAppData(path, write)
+
+    override fun makeAppDataFolder(path: String): Boolean = service.makeAppDataFolder(path)
 
     override fun enableOwnAccessibilityService(): Int = service.enableOwnAccessibilityService()
 

@@ -173,6 +173,7 @@ class ShellDependencies(
 private const val RETROARCH_SYSTEM = "primary:RetroArch/system"
 private const val RETROARCH_SAVES = "primary:RetroArch/saves"
 private const val PPSSPP_FOLDER = "primary:PSP"
+private const val EDEN_FOLDER = "primary:Eden"
 
 /** What Get BIOS says after copying the server's BIOS files, and whether it went wrong. */
 internal fun biosNotice(copy: dev.odinportal.lumen.core.romm.BiosCopy): Pair<String, Boolean> = when {
@@ -2911,7 +2912,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
     /**
      * Game sources > RomM > Sync [emulator]: on picks the emulator's saves folder (once); off keeps it for next time.
-     * melonDS keeps saves beside the ROMs unless told otherwise, so its picker starts at the ROMs folder.
+     * melonDS keeps saves beside the ROMs unless told otherwise, so its picker starts at the ROMs folder. PPSSPP and Eden
+     * may keep them in their own Android/data folder: with Shizuku installed, the player says which.
      */
     fun toggleSaveSync(emulator: SaveEmulator) {
         sounds.play(UiSound.CONFIRM)
@@ -2920,13 +2922,45 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             showNotice("${emulator.label} save sync off", "", NoticeKind.DONE)
             return
         }
+        if (!deps.romm.appDataPossible(emulator)) return pickSaveFolder(emulator)
+        openDialog(
+            ShellDialog(
+                icon = LumenIcon.HISTORY,
+                title = "Where are ${emulator.label}'s saves?",
+                body = "In its own app data (through Shizuku), or in a folder you choose.",
+                yesLabel = "App data",
+                noLabel = "A folder",
+                warning = false,
+                widthSu = ShellDialog.WIDTH,
+                onYes = { useAppDataSaves(emulator) },
+                onNo = { pickSaveFolder(emulator) },
+            ),
+        )
+    }
+
+    private fun useAppDataSaves(emulator: SaveEmulator) {
+        sounds.play(UiSound.CONFIRM)
+        deps.scope.launch {
+            if (deps.romm.reachesAppData(emulator)) {
+                deps.romm.setSaveSync(emulator, dev.odinportal.lumen.core.romm.RomMSaveSync.APP_DATA)
+                sounds.play(UiSound.SUCCESS)
+                showNotice("${emulator.label} save sync on", "", NoticeKind.DONE)
+            } else {
+                sounds.play(UiSound.ALERT)
+                showNotice("Lumen can't reach ${emulator.label}'s app data. Start Shizuku, allow Lumen, and try again.", "", NoticeKind.ALERT)
+            }
+        }
+    }
+
+    private fun pickSaveFolder(emulator: SaveEmulator) {
         val suggested = when (emulator) {
             SaveEmulator.RETROARCH -> SafLocation.storageFolder(RETROARCH_SAVES).toString()
             SaveEmulator.PPSSPP -> SafLocation.storageFolder(PPSSPP_FOLDER).toString()
             SaveEmulator.MELONDS -> deps.libraryActions.romsFolder.value?.let(::pickerStart)
+            SaveEmulator.EDEN -> SafLocation.storageFolder(EDEN_FOLDER).toString()
         }
-        val initial = deps.romm.lastSaveFolder(emulator)?.let(::pickerStart) ?: suggested
-        pickFolder(initial, refresh = false, sound = false, successSound = false) { treeUri ->
+        val last = deps.romm.lastSaveFolder(emulator)?.takeIf { it != dev.odinportal.lumen.core.romm.RomMSaveSync.APP_DATA }
+        pickFolder(last?.let(::pickerStart) ?: suggested, refresh = false, sound = false, successSound = false) { treeUri ->
             try {
                 deps.romm.setSaveSync(emulator, treeUri)
                 sounds.play(UiSound.SUCCESS)
