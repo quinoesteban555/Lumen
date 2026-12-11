@@ -319,6 +319,33 @@ class LumenMigrationTest {
         assertEquals(1, db.sessionDao().sessionsFor("android:com.example").size)
     }
 
+    @Test
+    fun migrationElevenToTwelveKeepsGamesAndSessionsAndAddsRomMPlayTime() = runBlocking {
+        createVersion(11)
+        SQLiteDatabase.openDatabase(context.getDatabasePath(dbName).path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE games SET favourite = 1, customTitle = 'Mine', removed = 0 WHERE id = 'android:com.example'")
+        }
+        val db = Room.databaseBuilder(context, LumenDatabase::class.java, dbName)
+            .addMigrations(*LumenMigrations.ALL)
+            .build()
+            .also { room = it }
+
+        val game = db.gameDao().get("android:com.example")!!
+        assertEquals(true, game.favourite)
+        assertEquals("Mine", game.customTitle)
+        assertEquals(1, db.sessionDao().sessionsFor("android:com.example").size)
+        assertEquals(1000L, db.gameDao().observeLibrary().first().single().totalPlayMillis)
+
+        // the new tables work, and other devices' time adds to the library's play time without touching sessions
+        val romm = db.rommDao()
+        romm.upsertLinks(listOf(RomMLinkEntity("android:com.example", "k", 7, 1)))
+        romm.upsertRemotePlay(listOf(RemotePlayEntity("k", 1, 7, "other", 10, 500)))
+        romm.markUploaded(listOf(RomMUploadEntity("k", 1, 99, 2)))
+        assertEquals(1500L, db.gameDao().observeLibrary().first().single().totalPlayMillis)
+        assertEquals(1000L, db.sessionDao().playStats("android:com.example")!!.totalPlayMillis)
+        assertEquals(listOf(1L), romm.uploadedSessionIds("k"))
+    }
+
     private fun createVersionOne() = createVersion(1)
 
     private fun createVersion(version: Int) {

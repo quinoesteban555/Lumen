@@ -150,15 +150,19 @@ class RomMLibrary(
         mutable.update { it.copy(enabled = true, error = error, games = games) }
     }
 
-    /** Forgets the server and its login. */
-    suspend fun disconnect() {
-        lock.withLock {
+    /** Forgets the server and its login; the key of the server forgotten (null: there was none). */
+    suspend fun disconnect(): String? {
+        current()
+        val gone = lock.withLock {
+            val old = config?.address
             store.save(null)
             config = null
             loaded = true
             forget()
+            old
         }
         mutable.update { RomMState(loaded = true) }
+        return gone?.let(::serverKey)
     }
 
     /**
@@ -503,10 +507,14 @@ class RomMLibrary(
         return null
     }
 
-    private fun serverKey(address: String): String =
-        MessageDigest.getInstance("SHA-256").digest(address.lowercase().toByteArray()).take(4).joinToString("") { "%02x".format(it) }
+    /** The server while it's turned on: its key (what Lumen keeps of it is filed under it) and its play-time calls. */
+    suspend fun playServer(): Pair<String, RomMPlayServer>? = active()?.let { serverKey(it.address) to clientFor(it) }
 
     companion object {
+        /** A short name for the server at [address], for what Lumen keeps of it (game ids, downloads, play time). */
+        fun serverKey(address: String): String =
+            MessageDigest.getInstance("SHA-256").digest(address.lowercase().toByteArray()).take(4).joinToString("") { "%02x".format(it) }
+
         private const val TAG = "LumenRomM"
 
         /** The validator each partial download came with, by server and game, so it can go on where it stopped. */

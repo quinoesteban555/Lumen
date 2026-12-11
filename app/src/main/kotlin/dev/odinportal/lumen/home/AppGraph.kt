@@ -99,6 +99,11 @@ class AppGraph(private val app: Application) {
         dev.odinportal.lumen.core.romm.RomMLibrary(app, dev.odinportal.lumen.core.romm.RomMStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)))
     }
 
+    /** Play time with the RomM server, both ways (RomM 4.9 and later). */
+    val rommPlay: dev.odinportal.lumen.core.romm.RomMPlaySync by lazy {
+        dev.odinportal.lumen.core.romm.RomMPlaySync.create(app, database, romm, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
+    }
+
     /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
     val gameNativeInstalls: dev.odinportal.lumen.core.library.GameNativeInstallStore by lazy {
         dev.odinportal.lumen.core.library.GameNativeInstallStore(java.io.File(app.noBackupFilesDir, "gamenative_installs.txt"))
@@ -331,8 +336,9 @@ class AppGraph(private val app: Application) {
                 override val state = romm.state
                 override suspend fun connect(address: String, username: String, secret: String): String? =
                     romm.connect(address, username, secret).also { if (it == null) libraryRepository.refresh() }
+                override val playTime = rommPlay.state
                 override suspend fun disconnect() {
-                    romm.disconnect()
+                    romm.disconnect()?.let { rommPlay.forget(it) }
                     libraryRepository.refresh()
                 }
                 override suspend fun setEnabled(enabled: Boolean) {
@@ -357,6 +363,7 @@ class AppGraph(private val app: Application) {
                     romm.setBiosFolder(folder)
                     return romm.copyBios(folder)
                 }
+                override suspend fun syncPlay(now: Boolean) = rommPlay.sync(now)
             },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),
             updates = run {

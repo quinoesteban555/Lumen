@@ -14,13 +14,19 @@ private const val MAX_IDS_PER_QUERY = 500
 interface GameDao {
     @Query(
         """
-        SELECT g.*, s.lastPlayedAt AS lastPlayedAt, COALESCE(s.totalPlayMillis, 0) AS totalPlayMillis
+        SELECT g.*, s.lastPlayedAt AS lastPlayedAt,
+               COALESCE(s.totalPlayMillis, 0) + COALESCE((
+                   SELECT SUM(r.durationMs) FROM remote_play r
+                   JOIN romm_links l ON l.serverKey = r.serverKey AND l.romId = r.romId
+                   WHERE l.gameId = g.id
+               ), 0) AS totalPlayMillis
         FROM games g LEFT JOIN play_stats s ON s.gameId = g.id
         WHERE g.installed = 1
         ORDER BY s.lastPlayedAt IS NULL, s.lastPlayedAt DESC,
                  COALESCE(g.customTitle, g.title) COLLATE NOCASE, g.id
         """,
     )
+    /** The library, recently played first; a game's play time adds what other devices played of it on RomM ([RomMDao]). */
     fun observeLibrary(): Flow<List<GameWithStats>>
 
     @Query("SELECT * FROM games WHERE id = :id")
@@ -110,6 +116,10 @@ interface GameDao {
     /** Discovered Moonlight rows in the library. */
     @Query("SELECT * FROM games WHERE source = 'MOONLIGHT' AND manual = 0 AND installed = 1")
     suspend fun installedMoonlightRows(): List<GameEntity>
+
+    /** Every game from the ROMs folders and the RomM server, in the library or not. */
+    @Query("SELECT * FROM games WHERE source = 'EMULATION'")
+    suspend fun emulationGames(): List<GameEntity>
 
     @Query("SELECT id FROM games WHERE id IN (:ids)")
     suspend fun existingIds(ids: List<String>): List<String>

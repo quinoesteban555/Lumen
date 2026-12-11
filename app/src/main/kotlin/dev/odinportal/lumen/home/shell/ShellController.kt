@@ -2029,6 +2029,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             endedWhileAway = emptyList()
             reportEnded(ended, gone)
             watchRunningGame()
+            // play time with the RomM server: at once after a game ended, else at most once a minute
+            deps.romm.syncPlay(now = ended.isNotEmpty())
         }
     }
 

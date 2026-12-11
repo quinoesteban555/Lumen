@@ -124,8 +124,32 @@ object LumenMigrations {
         }
     }
 
+    /**
+     * Play time with a RomM server: which games are the server's, which sessions were sent to it, and what other devices
+     * played. Three new tables; games and sessions are left as they are.
+     */
+    val MIGRATION_11_12 = object : Migration(11, 12) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `romm_links` (`gameId` TEXT NOT NULL, `serverKey` TEXT NOT NULL, " +
+                    "`romId` INTEGER NOT NULL, `linkedAt` INTEGER NOT NULL, PRIMARY KEY(`gameId`, `serverKey`))",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_romm_links_serverKey_romId` ON `romm_links` (`serverKey`, `romId`)")
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `romm_uploads` (`serverKey` TEXT NOT NULL, `sessionId` INTEGER NOT NULL, " +
+                    "`remoteId` INTEGER, `uploadedAt` INTEGER NOT NULL, PRIMARY KEY(`serverKey`, `sessionId`))",
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `remote_play` (`serverKey` TEXT NOT NULL, `remoteId` INTEGER NOT NULL, " +
+                    "`romId` INTEGER NOT NULL, `deviceId` TEXT, `startedAt` INTEGER NOT NULL, `durationMs` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`serverKey`, `remoteId`))",
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS `index_remote_play_serverKey_romId` ON `remote_play` (`serverKey`, `romId`)")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
-        MIGRATION_9_10, MIGRATION_10_11,
+        MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12,
     )
 }

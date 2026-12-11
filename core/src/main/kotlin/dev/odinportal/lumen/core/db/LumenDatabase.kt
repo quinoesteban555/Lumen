@@ -7,9 +7,12 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 
 @Database(
-    entities = [GameEntity::class, SessionEntity::class, MetadataEntity::class, MetadataMatchEntity::class],
+    entities = [
+        GameEntity::class, SessionEntity::class, MetadataEntity::class, MetadataMatchEntity::class,
+        RomMLinkEntity::class, RomMUploadEntity::class, RemotePlayEntity::class,
+    ],
     views = [PlayStats::class],
-    version = 11,
+    version = 12,
     exportSchema = true,
 )
 @TypeConverters(Converters::class)
@@ -17,6 +20,7 @@ abstract class LumenDatabase : RoomDatabase() {
     abstract fun gameDao(): GameDao
     abstract fun sessionDao(): SessionDao
     abstract fun metadataDao(): MetadataDao
+    abstract fun rommDao(): RomMDao
 
     companion object {
         const val FILE_NAME = "lumen.db"

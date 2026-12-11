@@ -800,7 +800,16 @@ interface RomMPort {
 
     /** Copies the server's BIOS files into [folder] (picked with the folder picker), kept for next time. */
     suspend fun copyBios(folder: String): dev.odinportal.lumen.core.romm.BiosCopy = throw java.io.IOException("RomM isn't available.")
+
+    /** How play time with the server went the last time; null before (or without a server). */
+    val playTime: kotlinx.coroutines.flow.StateFlow<dev.odinportal.lumen.core.romm.RomMPlayTime?>
+        get() = NO_PLAY_TIME
+
+    /** Sends this device's play time to the server and reads other devices'; [now] skips the wait between runs. */
+    suspend fun syncPlay(now: Boolean = false) = Unit
 }
+
+private val NO_PLAY_TIME = kotlinx.coroutines.flow.MutableStateFlow<dev.odinportal.lumen.core.romm.RomMPlayTime?>(null)
 
 object NoRomM : RomMPort {
     override val state = kotlinx.coroutines.flow.MutableStateFlow(dev.odinportal.lumen.core.romm.RomMState(loaded = true))

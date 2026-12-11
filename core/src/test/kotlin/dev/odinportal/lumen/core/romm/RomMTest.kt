@@ -191,4 +191,48 @@ class RomMTest {
         assertEquals("/a/%C3%A9%20b%20.png", RomMClient.encodePath("/a/é%20b .png"))
         java.net.URI("http://192.168.1.50:8080" + RomMClient.encodePath("/x.png?ts=2026-12-05 06:33:16"))
     }
+
+    @Test
+    fun playTimeNeedsRomM49OrLater() {
+        assertTrue(RomMApi.keepsPlaySessions("4.9.0"))
+        assertTrue(RomMApi.keepsPlaySessions("v5.1.2"))
+        assertTrue(RomMApi.keepsPlaySessions("development"))
+        assertFalse(RomMApi.keepsPlaySessions("4.8.1"))
+        assertFalse(RomMApi.keepsPlaySessions("3.10.0"))
+        assertFalse(RomMApi.keepsPlaySessions(null))
+        assertEquals("4.9.0", RomMApi.parseVersion("""{"SYSTEM":{"VERSION":"4.9.0","SHOW_SETUP_WIZARD":false}}"""))
+        assertNull(RomMApi.parseVersion("<html>"))
+    }
+
+    @Test
+    fun sessionsAreSentToTheSecondWithTheirLength() {
+        val json = org.json.JSONObject(RomMApi.playUploadJson("dev-1", listOf(RomMPlayUpload(7, 1_765_447_200_900L, 1_765_450_800_100L))))
+        assertEquals("dev-1", json.getString("device_id"))
+        val session = json.getJSONArray("sessions").getJSONObject(0)
+        assertEquals(7, session.getInt("rom_id"))
+        assertEquals("2025-12-11T10:00:00Z", session.getString("start_time"))
+        assertEquals("2025-12-11T11:00:00Z", session.getString("end_time"))
+        assertEquals(3_599_200L, session.getLong("duration_ms"))
+
+        val results = RomMApi.parseUploadResults(
+            """{"results":[{"index":1,"status":"duplicate"},{"index":0,"status":"created","id":42}],"created_count":1,"skipped_count":1}""",
+        )
+        assertEquals(RomMUploadResult("created", 42), results[0])
+        assertEquals(RomMUploadResult("duplicate", null), results[1])
+    }
+
+    @Test
+    fun theServersSessionsAreReadWithOrWithoutATimeZone() {
+        val sessions = RomMApi.parsePlaySessions(
+            """[{"id":1,"user_id":1,"device_id":"phone","rom_id":7,"save_slot":null,"start_time":"2025-12-11T10:00:00Z","end_time":"2025-12-11T11:00:00Z","duration_ms":3600000,"created_at":"x","updated_at":"x"},
+               {"id":2,"user_id":1,"device_id":null,"rom_id":null,"start_time":"2025-12-11T10:00:00","end_time":"2025-12-11T10:30:00","duration_ms":1800000},
+               {"id":3,"rom_id":7,"start_time":"2025-12-11T12:00:00+01:00","duration_ms":60000},
+               {"id":4,"rom_id":7,"start_time":"not a time","duration_ms":60000}]""",
+        )
+        assertEquals(listOf(1L, 2L, 3L), sessions.map { it.id })
+        assertEquals(RomMPlaySession(1, 7, "phone", 1_765_447_200_000L, 3_600_000L), sessions[0])
+        assertEquals(1_765_447_200_000L, sessions[1].startedAt)
+        assertNull(sessions[1].romId)
+        assertEquals(1_765_450_800_000L, sessions[2].startedAt)
+    }
 }

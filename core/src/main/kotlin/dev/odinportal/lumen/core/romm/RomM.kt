@@ -84,8 +84,118 @@ data class Resume(val offset: Long, val validator: String?)
  */
 data class Transfer(val start: Long, val total: Long, val validator: String?, val complete: Boolean = false)
 
+/** A local session to send (`POST /api/play-sessions`): RomM game [romId], from [startedAt] to [endedAt] (epoch ms). */
+data class RomMPlayUpload(val romId: Int, val startedAt: Long, val endedAt: Long)
+
+/** A session on the server (`GET /api/play-sessions`); [deviceId] null when no device sent it. */
+data class RomMPlaySession(val id: Long, val romId: Int?, val deviceId: String?, val startedAt: Long, val durationMs: Long)
+
+/** What the server said of one session sent: `created`, `duplicate` (it had it) or `error`, and its id there. */
+data class RomMUploadResult(val status: String, val id: Long?)
+
+/** The play-time calls of a RomM server ([RomMClient]), for [RomMPlaySync]. */
+interface RomMPlayServer {
+    /** The server's version (`GET /api/heartbeat`); null when it doesn't say. */
+    fun version(): String?
+
+    /** Registers this device (or finds it again by [hostname]) and returns its id on the server. */
+    fun registerDevice(name: String, clientVersion: String, hostname: String): String
+
+    /** Sends at most [RomMApi.PLAY_BATCH] sessions; the result for each, by its index in [sessions]. */
+    fun uploadPlay(deviceId: String, sessions: List<RomMPlayUpload>): Map<Int, RomMUploadResult>
+
+    /** Every session of the player that started at [startAfter] or later; null when the login may not read them. */
+    fun playSessions(startAfter: Long): List<RomMPlaySession>?
+}
+
 /** RomM's API (backend/endpoints: `GET /api/platforms`, `GET /api/roms`, `GET /api/roms/{id}/content/{file}`). */
 object RomMApi {
+    /** RomM keeps play sessions from 4.9 on. */
+    fun keepsPlaySessions(version: String?): Boolean {
+        val v = version?.trim()?.removePrefix("v")?.takeIf { it.isNotEmpty() } ?: return false
+        // a build from source says so instead of a number
+        if (!v.first().isDigit()) return v.equals("development", ignoreCase = true)
+        val parts = v.split('.', '-').map { it.toIntOrNull() ?: 0 }
+        val major = parts.getOrElse(0) { 0 }
+        val minor = parts.getOrElse(1) { 0 }
+        return major > 4 || (major == 4 && minor >= 9)
+    }
+
+    fun parseVersion(json: String): String? = try {
+        JSONObject(json).optJSONObject("SYSTEM")?.optString("VERSION")?.takeIf { it.isNotBlank() && it != "null" }
+    } catch (e: JSONException) {
+        null
+    }
+
+    fun deviceJson(name: String, clientVersion: String, hostname: String): String = JSONObject()
+        .put("name", name)
+        .put("platform", "android")
+        .put("client", "Lumen")
+        .put("client_version", clientVersion)
+        .put("hostname", hostname)
+        .put("allow_existing", true)
+        .toString()
+
+    fun parseDeviceId(json: String): String = try {
+        JSONObject(json).optString("device_id").takeIf { it.isNotBlank() && it != "null" }
+    } catch (e: JSONException) {
+        null
+    } ?: throw RomMException("The server didn't register this device.")
+
+    /** Times to the second, as RomM keeps them (it would refuse a session that ends in the second it starts). */
+    fun isoTime(epochMillis: Long): String = java.time.Instant.ofEpochSecond(Math.floorDiv(epochMillis, 1000L)).toString()
+
+    /** A time RomM sends: with an offset, or without one (UTC); null when unreadable. */
+    fun parseTime(text: String?): Long? {
+        val t = text?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        return runCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching { java.time.LocalDateTime.parse(t).toInstant(java.time.ZoneOffset.UTC).toEpochMilli() }.getOrNull()
+    }
+
+    fun playUploadJson(deviceId: String, sessions: List<RomMPlayUpload>): String {
+        val list = JSONArray()
+        for (s in sessions) {
+            list.put(
+                JSONObject()
+                    .put("rom_id", s.romId)
+                    .put("start_time", isoTime(s.startedAt))
+                    .put("end_time", isoTime(s.endedAt))
+                    .put("duration_ms", (s.endedAt - s.startedAt).coerceAtLeast(0L)),
+            )
+        }
+        return JSONObject().put("device_id", deviceId).put("sessions", list).toString()
+    }
+
+    fun parseUploadResults(json: String): Map<Int, RomMUploadResult> = try {
+        val results = JSONObject(json).optJSONArray("results") ?: JSONArray()
+        (0 until results.length()).mapNotNull { i ->
+            val o = results.optJSONObject(i) ?: return@mapNotNull null
+            val index = o.optInt("index", -1).takeIf { it >= 0 } ?: return@mapNotNull null
+            index to RomMUploadResult(o.optString("status"), if (o.isNull("id")) null else o.optLong("id"))
+        }.toMap()
+    } catch (e: JSONException) {
+        throw RomMException("The server's answer couldn't be read.")
+    }
+
+    fun parsePlaySessions(json: String): List<RomMPlaySession> = try {
+        val list = JSONArray(json)
+        (0 until list.length()).mapNotNull { i ->
+            val o = list.optJSONObject(i) ?: return@mapNotNull null
+            RomMPlaySession(
+                id = o.optLong("id", -1L).takeIf { it >= 0 } ?: return@mapNotNull null,
+                romId = if (o.isNull("rom_id")) null else o.optInt("rom_id"),
+                deviceId = if (o.isNull("device_id")) null else o.optString("device_id").takeIf { it.isNotBlank() },
+                startedAt = parseTime(o.optString("start_time")) ?: return@mapNotNull null,
+                durationMs = o.optLong("duration_ms", 0L).coerceAtLeast(0L),
+            )
+        }
+    } catch (e: JSONException) {
+        throw RomMException("The server's play sessions couldn't be read.")
+    }
+
+    /** RomM takes at most this many sessions at once. */
+    const val PLAY_BATCH = 100
+
     fun parsePlatforms(json: String): List<RomMPlatform> = try {
         val array = JSONArray(json)
         (0 until array.length()).mapNotNull { i ->
@@ -268,7 +378,7 @@ object RomMApi {
  * own network settings refuse; plain HTTP is used here only for an address on the local network ([isLocal]), everything
  * else needs HTTPS.
  */
-class RomMClient(private val config: RomMConfig) {
+class RomMClient(private val config: RomMConfig) : RomMPlayServer {
     private val base: URI = parseAddress(config.address) ?: throw RomMException("Enter the server's address, such as http://192.168.1.50:8080.")
 
     private val authorization: String =
@@ -358,6 +468,37 @@ class RomMClient(private val config: RomMConfig) {
         return request(path) { status, _, body ->
             check(status, path)
             readAll(body, maxBytes)
+        }
+    }
+
+    override fun version(): String? = request("/api/heartbeat") { status, _, body ->
+        if (status !in 200..299) return@request null
+        RomMApi.parseVersion(String(readAll(body, 1024 * 1024), Charsets.UTF_8))
+    }
+
+    override fun registerDevice(name: String, clientVersion: String, hostname: String): String =
+        RomMApi.parseDeviceId(sendJson("/api/devices", "POST", RomMApi.deviceJson(name, clientVersion, hostname)))
+
+    override fun uploadPlay(deviceId: String, sessions: List<RomMPlayUpload>): Map<Int, RomMUploadResult> {
+        require(sessions.size in 1..RomMApi.PLAY_BATCH)
+        return RomMApi.parseUploadResults(sendJson("/api/play-sessions", "POST", RomMApi.playUploadJson(deviceId, sessions)))
+    }
+
+    override fun playSessions(startAfter: Long): List<RomMPlaySession>? {
+        val path = "/api/play-sessions?start_after=" + URLEncoder.encode(RomMApi.isoTime(startAfter), "UTF-8")
+        return request(path) { status, _, body ->
+            // a token without devices.read may not read other devices' sessions
+            if (status == 403) return@request null
+            check(status, path)
+            RomMApi.parsePlaySessions(String(readAll(body), Charsets.UTF_8))
+        }
+    }
+
+    private fun sendJson(path: String, method: String, json: String): String {
+        val headers = mapOf("Content-Type" to "application/json")
+        return send(path, method, headers, json.toByteArray(Charsets.UTF_8)) { reply ->
+            check(reply.status, path)
+            String(readAll(reply.body), Charsets.UTF_8)
         }
     }
 

@@ -22,6 +22,7 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.odinportal.lumen.core.romm.RomMPlayTime
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Hint
@@ -48,6 +49,7 @@ object RomMKeys {
 }
 
 internal const val ROMM_OFF = "Turned off. Your login is saved; Lumen doesn't contact the server."
+internal const val ROMM_PLAY_OLD = "Play time syncs with RomM 4.9 or later."
 
 internal const val ROMM_LOGIN_ABOUT = "Your RomM server's address and your RomM username and password. A client API token (rmm_…) works in place of the password, with no username."
 
@@ -62,6 +64,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     val type = Lumen.typography
     val focus = rememberScreenFocus(entry)
     val state by controller.deps.romm.state.collectAsStateWithLifecycle()
+    val playTime by controller.deps.romm.playTime.collectAsStateWithLifecycle()
     val addressField = rememberTextEntry(controller.onKeyboardToggled)
     val userField = rememberTextEntry(controller.onKeyboardToggled)
     val secretField = rememberTextEntry(controller.onKeyboardToggled)
@@ -220,6 +223,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 error = null
             }
             val status = error ?: ROMM_OFF.takeIf { connected && !enabled } ?: state.error?.takeIf { connected }
+                ?: ROMM_PLAY_OLD.takeIf { connected && enabled && playTime == RomMPlayTime.NEEDS_NEWER_SERVER }
             if (status != null) {
                 Spacer(Modifier.height(LumenSpacing.S10.su))
                 LText(status, type.caption, Modifier.padding(start = LumenSpacing.S6.su), maxLines = 2, color = colors.warning)

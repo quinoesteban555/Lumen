@@ -105,3 +105,38 @@ data class GameWithStats(
     val lastPlayedAt: Long?,
     val totalPlayMillis: Long,
 )
+
+/**
+ * A library game that is a game on a RomM server ([serverKey]): a file in the ROMs folder the server has too, or the
+ * server's own entry. Kept so play time still finds its RomM game while the server is off.
+ */
+@Entity(tableName = "romm_links", primaryKeys = ["gameId", "serverKey"], indices = [Index("serverKey", "romId")])
+data class RomMLinkEntity(
+    val gameId: String,
+    val serverKey: String,
+    val romId: Int,
+    val linkedAt: Long,
+)
+
+/** A local session sent to a RomM server (or left out for good), so it isn't sent again. [remoteId] is the server's. */
+@Entity(tableName = "romm_uploads", primaryKeys = ["serverKey", "sessionId"])
+data class RomMUploadEntity(
+    val serverKey: String,
+    val sessionId: Long,
+    val remoteId: Long?,
+    val uploadedAt: Long,
+)
+
+/**
+ * A session another device sent to the RomM server ([serverKey]): it adds to the game's play time, and never goes into
+ * `sessions`, so Lumen's own history stays as it was.
+ */
+@Entity(tableName = "remote_play", primaryKeys = ["serverKey", "remoteId"], indices = [Index("serverKey", "romId")])
+data class RemotePlayEntity(
+    val serverKey: String,
+    val remoteId: Long,
+    val romId: Int,
+    val deviceId: String?,
+    val startedAt: Long,
+    val durationMs: Long,
+)
