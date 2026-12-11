@@ -36,6 +36,9 @@ dependencies {
     implementation(libs.datastore.preferences)
     implementation(libs.coroutines.android)
     implementation(libs.lifecycle.process)
+    // unpacking .zip and .7z games from RomM (Apache-2.0; XZ is public domain)
+    implementation(libs.commons.compress)
+    implementation(libs.xz)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

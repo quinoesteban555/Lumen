@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import dev.odinportal.lumen.core.diagnostics.LumenLog
 import dev.odinportal.lumen.core.library.DiscoveredGame
+import dev.odinportal.lumen.core.library.EmuSystem
 import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.SafLocation
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.FileInputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -32,6 +34,8 @@ data class RomMState(
     /** The game being downloaded and how far, 0..1 (null: none). */
     val downloading: String? = null,
     val progress: Float = 0f,
+    /** The download is done and being unpacked ([RomArchives]); [progress] is the unpacking's. */
+    val unpacking: Boolean = false,
 )
 
 /** What copying the server's BIOS files did: files saved, files already there, files that couldn't be saved. */
@@ -173,11 +177,13 @@ class RomMLibrary(
                 client.roms(platform.id)
                     .onEach { rom ->
                         infos[rom.id] = rom.info
-                        files[fileKey(system.id, RomMApi.savedName(rom.fileName, rom.multipleFiles))] = rom.id
+                        val saved = RomMApi.savedName(rom.fileName, rom.multipleFiles)
+                        files[fileKey(system.id, saved)] = rom.id
+                        // unpacked, the game keeps the archive's name (or sits in a folder of that name)
+                        if (RomArchives.unpacks(system, saved)) files[fileKey(system.id, saved.substringBeforeLast('.'))] = rom.id
                     }
-                    .filter { RomMApi.savedName(it.fileName, it.multipleFiles).lowercase() !in localFiles[system.id].orEmpty() }
-                    // a game of several files comes as RomM's zip, which only some emulators open: those that list zip
-                    .filter { !it.multipleFiles || "zip" in system.extensions }
+                    // a packed game (several files come as one zip) is unpacked after its download ([RomArchives])
+                    .filter { !RomArchives.isOnDevice(system, RomMApi.savedName(it.fileName, it.multipleFiles), localFiles[system.id].orEmpty()) }
                     .map { RomMApi.entry(key, it, system, cfg.address) }
             }
             mutable.update { it.copy(games = games.size, error = null) }
@@ -270,10 +276,20 @@ class RomMLibrary(
                         if (transfer.total > 0 && done < transfer.total) throw IOException("The download stopped before the end.")
                     } ?: throw IOException("Lumen can't write in your ROMs folder.")
                 }
+                marks.edit().remove(markKey).apply()
+                keep = false
+                // a packed game its emulators can't open: unpacked beside it, and the archive goes
+                if (RomArchives.unpacks(system, savedName)) {
+                    mutable.update { it.copy(progress = 0f, unpacking = true) }
+                    val failure = unpack(treeUri, folderId, target, savedName, system)
+                    if (failure != null) return@withContext failure
+                    DocumentsContract.deleteDocument(resolver, target)
+                    partial = null
+                    return@withContext null
+                }
                 findChild(treeUri, folderId, savedName)?.let { DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, it)) }
                 DocumentsContract.renameDocument(resolver, target, savedName)
                 partial = null
-                marks.edit().remove(markKey).apply()
                 null
             } catch (e: SecurityException) {
                 LumenLog.w(TAG, "Download refused by the ROMs folder", e.message)
@@ -291,9 +307,65 @@ class RomMLibrary(
                     runCatching { DocumentsContract.deleteDocument(resolver, it) }
                     marks.edit().remove(markKey).apply()
                 }
-                mutable.update { it.copy(downloading = null, progress = 0f) }
+                mutable.update { it.copy(downloading = null, progress = 0f, unpacking = false) }
             }
         }
+
+    /**
+     * Unpacks the downloaded [archive] (named [archiveName]) into the system's folder [folderId] ([RomArchives.layout]);
+     * null when done, else why not (the files written so far are taken away again).
+     */
+    private fun unpack(treeUri: Uri, folderId: String, archive: Uri, archiveName: String, system: EmuSystem): String? {
+        val resolver = context.contentResolver
+        val made = mutableListOf<Uri>()
+        try {
+            val pfd = resolver.openFileDescriptor(archive, "r") ?: return "Lumen can't read the download."
+            pfd.use {
+                FileInputStream(it.fileDescriptor).channel.use { channel ->
+                    RomArchives.open(RomArchives.typeOf(archiveName), channel).use { packed ->
+                        val layout = RomArchives.layout(archiveName, packed.files.map { f -> f.first })
+                        if (layout.names.values.none { name -> Emulation.isGameFile(system, name) }) {
+                            return "There's no ${system.name} game in that download."
+                        }
+                        val parentId = layout.folder?.let { name -> childFolder(treeUri, folderId, name) } ?: folderId
+                        val parent = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentId)
+                        val total = packed.files.sumOf { f -> f.second.coerceAtLeast(0L) }
+                        var done = 0L
+                        var shown = -1
+                        val buffer = ByteArray(256 * 1024)
+                        packed.read { path, stream ->
+                            val name = layout.names[path] ?: return@read
+                            findChild(treeUri, parentId, name)?.let { old -> DocumentsContract.deleteDocument(resolver, DocumentsContract.buildDocumentUriUsingTree(treeUri, old)) }
+                            val doc = DocumentsContract.createDocument(resolver, parent, "application/octet-stream", name)
+                                ?: throw IOException("Lumen can't write in your ROMs folder.")
+                            made += doc
+                            resolver.openOutputStream(doc, "wt")?.use { out ->
+                                while (true) {
+                                    val n = stream.read(buffer)
+                                    if (n < 0) break
+                                    out.write(buffer, 0, n)
+                                    done += n
+                                    if (total > 0) {
+                                        val percent = (done * 100 / total).toInt()
+                                        if (percent != shown) {
+                                            shown = percent
+                                            mutable.update { s -> s.copy(progress = (done.toFloat() / total).coerceIn(0f, 1f)) }
+                                        }
+                                    }
+                                }
+                            } ?: throw IOException("Lumen can't write in your ROMs folder.")
+                        }
+                    }
+                }
+            }
+            return null
+        } catch (e: Exception) {
+            // a broken or unusual archive throws more than IOException: whatever it is, nothing half-unpacked stays
+            LumenLog.w(TAG, "Unpacking failed", "${e.javaClass.simpleName}: ${e.message}")
+            made.forEach { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+            return "Lumen couldn't unpack the game. Check there's room on your storage."
+        }
+    }
 
     /** The folder BIOS files from the server were last copied to (RetroArch's system folder); null before. */
     fun biosFolder(): String? = context.getSharedPreferences(BIOS_PREFS, Context.MODE_PRIVATE).getString(BIOS_FOLDER, null)
@@ -384,8 +456,12 @@ class RomMLibrary(
             return extras[RomMApi.EXTRA_ROM_ID]?.toIntOrNull()?.takeIf { extras[RomMApi.EXTRA_SERVER] == cfg.address }
         }
         val system = extras[Emulation.EXTRA_SYSTEM] ?: return null
-        val name = extras[Emulation.EXTRA_DOCUMENT_ID]?.substringAfterLast('/')?.substringAfterLast(':') ?: return null
+        val path = extras[Emulation.EXTRA_DOCUMENT_ID]?.substringAfterLast(':') ?: return null
+        val name = path.substringAfterLast('/')
+        // the file as RomM has it, else the game unpacked from it: named after the archive, or in a folder of its name
         return files[fileKey(system, name)]
+            ?: files[fileKey(system, name.substringBeforeLast('.'))]
+            ?: path.substringBeforeLast('/', "").substringAfterLast('/').takeIf { it.isNotEmpty() }?.let { files[fileKey(system, it)] }
     }
 
     override fun cachedInfo(romId: Int): RomMInfo? = infos[romId]

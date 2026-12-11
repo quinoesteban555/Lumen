@@ -457,9 +457,14 @@ class EmulationSource(
                 entry(system, doc.id, doc.name, tree.documentUri(doc.id).toString(), choices, isInstalled)
             }
         }.distinctBy { it.id }
-        val local = games.groupBy({ it.launchExtras[Emulation.EXTRA_SYSTEM].orEmpty() }) {
-            Emulation.fileNameOf(it.launchExtras[Emulation.EXTRA_DOCUMENT_ID]).orEmpty().lowercase()
-        }.mapValues { it.value.toSet() }
+        // each game's file name and the folder it sits in: a game unpacked from RomM's archive is named after it, or sits
+        // in a folder of that name (RomArchives)
+        val local = games.groupBy { it.launchExtras[Emulation.EXTRA_SYSTEM].orEmpty() }.mapValues { (_, own) ->
+            own.flatMap { game ->
+                val path = game.launchExtras[Emulation.EXTRA_DOCUMENT_ID].orEmpty().substringAfterLast(':')
+                listOfNotNull(path.substringAfterLast('/'), path.substringBeforeLast('/', "").substringAfterLast('/').takeIf { it.isNotEmpty() })
+            }.mapTo(HashSet()) { it.lowercase() }
+        }
         return games + serverGames(local)
     }
 
