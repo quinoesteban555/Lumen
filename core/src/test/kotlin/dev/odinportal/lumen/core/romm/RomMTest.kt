@@ -157,6 +157,39 @@ class RomMTest {
     }
 
     @Test
+    fun afterARestartAGameStaysLinkedBeforeTheServerAnswers() = kotlinx.coroutines.runBlocking {
+        // seen on the device (2026-12-13): just after Lumen restarted, a game's page lost "RomM: Linked" and its save
+        // wouldn't have synced until the server's list arrived
+        val stored = mutableMapOf<String, dev.odinportal.lumen.core.metadata.Sealed>()
+        val store = RomMStore(
+            object : dev.odinportal.lumen.core.metadata.SecretCipher {
+                override fun encrypt(plaintext: ByteArray) = dev.odinportal.lumen.core.metadata.Sealed(ByteArray(0), plaintext)
+                override fun decrypt(sealed: dev.odinportal.lumen.core.metadata.Sealed) = sealed.ciphertext
+            },
+            object : dev.odinportal.lumen.core.metadata.SealedStorage {
+                override suspend fun read(name: String) = stored[name]
+                override suspend fun write(name: String, sealed: dev.odinportal.lumen.core.metadata.Sealed?) {
+                    if (sealed == null) stored.remove(name) else stored[name] = sealed
+                }
+            },
+        )
+        val address = "http://192.168.1.50:8080"
+        store.save(RomMConfig(address, "player", "secret"))
+        val botw = mapOf(Emulation.EXTRA_SYSTEM to "switch", Emulation.EXTRA_DOCUMENT_ID to "A60D-BCE9:ROMs/switch/Breath of the Wild.xci")
+        val links = mapOf(RomMLibrary.serverKey(address) to mapOf("rom:switch:A60D-BCE9:ROMs/switch/Breath of the Wild.xci" to 1))
+        val library = RomMLibrary(org.robolectric.RuntimeEnvironment.getApplication(), store, storedLinks = { links[it].orEmpty() }) {
+            throw java.io.IOException("The server didn't answer.")
+        }
+        library.discover(emptyMap())
+        assertEquals(1, library.romIdFor("EMULATION", botw))
+        assertNull("another game", library.romIdFor("EMULATION", botw + (Emulation.EXTRA_DOCUMENT_ID to "A60D-BCE9:ROMs/switch/Other.xci")))
+        library.setEnabled(false)
+        assertNull("off, nothing is linked", library.romIdFor("EMULATION", botw))
+        library.setEnabled(true)
+        assertEquals("on again", 1, library.romIdFor("EMULATION", botw))
+    }
+
+    @Test
     fun aROMsFolderLumenCanOnlyReadIsCalledOutBeforeTheServerIsAsked() = kotlinx.coroutines.runBlocking {
         // a folder picked before RomM kept read access only: every write was refused (user, 2026-12-08)
         val stored = mutableMapOf<String, dev.odinportal.lumen.core.metadata.Sealed>()

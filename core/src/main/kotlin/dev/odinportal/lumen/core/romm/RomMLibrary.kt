@@ -8,6 +8,7 @@ import dev.odinportal.lumen.core.diagnostics.LumenLog
 import dev.odinportal.lumen.core.library.DiscoveredGame
 import dev.odinportal.lumen.core.library.EmuSystem
 import dev.odinportal.lumen.core.library.Emulation
+import dev.odinportal.lumen.core.library.GameIds
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.SafLocation
 import kotlinx.coroutines.Dispatchers
@@ -68,6 +69,8 @@ interface RomMMetadataSource {
 class RomMLibrary(
     private val context: Context,
     private val store: RomMStore,
+    /** The links kept from earlier looks at the server (its key): game id to RomM id ([RomMPlaySync] writes them). */
+    private val storedLinks: suspend (serverKey: String) -> Map<String, Int> = { emptyMap() },
     private val clientFor: (RomMConfig) -> RomMClient = ::RomMClient,
 ) : RomMMetadataSource {
     private val mutable = MutableStateFlow(RomMState())
@@ -82,14 +85,31 @@ class RomMLibrary(
     /** RomM ids by "system/file name" (lower case), for games already in the ROMs folder. */
     private val files = ConcurrentHashMap<String, Int>()
 
+    /**
+     * RomM ids by game id, kept from earlier looks: until this start's look at the server ([discover]), a game stays
+     * linked (its page says so, and its play time and saves sync).
+     */
+    private val linked = ConcurrentHashMap<String, Int>()
+
     private fun forget() {
         infos.clear()
         files.clear()
+        linked.clear()
+    }
+
+    private suspend fun restoreLinks(cfg: RomMConfig?) {
+        if (cfg == null || !cfg.enabled) return
+        try {
+            linked.putAll(storedLinks(serverKey(cfg.address)))
+        } catch (e: Exception) {
+            LumenLog.w(TAG, "RomM links not read", e.message)
+        }
     }
 
     private suspend fun current(): RomMConfig? = lock.withLock {
         if (!loaded) {
             config = runCatching { store.load() }.getOrNull()
+            restoreLinks(config)
             loaded = true
             mutable.update { it.copy(loaded = true, address = config?.address, enabled = config?.enabled != false) }
         }
@@ -108,7 +128,10 @@ class RomMLibrary(
         }
         lock.withLock {
             store.save(candidate)
-            if (config?.address != candidate.address) forget()
+            if (config?.address != candidate.address) {
+                forget()
+                restoreLinks(candidate)
+            }
             config = candidate
             loaded = true
         }
@@ -133,7 +156,7 @@ class RomMLibrary(
             cfg.copy(enabled = enabled).also {
                 store.save(it)
                 config = it
-                if (!enabled) forget()
+                if (enabled) restoreLinks(it) else forget()
             }
         }
         if (!changed.enabled) {
@@ -489,6 +512,7 @@ class RomMLibrary(
         return files[fileKey(system, name)]
             ?: files[fileKey(system, name.substringBeforeLast('.'))]
             ?: path.substringBeforeLast('/', "").substringAfterLast('/').takeIf { it.isNotEmpty() }?.let { files[fileKey(system, it)] }
+            ?: extras[Emulation.EXTRA_DOCUMENT_ID]?.let { linked[GameIds.rom(system, it)] }
     }
 
     override fun cachedInfo(romId: Int): RomMInfo? = infos[romId]
@@ -534,6 +558,10 @@ class RomMLibrary(
     suspend fun playServer(): Pair<String, RomMSaveServer>? = active()?.let { serverKey(it.address) to clientFor(it) }
 
     companion object {
+        /** The links kept in [database] ([storedLinks]). */
+        fun storedLinksIn(database: dev.odinportal.lumen.core.db.LumenDatabase): suspend (String) -> Map<String, Int> =
+            { key -> database.rommDao().links(key).associate { it.gameId to it.romId } }
+
         /** A short name for the server at [address], for what Lumen keeps of it (game ids, downloads, play time). */
         fun serverKey(address: String): String =
             MessageDigest.getInstance("SHA-256").digest(address.lowercase().toByteArray()).take(4).joinToString("") { "%02x".format(it) }
