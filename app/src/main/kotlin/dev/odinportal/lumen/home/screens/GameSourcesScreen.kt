@@ -57,6 +57,7 @@ import dev.odinportal.lumen.home.ui.GlideHighlight
 import dev.odinportal.lumen.home.ui.glideHost
 import dev.odinportal.lumen.home.ui.glideTarget
 import dev.odinportal.lumen.home.ui.rememberGlideHighlight
+import dev.odinportal.lumen.core.library.PeanutsFolder
 import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.LumenIconImage
@@ -69,6 +70,7 @@ object GameSourcesKeys {
     const val ROMS = "roms"
     const val PC = "pc"
     const val ROMM = "romm"
+    const val PEANUTS = "peanuts"
     const val ROMS_EXTRA_PREFIX = "roms:"
     fun extraRoms(folder: String) = ROMS_EXTRA_PREFIX + folder
     const val ADD_ROMS = "add_roms"
@@ -100,7 +102,7 @@ private class PaneButton(val id: String, val label: String, val run: () -> Unit)
 private val SOURCE_GROUPS = listOf(
     "Storage" to listOf(GameSourcesKeys.ACCESS),
     "Apps" to listOf(GameSourcesKeys.GAMENATIVE, GameSourcesKeys.DROIDDECK, GameSourcesKeys.SHORTCUTS),
-    "Emulators" to listOf(GameSourcesKeys.ROMS, GameSourcesKeys.ROMM),
+    "Emulators" to listOf(GameSourcesKeys.ROMS, GameSourcesKeys.ROMM, GameSourcesKeys.PEANUTS),
     "Streaming" to listOf(GameSourcesKeys.PC),
 )
 
@@ -147,7 +149,10 @@ fun GameSourcesScreen(controller: ShellController, entry: BackStackEntry) {
     val shortcuts = remember(lumenIsHome, games, hidden) { shortcutsState(lumenIsHome, games + hidden) }
 
     val romm by deps.romm.state.collectAsStateWithLifecycle()
-    val all = gameSourceCards(controller, status, folders) + shortcutsCard(controller, shortcuts) + pcCard(controller, pc, GameSource.MOONLIGHT in installed) + rommCard(controller, romm)
+    val peanutsInstalled = remember(checks) { deps.systemActions.hasApp(PEANUTS_APP) }
+    val peanutsFolder by produceState<PeanutsFolder?>(null, checks) { value = actions.peanutsFolder() }
+    val all = gameSourceCards(controller, status, folders) + shortcutsCard(controller, shortcuts) + pcCard(controller, pc, GameSource.MOONLIGHT in installed) +
+        rommCard(controller, romm) + listOfNotNull(peanutsCard(controller, peanutsFolder, peanutsInstalled))
     val facts = mapOf(GameSourcesKeys.PC to pcFacts(pc, GameSource.MOONLIGHT in installed), GameSourcesKeys.ROMM to rommFacts(romm))
     // the other ROMs folders sit under the ROMs folder
     val sourceGroups = SOURCE_GROUPS.map { (title, keys) ->
@@ -681,6 +686,36 @@ private fun rommCard(controller: ShellController, romm: dev.odinportal.lumen.cor
         action = if (address == null) "Set up" else "Change",
         run = { controller.navigate(Destination.RomMLogin) },
     )
+}
+
+internal const val PEANUTS_APP = "dev.nxnative.android.peanuts"
+internal const val PEANUTS_ABOUT = "Choose Peanuts' folder so Lumen can start the Switch games built in it."
+
+/**
+ * Peanuts Native, while it's installed or its folder is set: the folder where Lumen finds the title IDs of the Switch
+ * games Peanuts built (user, 2026-12-13: one game's folder had been chosen, so the others weren't found). A changes it.
+ */
+internal fun peanutsCard(controller: ShellController, folder: PeanutsFolder?, installed: Boolean): SetupItem? {
+    if (!installed && (folder == null || folder == PeanutsFolder.NotSet)) return null
+    fun item(about: String, ready: Boolean, optional: Boolean, status: String) = SetupItem(
+        key = GameSourcesKeys.PEANUTS,
+        title = "Peanuts Native",
+        icon = SetupIcon.ROMS,
+        about = about,
+        ready = ready,
+        optional = optional,
+        readyWord = status,
+        missingWord = status,
+        action = if (folder == null || folder == PeanutsFolder.NotSet) "Choose folder" else "Change folder",
+        run = { controller.pickPeanutsFolder() },
+        iconPackage = PEANUTS_APP.takeIf { installed },
+    )
+    return when (folder) {
+        null, PeanutsFolder.NotSet -> item(PEANUTS_ABOUT, false, true, "Optional")
+        PeanutsFolder.AccessLost -> item(FOLDER_ACCESS_STEP, false, false, "Access lost")
+        is PeanutsFolder.OneGame -> item("${treeFolderLabel(folder.folder)} is one game's folder. Choose the Peanuts folder to find them all.", false, false, "One game only")
+        is PeanutsFolder.Builds -> item(treeFolderLabel(folder.folder), true, false, gamesLabel(folder.count))
+    }
 }
 
 /** Advanced: the library folder and each source's folder, by hand (GameNative's and DroidDeck's when installed or set). */

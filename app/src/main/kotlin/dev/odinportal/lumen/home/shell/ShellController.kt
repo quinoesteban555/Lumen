@@ -1923,10 +1923,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                     when (recovery) {
                         LaunchRecovery.PlayWith -> navigate(Destination.GameOptions(game.id, playWith = true))
                         LaunchRecovery.OpenPeanuts -> openApp(PEANUTS_PACKAGE, "Peanuts")
-                        LaunchRecovery.ChoosePeanutsFolder -> pickFolder(SafLocation.storageFolder(PEANUTS_FOLDER).toString(), refresh = false, sound = false) { treeUri ->
-                            deps.libraryActions.setPeanutsFolder(treeUri)
-                            launch(game, askSource = false)
-                        }
+                        LaunchRecovery.ChoosePeanutsFolder -> pickPeanutsFolder(sound = false) { launch(game, askSource = false) }
                         is LaunchRecovery.GetApp -> if (!deps.systemActions.openUrl(recovery.storeUrl)) {
                             showNotice("Store", "Not available")
                         }
@@ -2920,6 +2917,18 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 ?: deps.libraryActions.suggestedRomsFolder()
                 ?: deps.libraryActions.libraryFolder.value?.let(::pickerStart)
             pickFolder(initial, sound = false) { treeUri -> deps.libraryActions.setRomsFolder(treeUri) }
+        }
+    }
+
+    /**
+     * Peanuts' folder (Game sources > Peanuts Native, or Couldn't start): where Lumen finds the title IDs of the Switch
+     * games Peanuts built. The picker opens on it; [then] runs once it's chosen.
+     */
+    fun pickPeanutsFolder(sound: Boolean = true, then: () -> Unit = {}) {
+        if (sound) sounds.play(UiSound.CONFIRM)
+        pickFolder(SafLocation.storageFolder(PEANUTS_FOLDER).toString(), refresh = false, sound = false) { treeUri ->
+            deps.libraryActions.setPeanutsFolder(treeUri)
+            then()
         }
     }
 

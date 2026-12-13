@@ -55,6 +55,21 @@ object PeanutsBuilds {
         return found
     }
 
+    /**
+     * How many games Peanuts built in [tree] (Peanuts' folder): its direct imports and its .nup ports alike, each a folder
+     * with a `pack`, `direct` or .nup file (in the folder or a folder in it, as [index] looks).
+     */
+    fun builds(tree: FileTree): Int {
+        fun built(children: List<FileTree.Entry>) = children.any { if (it.folder) it.name == "pack" || it.name == "direct" else it.name.endsWith(".nup", ignoreCase = true) }
+        var count = 0
+        for (top in tree.children(tree.rootId).filter { it.folder }.take(MAX_FOLDERS)) {
+            val children = tree.children(top.id)
+            if (built(children)) count++
+            count += children.filter { it.folder && ID.matches(it.name.uppercase()) }.take(MAX_FOLDERS).count { built(tree.children(it.id)) }
+        }
+        return count
+    }
+
     /** [path]'s title ID in [builds]: the same path, else the only build of a file with its name (another mount path). */
     fun titleOf(builds: Map<String, String>, path: String): String? {
         builds[path]?.let { return it }
@@ -87,6 +102,35 @@ object PeanutsBuilds {
             else -> PeanutsTitle.NotAdded
         }
     }
+
+    /** What the folder chosen as Peanuts' ([tree], picked as [folder]) holds; null [tree], or failing to read: access lost. */
+    fun folderOf(tree: FileTree?, folder: String): PeanutsFolder {
+        tree ?: return PeanutsFolder.AccessLost
+        return try {
+            if (tree.children(tree.rootId).any { it.folder && it.name == "direct" }) PeanutsFolder.OneGame(folder)
+            else PeanutsFolder.Builds(folder, builds(tree))
+        } catch (e: IOException) {
+            PeanutsFolder.AccessLost
+        } catch (e: SecurityException) {
+            PeanutsFolder.AccessLost
+        } catch (e: IllegalArgumentException) {
+            PeanutsFolder.AccessLost
+        }
+    }
+}
+
+/** Peanuts' folder as Game sources shows it. */
+sealed interface PeanutsFolder {
+    data object NotSet : PeanutsFolder
+
+    /** Moved, deleted, or its access taken back. */
+    data object AccessLost : PeanutsFolder
+
+    /** One game's build folder was chosen, not Peanuts': only that game is found. */
+    data class OneGame(val folder: String) : PeanutsFolder
+
+    /** Peanuts' folder, with [count] games built in it. */
+    data class Builds(val folder: String, val count: Int) : PeanutsFolder
 }
 
 /** Peanuts' folder, chosen once by the player, and the title IDs found through it ([PeanutsBuilds]). */
@@ -102,6 +146,12 @@ class PeanutsTitles(private val context: Context, private val learnt: (GameEntry
     fun of(game: GameEntry, path: String): PeanutsTitle {
         val tree = prefs.getString(FOLDER, null)?.let { SafFileTree.open(context, it) }
         return PeanutsBuilds.decide(tree, path, learnt(game))
+    }
+
+    /** The chosen folder and what it holds (read now). */
+    fun folder(): PeanutsFolder {
+        val folder = prefs.getString(FOLDER, null) ?: return PeanutsFolder.NotSet
+        return PeanutsBuilds.folderOf(SafFileTree.open(context, folder), folder)
     }
 
     private companion object {

@@ -484,6 +484,10 @@ class AndroidLibraryActions(
         withContext(Dispatchers.IO) { peanuts?.setFolder(treeUri) }
     }
 
+    override suspend fun peanutsFolder() = withContext(Dispatchers.IO) {
+        peanuts?.folder() ?: dev.odinportal.lumen.core.library.PeanutsFolder.NotSet
+    }
+
     override suspend fun clearDroidDeckFolder() = repository.clearDroidDeckFolder()
 
     override suspend fun setRomsFolder(treeUri: String) = repository.setRomsFolder(Uri.parse(treeUri))

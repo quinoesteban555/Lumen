@@ -594,6 +594,9 @@ interface LibraryActions {
 
     /** Peanuts' folder, where Lumen finds the title IDs of the Switch dumps Peanuts built. */
     suspend fun setPeanutsFolder(treeUri: String) {}
+
+    /** Peanuts' chosen folder and what it holds, read now. */
+    suspend fun peanutsFolder(): dev.odinportal.lumen.core.library.PeanutsFolder = dev.odinportal.lumen.core.library.PeanutsFolder.NotSet
     suspend fun setRomsFolder(treeUri: String)
     suspend fun clearRomsFolder()
     suspend fun addRomsFolder(treeUri: String)

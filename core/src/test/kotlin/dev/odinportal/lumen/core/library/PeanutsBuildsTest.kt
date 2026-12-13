@@ -41,6 +41,22 @@ class PeanutsBuildsTest {
     }
 
     @Test
+    fun theChosenFolderSaysWhetherItIsPeanutsOrOneGames() {
+        val peanuts = MemoryTree()
+        peanuts.put("0100E870163CA000/direct/nsp-direct.tsv", tsv("0100E870163CA000", batman))
+        peanuts.put("01007EF00011E000/direct/nsp-direct.tsv", tsv("01007EF00011E000", luigi))
+        // .nup ports count too, as on the device: Totk and Mario Kart beside the direct imports
+        peanuts.put("Totk/0100F2C0115B6000/Totk.nup", ByteArray(0))
+        peanuts.put("Mariokart8/0100152000022000/pack/game.tsv", ByteArray(0))
+        assertEquals(PeanutsFolder.Builds("content://peanuts", 4), PeanutsBuilds.folderOf(peanuts, "content://peanuts"))
+        // seen on the device: Peanuts/01007EF00011E000 chosen, so Batman wasn't found
+        val one = MemoryTree()
+        one.put("direct/nsp-direct.tsv", tsv("01007EF00011E000", luigi))
+        assertEquals(PeanutsFolder.OneGame("content://botw"), PeanutsBuilds.folderOf(one, "content://botw"))
+        assertEquals(PeanutsFolder.AccessLost, PeanutsBuilds.folderOf(null, "content://gone"))
+    }
+
+    @Test
     fun withoutABuildTheLearntTitleElseWhatsMissing() {
         val tree = MemoryTree()
         tree.put("0100E870163CA000/direct/nsp-direct.tsv", tsv("0100E870163CA000", batman))
