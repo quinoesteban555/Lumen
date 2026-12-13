@@ -2562,7 +2562,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     private fun downloadFromRomM(game: GameEntry) {
         if (rommDownload?.isActive == true) {
             val now = deps.romm.state.value
-            showNotice(now.downloading ?: "RomM", if (now.unpacking) "Still unpacking" else "Still downloading")
+            showNotice(now.downloading ?: "RomM", "Still ${rommProgressLabel(now).replaceFirstChar { it.lowercase() }}")
             return
         }
         showNotice(game.title, "Downloading", NoticeKind.DONE, art = tileArtOf(game))

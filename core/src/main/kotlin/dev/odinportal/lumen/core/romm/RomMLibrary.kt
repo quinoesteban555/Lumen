@@ -31,8 +31,9 @@ data class RomMState(
     val enabled: Boolean = true,
     val games: Int? = null,
     val error: String? = null,
-    /** The game being downloaded and how far, 0..1 (null: none). */
+    /** The game being downloaded ([downloadingRom] its id on the server) and how far, 0..1 (null: none). */
     val downloading: String? = null,
+    val downloadingRom: Int? = null,
     val progress: Float = 0f,
     /** The download is done and being unpacked ([RomArchives]); [progress] is the unpacking's. */
     val unpacking: Boolean = false,
@@ -233,7 +234,7 @@ class RomMLibrary(
             var partial: Uri? = null
             // the partial file can be resumed: it is kept when the download stops
             var keep = false
-            mutable.update { it.copy(downloading = title, progress = 0f) }
+            mutable.update { it.copy(downloading = title, downloadingRom = romId, progress = 0f) }
             try {
                 val folderId = childFolder(treeUri, rootId, system.folders.first())
                     ?: return@withContext "Lumen can't save in your ROMs folder. Choose it again in Game sources."
@@ -248,6 +249,13 @@ class RomMLibrary(
                     ?: DocumentsContract.createDocument(resolver, folderUri, "application/octet-stream", partialName)
                     ?: return@withContext "Lumen can't save in your ROMs folder. Choose it again in Game sources."
                 partial = target
+                // not enough room for the rest: said now, not as a stall near the end (an SD card filled at 31 of 32 GB)
+                val free = freeBytes(target)
+                val room = if (free != null && sizeBytes > 0) noRoom(sizeBytes - (resume?.offset ?: 0L), free) else null
+                if (room != null) {
+                    keep = resume != null
+                    return@withContext room
+                }
                 val rom = RomMRom(romId, title, fileName, sizeBytes, -1, multipleFiles, null)
                 clientFor(cfg).download(rom, resume) { body, transfer ->
                     val append = transfer.start > 0
@@ -267,7 +275,12 @@ class RomMLibrary(
                         while (true) {
                             val n = body.read(buffer)
                             if (n < 0) break
-                            out.write(buffer, 0, n)
+                            // a failed write is the storage's, not the server's (the client takes other errors for no answer)
+                            try {
+                                out.write(buffer, 0, n)
+                            } catch (e: IOException) {
+                                throw RomMException(if (isNoSpace(e)) NO_SPACE else "Lumen couldn't write it in your ROMs folder.")
+                            }
                             done += n
                             if (total > 0) {
                                 val percent = (done * 100 / total).toInt()
@@ -311,7 +324,7 @@ class RomMLibrary(
                     runCatching { DocumentsContract.deleteDocument(resolver, it) }
                     marks.edit().remove(markKey).apply()
                 }
-                mutable.update { it.copy(downloading = null, progress = 0f, unpacking = false) }
+                mutable.update { it.copy(downloading = null, downloadingRom = null, progress = 0f, unpacking = false) }
             }
         }
 
@@ -448,6 +461,16 @@ class RomMLibrary(
     private fun md5(bytes: ByteArray): String = MessageDigest.getInstance("MD5").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /** A document's size in bytes; 0 when unknown. */
+    /** Free bytes on the storage holding [uri], a file Lumen can open (the storage itself it may not read); null: unknown. */
+    private fun freeBytes(uri: Uri): Long? = try {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { fd ->
+            val stat = android.system.Os.fstatvfs(fd.fileDescriptor)
+            stat.f_bavail * stat.f_frsize
+        }
+    } catch (e: Exception) {
+        null
+    }
+
     private fun sizeOf(uri: Uri): Long =
         context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
@@ -520,6 +543,21 @@ class RomMLibrary(
         /** The validator each partial download came with, by server and game, so it can go on where it stopped. */
         private const val RESUME_PREFS = "romm_downloads"
         const val RESUMES = "Install it again to go on from there."
+        const val NO_SPACE = "The storage is full. Free up space."
+
+        /** Why [needed] bytes don't fit in [free] ("Free up 0.5 GB more, then try again."), or null when they do. */
+        fun noRoom(needed: Long, free: Long): String? {
+            if (needed <= free) return null
+            val short = needed - free
+            val amount = if (short >= 1_000_000_000L) String.format(java.util.Locale.ROOT, "%.1f GB", short / 1e9) else "${(short + 999_999) / 1_000_000} MB"
+            return "There isn't room for it. Free up $amount more, then try again."
+        }
+
+        /** Whether [e] is the storage running out of space (ENOSPC). */
+        fun isNoSpace(e: Throwable): Boolean = generateSequence(e) { it.cause }.any { cause ->
+            (cause is android.system.ErrnoException && cause.errno == android.system.OsConstants.ENOSPC) ||
+                cause.message?.contains("ENOSPC") == true || cause.message?.contains("No space left", ignoreCase = true) == true
+        }
         private const val BIOS_PREFS = "romm_bios"
         private const val BIOS_FOLDER = "folder"
         const val ROMS_READ_ONLY = "Lumen can only read your ROMs folder. Choose it again in Game sources to save games there."

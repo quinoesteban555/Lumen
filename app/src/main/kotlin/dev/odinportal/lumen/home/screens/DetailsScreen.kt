@@ -258,9 +258,13 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
                     ) {
                         DetailsHeader(shown, logoSlot)
                         Spacer(Modifier.height(LumenSpacing.S26.su))
+                        // links are known once the server's list is read: looked at again each time its state changes
+                        val rommState by controller.deps.romm.state.collectAsStateWithLifecycle()
+                        val download = dev.odinportal.lumen.home.shell.rommDownloadOf(rommState, shown.entry)
                         Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
                             ActionPill(
                                 label = when {
+                                    download != null -> dev.odinportal.lumen.home.shell.rommProgressLabel(download)
                                     controller.isRunning(shown.entry) -> "Resume"
                                     shown.entry.hostOffline -> PC_OFFLINE
                                     shown.entry.installState == dev.odinportal.lumen.core.library.InstallState.NOT_INSTALLED -> "Install"
@@ -270,6 +274,7 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
                                 key = DetailsKeys.PLAY,
                                 onActivate = { controller.launch(shown.entry) },
                                 minWidthSu = 200f,
+                                bar = download?.progress,
                             )
                             // Selene's GameDetails: Play and Game options (favourite and hidden live there)
                             ActionPill(
@@ -282,8 +287,6 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
                         }
                         Spacer(Modifier.height(LumenSpacing.S26.su))
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            // links are known once the server's list is read: looked at again each time its state changes
-                            val rommState by controller.deps.romm.state.collectAsStateWithLifecycle()
                             val onRomM = remember(rommState, shown.entry) { controller.deps.romm.isOnRomM(shown.entry) }
                             StatRow(detailsStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), rememberGameNativeVerdict(controller.deps.gameNativeCompat, shown.id), onRomM))
                             achievements?.let { (unlocked, total) -> AchievementsStat(unlocked, total) }

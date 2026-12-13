@@ -207,6 +207,8 @@ fun ActionPill(
     heightSu: Float = LumenSpacing.PILL_HEIGHT,
     leading: (@Composable (Color) -> Unit)? = null,
     paddingSu: Float = 36f,
+    /** How far something the button stands for has got, 0..1, drawn as a thin bar under the label (null: none). */
+    bar: Float? = null,
 ) {
     val colors = Lumen.colors
     val shapes = Lumen.shapes
@@ -243,6 +245,18 @@ fun ActionPill(
             leading?.invoke(textColor)
             if (label.isNotEmpty()) LText(label, Lumen.typography.body.pillCentered(), color = textColor)
         }
+        if (bar != null) {
+            Box(Modifier.matchParentSize()) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(bottom = PILL_BAR_INSET_SU.su)
+                        .fillMaxWidth(bar.coerceIn(0f, 1f))
+                        .height(PILL_BAR_SU.su)
+                        .background(textColor.copy(alpha = PILL_BAR_ALPHA), shapes.pill),
+                )
+            }
+        }
     }
 }
 
@@ -258,6 +272,9 @@ fun buttonText(colors: dev.odinportal.lumen.home.theme.LumenColors, progress: Fl
 
 internal const val BUTTON_GLASS_ALPHA = 0.16f
 private const val BUTTON_SHADOW_SU = 18f
+private const val PILL_BAR_SU = 4f
+private const val PILL_BAR_INSET_SU = 8f
+private const val PILL_BAR_ALPHA = 0.7f
 private const val BUTTON_SHADOW_ALPHA = 0.35f
 
 /** [logo] stands in for [value] when given (a source's logo); [value] stays its spoken name. [leading] goes before [value]. */
