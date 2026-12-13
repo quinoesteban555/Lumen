@@ -847,6 +847,13 @@ interface RomMPort {
     suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>): dev.odinportal.lumen.core.romm.SavesSent =
         dev.odinportal.lumen.core.romm.SavesSent()
 
+    /** The ids of the games whose last save didn't reach the server yet. */
+    fun unsentSaves(): Set<String> = emptySet()
+
+    /** The waiting saves of [games] tried again (no new play). */
+    suspend fun retrySaves(games: List<dev.odinportal.lumen.core.library.GameEntry>): dev.odinportal.lumen.core.romm.SavesSent =
+        dev.odinportal.lumen.core.romm.SavesSent()
+
     /** [game]'s save as its page shows it; null when it isn't synced. */
     suspend fun saveState(game: dev.odinportal.lumen.core.library.GameEntry): dev.odinportal.lumen.core.romm.SaveState? = null
 

@@ -122,7 +122,7 @@ sealed interface SaveCheck {
 data class SavesSent(
     /** Their changed save went to the server. */
     val sent: List<GameEntry> = emptyList(),
-    /** Their changed save couldn't go (the server didn't take it): it goes after the next play. */
+    /** Their changed save couldn't go (the server didn't take it): it's tried again when Lumen is back in front. */
     val failed: List<GameEntry> = emptyList(),
     /** Their save is in an Android/data folder Lumen can't reach now (Shizuku not running). */
     val needShizuku: List<GameEntry> = emptyList(),
@@ -233,6 +233,13 @@ class RomMSaveSync(
         changes.value++
     }
 
+    /** [game]'s save is on the server after all: nothing waits to go. */
+    private fun settled(game: GameEntry) {
+        if (!prefs.contains(UNSENT_PREFIX + game.id)) return
+        prefs.edit().remove(UNSENT_PREFIX + game.id).apply()
+        changes.value++
+    }
+
     /** The folder picked last time for [emulator] (to start the picker there), on or off. */
     fun lastFolder(emulator: SaveEmulator): String? = prefs.getString(emulator.folderKey, null)
 
@@ -311,10 +318,15 @@ class RomMSaveSync(
         }
     }
 
+    /** The ids of the games whose last save didn't reach the server yet. */
+    fun unsent(): Set<String> =
+        prefs.all.entries.filter { it.key.startsWith(UNSENT_PREFIX) && (it.value as? Int ?: 0) > 0 }.mapTo(HashSet()) { it.key.removePrefix(UNSENT_PREFIX) }
+
     /**
-     * After [games] were played: each one's save goes up if it changed. A save that can't go now goes after the next play.
+     * After [games] were played: each one's save goes up if it changed. A save that can't go now is [unsent], and goes
+     * when it's tried again ([retry]: no new play, so the device isn't one more ahead) or after the next play.
      */
-    suspend fun afterPlay(games: List<GameEntry>): SavesSent = withContext(Dispatchers.IO) {
+    suspend fun afterPlay(games: List<GameEntry>, retry: Boolean = false): SavesSent = withContext(Dispatchers.IO) {
         lock.withLock {
             val sent = ArrayList<GameEntry>()
             val failed = ArrayList<GameEntry>()
@@ -325,7 +337,7 @@ class RomMSaveSync(
                     romIdFor(game.source.name, game.launchExtras) != null && !appDataReach(emulator)
                 ) {
                     unreached += game
-                    unsent(game)
+                    if (!retry) unsent(game)
                     continue
                 }
                 startedAt.remove(game.id)?.let { learnEdenTitle(game, it) }
@@ -335,11 +347,14 @@ class RomMSaveSync(
                     if (SaveDecision.uploadAfterPlay(local.md5, romm.saveSync(game.id, ctx.key))) {
                         upload(ctx, game, local)
                         sent += game
+                    } else if (retry) {
+                        // the server already has it (sent from elsewhere, or synced before launch): nothing waits
+                        settled(game)
                     }
                 } catch (e: IOException) {
                     LumenLog.w(TAG, "Save not sent", e.message)
                     failed += game
-                    unsent(game)
+                    if (!retry) unsent(game)
                 }
             }
             SavesSent(sent, failed, unreached)

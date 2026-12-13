@@ -36,10 +36,17 @@ class SaveNoticeTest {
     private lateinit var controller: ShellController
     private val botw = fakeGame(1, GameSource.EMULATION).copy(packageName = "dev.nxnative.android.peanuts", title = "Breath of the Wild")
     private var result = SavesSent()
+    private var waiting = emptySet<String>()
+    private val retried = ArrayList<GameEntry>()
 
     private val romm = object : RomMPort by NoRomM {
         override fun syncsSave(game: GameEntry) = true
         override suspend fun savesAfterPlay(games: List<GameEntry>) = result
+        override fun unsentSaves() = waiting
+        override suspend fun retrySaves(games: List<GameEntry>): SavesSent {
+            retried += games
+            return SavesSent(sent = games)
+        }
     }
 
     @After
@@ -71,6 +78,45 @@ class SaveNoticeTest {
         val notices = playThenItEnds().filter { it.title == botw.title }
         assertEquals(listOf(ShellController.SAVE_SYNCED), notices.map { it.body })
         assertEquals(NoticeKind.DONE, notices.single().kind)
+    }
+
+    @Test
+    fun aSaveThatWaitedGoesWhenLumenIsBackAtMostOnceAMinute() {
+        waiting = setOf(botw.id)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        shell = FakeShell(games = listOf(botw), scope = scope!!, romm = romm)
+        controller = ShellController(shell.deps, startWithOnboarding = false)
+        fun comeBack() {
+            controller.onLumenPaused()
+            controller.onLumenStopped()
+            controller.onLumenResumed()
+            idle()
+        }
+        comeBack()
+        assertEquals(listOf(botw), retried)
+        assertEquals(listOf(ShellController.SAVE_SYNCED), (listOfNotNull(controller.notice) + controller.queuedNotices).filter { it.title == botw.title }.map { it.body })
+        comeBack()
+        assertEquals("not again within the minute", 1, retried.size)
+        shell.processes.clock += ShellController.SAVE_RETRY_MILLIS
+        comeBack()
+        assertEquals(2, retried.size)
+    }
+
+    @Test
+    fun aWaitingSaveOfTheGameStillRunningWaits() {
+        waiting = setOf(botw.id)
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        shell = FakeShell(games = listOf(botw), scope = scope!!, romm = romm)
+        controller = ShellController(shell.deps, startWithOnboarding = false)
+        shell.processes.running[botw.packageName] = true
+        controller.launch(botw)
+        controller.onLumenPaused()
+        shell.processes.clock += 60_000
+        controller.onLumenIntent()
+        controller.onLumenResumed()
+        idle()
+        assertEquals("still running", botw.id, controller.runningGameId)
+        assertTrue(retried.isEmpty())
     }
 
     @Test

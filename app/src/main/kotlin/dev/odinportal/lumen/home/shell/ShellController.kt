@@ -885,6 +885,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
      * Known only with usage access; without it Lumen doesn't claim a game is still running.
      */
     var runningGameId by mutableStateOf<String?>(null)
+
+    /** When waiting saves were last tried again ([retryUnsentSaves]). */
+    private var savesRetriedAt: Long? = null
         private set
 
     /** The game the home has selected, shown on a second screen ([dev.odinportal.lumen.home.display.SecondScreen]). */
@@ -2118,7 +2121,22 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             watchRunningGame()
             // play time with the RomM server: at once after a game ended, else at most once a minute
             deps.romm.syncPlay(now = ended.isNotEmpty())
+            retryUnsentSaves(skip = ended.mapTo(HashSet()) { it.gameId })
         }
+    }
+
+    /**
+     * Saves that didn't reach RomM (offline, say) go when Lumen is back in front, at most once a minute: not those of
+     * [skip] (just ended: they go with the play) or of a game still running.
+     */
+    private suspend fun retryUnsentSaves(skip: Set<String>) {
+        val now = deps.processes.now()
+        if (savesRetriedAt?.let { now - it < SAVE_RETRY_MILLIS } == true) return
+        val busy = skip + listOfNotNull(runningGameId) + suspendedGames.map { it.gameId }
+        val games = deps.romm.unsentSaves().filterNot { it in busy }.mapNotNull { deps.library.game(it) }.filter(deps.romm::syncsSave)
+        if (games.isEmpty()) return
+        savesRetriedAt = now
+        for (game in deps.romm.retrySaves(games).sent) showNotice(game.title, SAVE_SYNCED, NoticeKind.DONE, art = tileArtOf(game))
     }
 
     /**
@@ -3283,7 +3301,8 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         const val SAVE_SYNCED = "Save synced"
 
         /** After play, when the server didn't take the changed save. */
-        const val SAVE_NOT_SENT = "Save not synced. It's sent after your next play."
+        const val SAVE_NOT_SENT = "Save not synced. Lumen will try again."
+        const val SAVE_RETRY_MILLIS = 60_000L
 
         /** After asking Shizuku to allow Lumen, Lumen looks this often, this many times, to turn its service on. */
         private const val SHIZUKU_ALLOW_LOOK_MILLIS = 1_500L

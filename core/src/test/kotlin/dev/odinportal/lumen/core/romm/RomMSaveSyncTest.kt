@@ -292,6 +292,40 @@ class RomMSaveSyncTest {
     }
 
     @Test
+    fun aSaveThatCouldntGoIsTriedAgainWithoutCountingAnotherPlay() = runBlocking {
+        on()
+        val old = byteArrayOf(1)
+        serverSave(5, old, 100)
+        folder.files["mGBA/Zelda.srm"] = old
+        record(md5(old), 5)
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(9)
+        server.down = true
+        assertEquals(SavesSent(failed = listOf(zelda)), sync.afterPlay(listOf(zelda)))
+        assertEquals(setOf(zelda.id), sync.unsent())
+        // still offline: tried again, the device is still one play ahead, not two
+        assertEquals(SavesSent(failed = listOf(zelda)), sync.afterPlay(listOf(zelda), retry = true))
+        assertEquals(1, sync.state(zelda)?.ahead)
+        server.down = false
+        assertEquals(SavesSent(sent = listOf(zelda)), sync.afterPlay(listOf(zelda), retry = true))
+        assertEquals(1, server.uploads.size)
+        assertTrue(sync.unsent().isEmpty())
+    }
+
+    @Test
+    fun aWaitingSaveTheServerAlreadyHasNoLongerWaits() = runBlocking {
+        on()
+        val save = byteArrayOf(1)
+        folder.files["mGBA/Zelda.srm"] = save
+        // sent from another try (or synced before launch) after this one was counted as waiting
+        record(md5(save), 5)
+        prefs.edit().putInt("unsent." + zelda.id, 1).commit()
+        assertEquals(setOf(zelda.id), sync.unsent())
+        assertEquals(SavesSent(), sync.afterPlay(listOf(zelda), retry = true))
+        assertTrue(server.uploads.isEmpty())
+        assertTrue(sync.unsent().isEmpty())
+    }
+
+    @Test
     fun theGamesPageSaysWhetherTheLastSaveReachedTheServer() = runBlocking {
         on()
         assertNull("nothing synced yet", sync.state(zelda))
