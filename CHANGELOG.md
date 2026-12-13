@@ -1,5 +1,119 @@
 # Changelog
 
+## 2.1.1
+
+- **Fixed:** with a GameNative game open, Play on another GameNative game brought the open one back (Hades running,
+  Play on Persona 5 showed Hades). It now asks to close the open game first; with root, Lumen reads which game GameNative
+  has open, even after Lumen restarted.
+
+## 2.1.0
+
+- **Quick Access Menu** (hold Home in a game): Quick settings grew into seven pages, switched with L1 / R1, each keeping
+  its place: Quick settings (sound, display, connections, controller, lights), Performance, Battery, Appearance, External
+  display (while one is connected), Notifications and Power.
+  - New controls: screen timeout, touch vibration, airplane mode and battery saver (root), the Wi-Fi network's name,
+    home layout, background, theme, interface size, reduce motion and tilt parallax.
+  - Performance shows the frame rate, frame time, CPU and GPU load, GPU clock, memory, temperatures and power (root),
+    and opens PULSE for CPU and GPU limits when it is installed.
+  - **Performance overlay**: Off, FPS, Basic, Detailed or Full, over the game.
+  - **This game only**: a game keeps its own performance mode, fan and refresh rate; yours come back when it closes.
+  - Battery shows the time to full and the power going in or out. Notifications lists and clears notifications once
+    allowed. Power has Sleep, Restart and Shut down (root, press A twice), Return to Android and Restart Lumen.
+- **Fixed:** with root, a paused game whose launcher process Android had closed (Peanuts, after a while in the
+  background) stayed frozen: Resume and Play then timed out until the game was closed in Recents.
+- **Quick settings**: with a game to switch to, the game playing and Switch to share one card side by side, meeting at a
+  slanted edge, each with its own art; the focus outline now sits exactly on Switch to.
+- **Fixed:** with root, resuming a GameNative game could send GameNative a new launch, which put "Launching game..."
+  over the running game; its window is now brought back as it was.
+- **Home twice** reaches Lumen in half the time.
+- **Quick settings** is larger (text, icons and rows), and its window now fits it: it was cut to Android's dialog width.
+  The focus is Settings' outline and sheen with no fill, and its bottom edge is no longer hidden under the row's line.
+  The Battery card is redone, with the battery in green. Every page shows at once when the panel opens.
+- **Going home from a game** (Home twice, Guide) and **back to it** (Resume, Home) is a slow soft dissolve: the screen
+  you leave blurs a little and fades, with no shrink, no slide, and no frame of the game flashing back at its end.
+- **Press Home twice to go home** shows at the first press, centred, and goes when Lumen opens. With it on screen, the
+  second press counts for 3 seconds, so there is time to read it.
+- **Quick settings in Lumen**: hold Home in Lumen to open it there too, in one press: with root, Lumen takes over the
+  device's "Prevent pressing Home accidentally" while Lumen is open too, as it does in games. A tap is still Home.
+- A tall game logo (Zelda's sword) is no longer cut off at the top while the home screen fades in.
+- **Play** on an emulator game that is still open from before (Lumen restarted, say) brings it back as it was left,
+  instead of doing nothing until it was closed from Recents. Another game open in that emulator asks to be closed first.
+- **Quick settings**: going back up to the first row shows the page's top again (Now playing). Performance's figures
+  sit three across, centred, with the GPU clock in full. Notifications lists ongoing ones too (a running game, PULSE).
+- Lumen no longer calls itself an Odin app: the app, README, privacy policy and store listing say "device" or
+  "handheld".
+- **Stick lights** (Settings → System → Stick lights, root): the lights fade out when the screen turns off and fade
+  back in on wake, in step with the screen (Lights after wake: at once, or wait up to 5 seconds).
+- **Trailer audio** (Settings → Sound → Music): one choice for what plays with a trailer: the game's music, the
+  trailer's own sound, or nothing. It replaces the separate Trailer sound and Songs for each game switches.
+- **Source logos** (Settings → Home Screen → Top bar): show the top bar's source logos always, only with the
+  source's name, or never.
+- **Hide games not installed** (Settings → Home Screen → Games shown): an owned Steam game that isn't on the device stays off
+  the home. It stays in Search.
+- **Show on home** (Game options): leave a game out of the All tab and the filters, but keep it in its own source tab,
+  platforms, collections and Search. Hidden still takes it out of every list.
+- **Pin to home** (Apps, View button): put any app in the home's All tab without making it a game. Unpin it the same
+  way, or from its Game options.
+- **Play on**: a game in more than one source (GameNative, DroidDeck, a Moonlight stream) is one tile; Play asks where to
+  start it, the copy on the device first. Game options → Play on… does it too. Their play time adds up.
+- **PC runners**: a game pinned from Winlator, BannerHub or GameHub joins the same game from GameNative, DroidDeck or
+  Moonlight. Game options → Play with… picks the runner Play starts it in, or Ask each time.
+- **Android wallpaper** as the background (Settings → Theme and Display → Background → Android), live wallpapers too.
+- **Tab order** (Settings → Home → Tab order): put the home's tabs where you want them.
+- **Top bar** (Settings → Home Screen → Top bar): hide the clock or the battery.
+- **Spotlight order** gains Recently added.
+- **Custom emulators** (Settings → Games → Emulators → Custom emulators): add an emulator app Lumen doesn't list (an Eden
+  nightly, Gopher64, a fork) to a system, then pick it in Play with or Emulators.
+- **Artwork** (Game options → Artwork): your own picture for a game's cover, tile, background or logo, or the next of
+  SteamGridDB's; Use automatic art gives them up.
+- **Shortcuts** (Settings → Games → Game sources): says that Add to home screen shortcuts (Winlator, GameHub) reach Lumen
+  only while it is the home app, and A makes it home. A shortcut made before then stays with the other launcher: add it
+  again. Game options → Add to collection puts it on a platform of your own.
+- **Steam account per profile** (Settings → Steam account for …): a profile can sign in to its own Steam account; the
+  others keep the shared one. Signing it out goes back to the shared account. Nothing changes until someone does.
+- **Steam Family** (Settings → Steam account): how many games your family shares, and why they're missing when Steam
+  doesn't send them. They need the QR sign-in and show once GameNative or DroidDeck has them installed.
+- Fix: GameNative read "Automatic" with no games when Lumen wasn't signed in to Steam. Its games then come only from
+  Frontend Sync, so the card asks for folder access and says where to point Frontend Sync; the folder button is named
+  Frontend Sync folder.
+- Fix: DroidDeck's setup step for 0.8.0: press the sync icon at the top right of its Games page, then Sync all game files
+  to folder. Game sources flags a DroidDeck folder that GameNative also uses, or one whose game files are a folder down,
+  and the folder picker opens on Documents/Lumen.
+- Fix: with Trailer sound on, a trailer no longer stops a second in (the game's song no longer starts under it), and R3
+  turns a trailer's sound on and off without it freezing. With Trailer sound off, the music you hear is the game's song
+  (Settings → Sound → Songs for each game).
+- Fix: in Spotlight, opening a game's page and leaving it quickly no longer moves focus to the row's first game.
+- Fix: a game left off the home takes its copies from other sources with it, so one doesn't show up in its place.
+- Fix: RetroAchievements sign-in could close Lumen. A Keystore that fails now shows a message, an unreadable saved key
+  starts signed out, and a ROM RetroAchievements can't read no longer closes the Details page.
+- Fix: RetroAchievements sign-in failed on Save (GitHub #3). Lumen asked RetroAchievements from the main thread, which
+  Android refuses; every provider's requests now run in the background.
+- Fix: Next art from SteamGridDB got stuck. It went round the three best pictures only, a new picture didn't show until
+  Lumen restarted, a picture that wouldn't download stopped it, and two quick presses gave one picture. Next square art
+  goes on from the square shown.
+- **Choose from SteamGridDB** (Game options → Artwork): pick a cover, tile, background or logo from a grid of
+  SteamGridDB's pictures, not only one at a time with Next.
+- Fix: Eden Nightly and Eden's legacy builds weren't seen as Switch emulators, so Play asked to install Eden. They play
+  Switch games now, and so does Kenji-NX.
+- Fix: Switch games could go unseen. A Switch folder spelled Nintendo Switch, nsw or Peanuts Native counts, .nsz and
+  .xcz dumps are games, a Switch folder picked as the ROMs folder is read as one, and an .nsp or .nup at the top of the
+  ROMs folder is found.
+- **More ROM folders** (Settings → Games → Game sources → ROMs → Add another folder): folders beyond the ROMs folder,
+  each a folder per system or one system's own folder, are read with it. A removes one from its card.
+- **Use for all <platform> games** (Game options → Play with…, once a game has its own emulator): makes it the
+  platform's default, as Settings → Games → Emulators does. A game's own pick still comes first.
+- **Platforms** (Settings → Games → Platforms): make, rename and delete your own platforms there too. A new one waits
+  empty until games join it from Game options.
+- Fix: in the Store's Browse grid, Left did nothing on the right-most column, so the selection stayed there.
+- Fix: the Store's Browse tab, reached with L1 / R1, showed "Nothing here right now"; tapping its sort button did nothing.
+- Settings > Games > Platforms > Sort automatically: each console's ROMs, PC games and Android games get a tab of their own. Platform tabs named after a console go in console order.
+- A Steam game in both GameNative and DroidDeck downloads its art once; the second copy copies it.
+- Fix: the Steam Family row sat under Settings > Advanced > More instead of under Steam.
+- Settings: each layout's settings (Spotlight, Library, Shelf, Art Book) have their own Layouts group. Home Screen now holds what the home shows (Hide games not installed, Hidden games, Platforms, Collections, Play trailers) and the top bar. Play trailers was under System > More.
+- **Second screen** (Settings → Theme and Display → Display, shown when there is one): on a handheld with a second
+  screen such as the AYN Thor, it shows the selected game's art, name and play time, and the game's while it runs. On by
+  default on the Thor only (on other handhelds a TV can count as a second screen).
+
 ## 2.0.0
 
 - **Four home layouts.** Spotlight and Shelf (Selene's Collection) are joined by **Library**, a PS5-style grid with the

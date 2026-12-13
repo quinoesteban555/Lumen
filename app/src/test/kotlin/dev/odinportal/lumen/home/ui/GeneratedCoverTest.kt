@@ -46,7 +46,7 @@ import java.io.File
 
 /**
  * The generated cover a game shows while it has no art (fallback.md F-2): its colours, title, pending light and the
- * arrival of real art. [rendersEveryShape] writes `app/build/screenshots/generated-cover*.png` at the Odin's panel size.
+ * arrival of real art. [rendersEveryShape] writes `app/build/screenshots/generated-cover*.png` at the device's panel size.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

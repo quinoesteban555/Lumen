@@ -33,6 +33,26 @@ object DroidDeckFrontendFiles {
     fun gameSourceFor(fileName: String): String? =
         if (fileName.startsWith('.')) null else SOURCES_BY_EXTENSION[fileName.substringAfterLast('.', "").lowercase()]
 
+    /**
+     * The folder inside the chosen one that holds game files when the chosen one ([root]) has none: the player picked
+     * the folder above DroidDeck's (Documents for Documents/Lumen/droiddeck). Lumen's `gamenative` folder is left out: its
+     * Frontend Sync files look the same. Null when the chosen folder has game files or no folder in it has any.
+     */
+    internal fun folderWithFiles(root: List<SafTree.Document>, children: (String) -> List<SafTree.Document>): String? {
+        fun hasFiles(docs: List<SafTree.Document>) = docs.any { !it.isDirectory && gameSourceFor(it.name) != null }
+        if (hasFiles(root)) return null
+        return root
+            .filter { it.isDirectory && !it.name.equals(LibraryFolders.GAMENATIVE, ignoreCase = true) }
+            .sortedByDescending { it.name.equals(LibraryFolders.DROIDDECK, ignoreCase = true) }
+            .take(MAX_FOLDERS_LOOKED_IN)
+            .firstOrNull { hasFiles(children(it.id)) }
+            ?.name
+    }
+
+    fun misplacedFilesProblem(folder: String) = "DroidDeck's game files are in the $folder folder inside this one. Choose that folder."
+
+    private const val MAX_FOLDERS_LOOKED_IN = 24
+
     fun parse(fileName: String, content: String): Entry? {
         val gameSource = gameSourceFor(fileName) ?: return null
         val appId = content.removePrefix("\uFEFF").trim()
@@ -55,7 +75,12 @@ class DroidDeckSource(
     override val source = GameSource.DROIDDECK
     override val providerPackage: String = Integrations.DROIDDECK_PACKAGE
 
+    @Volatile
+    override var folderProblem: String? = null
+        private set
+
     override suspend fun discover(): List<DiscoveredGame> {
+        folderProblem = null
         val treeUriString = treeUriProvider()
         val owned = ownedSteamGames()
         if (treeUriString == null && owned == null) return emptyList()
@@ -64,9 +89,14 @@ class DroidDeckSource(
         val tree = SafTree(context, Uri.parse(treeUriString))
         check(tree.hasReadGrant()) { "Lumen lost access to the DroidDeck frontend files folder. Pick the folder again." }
 
-        val entries = tree.children(tree.rootId, LABEL)
+        val root = tree.children(tree.rootId, LABEL)
+        val entries = root
             .filter { !it.isDirectory && DroidDeckFrontendFiles.gameSourceFor(it.name) != null }
             .mapNotNull { doc -> DroidDeckFrontendFiles.parse(doc.name, tree.readSmallText(doc.id, DroidDeckFrontendFiles.MAX_FILE_BYTES)) }
+        if (entries.isEmpty()) {
+            folderProblem = DroidDeckFrontendFiles.folderWithFiles(root) { tree.children(it, LABEL) }
+                ?.let(DroidDeckFrontendFiles::misplacedFilesProblem)
+        }
         return merge(entries, owned)
     }
 

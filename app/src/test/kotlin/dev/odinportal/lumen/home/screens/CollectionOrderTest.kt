@@ -85,7 +85,7 @@ class CollectionOrderTest {
             fakeGame(5).copy(title = "Aimlabs"),
             fakeGame(6).copy(id = "gamenative:STEAM:2", title = "Beyond: Two Souls", source = GameSource.GAMENATIVE, installState = InstallState.NOT_INSTALLED),
         )
-        val all = oneCopyPerSteamGame(withSharedSteamHistory(library).map { GameView(it, null) })
+        val all = oneCopyPerGame(withSharedSteamHistory(library).map { GameView(it, null) })
         assertEquals(
             listOf("gamenative:STEAM:1", "gamenative:STEAM:2", "g3", "g5"),
             homeOrder(all, HomeMode.SPOTLIGHT, SpotlightOrder.LAST_PLAYED).map { it.id },
@@ -120,8 +120,8 @@ class CollectionOrderTest {
         // shared by Library, Shelf and Art Book: in Home Screen's own section (user, 2026-12-07)
         assertEquals(SettingsGroup.START_UP, settingsGroupOf(SettingsKeys.COLLECTION_ORDER))
         assertEquals("Home", settingsSectionOf(SettingsKeys.COLLECTION_ORDER))
-        assertEquals(SettingsGroup.GAMES, settingsGroupOf(SettingsKeys.COLLECTIONS))
-        assertEquals("Collections", settingsSectionOf(SettingsKeys.COLLECTIONS))
+        assertEquals(SettingsGroup.START_UP, settingsGroupOf(SettingsKeys.COLLECTIONS))
+        assertEquals("Games shown", settingsSectionOf(SettingsKeys.COLLECTIONS))
     }
 
     // ---- collections as filters ----

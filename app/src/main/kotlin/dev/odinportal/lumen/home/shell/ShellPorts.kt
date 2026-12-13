@@ -160,6 +160,18 @@ interface ShellPreferences {
     fun setRefreshPolicy(policy: RefreshPolicy)
     fun setCardOrder(keys: List<String>)
     fun setGamePins(ids: List<String>)
+
+    /** Games the player left off the home (still in the library, Search and collections), by game id. */
+    val offHomeGames: StateFlow<List<String>>
+    fun setOffHomeGames(ids: List<String>)
+
+    /** Apps pinned to Home from Apps (not games): in All only, by game id. */
+    val pinnedApps: StateFlow<List<String>>
+    fun setPinnedApps(ids: List<String>)
+
+    /** The home's tabs in the order the player set (tab names, [HomeTab.name]); empty: as Lumen shows them. */
+    val tabOrder: StateFlow<List<String>>
+    fun setTabOrder(names: List<String>)
 }
 
 /** The disabled-by-default HOME activity-alias. */
@@ -268,6 +280,9 @@ interface GameProcesses {
 
     /** The id of [packageName]'s open task, read by a privileged backend; null when none or no backend can read it. */
     suspend fun taskId(packageName: String): Int? = null
+
+    /** The container of the game GameNative has open (`STEAM_1145360`), read as root; null when it can't be read. */
+    suspend fun gameNativeContainer(): String? = null
 }
 
 /** How the game Lumen started left the front, as Lumen's accessibility service saw it since the game was last in front. */
@@ -327,9 +342,67 @@ interface GamePausePort {
     /** Unfreezes the game. */
     suspend fun resume(): PauseResume
 
+    /**
+     * Back to the game [packageName] through the same soft dissolve as leaving it: a picture of Lumen covers the switch,
+     * then fades once the game is in front. [start] brings the game; quiet (true) when the picture is up, so the switch
+     * runs with no window animation. Without the picture [start] runs at once, not quiet.
+     */
+    fun dissolveIntoGame(packageName: String, start: (quiet: Boolean) -> Unit) = start(false)
+
     /** The game is being closed or has ended: unfrozen and no longer watched. False when it stays frozen for now. */
     suspend fun end(): Boolean
+
+    /**
+     * Moves the paused game out of the active slot WITHOUT unfreezing it, so the shell can keep it suspended in the
+     * background (multi-slot Quick Resume) and own unfreezing it later ([releaseSlot]). Null unless there is a paused
+     * game this run has actually frozen.
+     */
+    suspend fun detach(): DetachedGame? = null
+
+    /** Unfreezes a background slot's package (one handed out by [detach]) and crosses it off the crash-recovery set. */
+    suspend fun releaseSlot(packageName: String) = Unit
+
+    /**
+     * Freezes the watched game right now (it is already in the background, with Lumen in front) and hands it off to be kept
+     * as a background slot, WITHOUT it having been paused first. For switching straight from one game to another: a single
+     * Home takes the player to Lumen without pausing (the device's own double-press-to-home collapses to one Home event, so
+     * Lumen never sees a double-Home), yet launching a different game should still keep the one left behind. Returns null if
+     * there is no watched game, it can't be frozen, or the freeze was refused — the caller then ends it as before.
+     */
+    suspend fun suspendForSwitch(): DetachedGame? = null
+
+    /** Set by the shell: the other games kept open in the background, for the in-game quick panel's Switch to. */
+    var openGames: () -> List<SwitchTarget>
+        get() = { emptyList() }
+        set(_) {}
+
+    /** Set by the shell: the running game's id, for its performance profile. */
+    var runningGameId: () -> String?
+        get() = { null }
+        set(_) {}
+
+    /** Set by the shell: the running game's wide art, for the in-game quick panel's header. */
+    var runningArt: () -> String?
+        get() = { null }
+        set(_) {}
+
+    /** Set by the shell: Switch to [gameId] picked in the in-game quick panel (Lumen is already coming forward). */
+    var onSwitchRequested: (String) -> Unit
+        get() = {}
+        set(_) {}
+
+    /**
+     * Whether the active privileged backend freezes a game's native child processes too (the PServer root cgroup freezer):
+     * then GameNative games can be truly suspended and kept as a background slot (multi-slot Quick Resume).
+     */
+    val freezesNativeChildren: Boolean get() = false
 }
+
+/** Another open game the in-game quick panel can switch to. */
+data class SwitchTarget(val gameId: String, val title: String, val art: String? = null)
+
+/** A paused game handed off from the active slot to the shell to keep suspended in the background. */
+data class DetachedGame(val packageName: String, val title: String?)
 
 object NoGamePause : GamePausePort {
     override val paused: StateFlow<Boolean> = MutableStateFlow(false)
@@ -422,10 +495,10 @@ interface SystemActions {
     /** Android's own uninstall confirmation for [packageName]. False when it couldn't be opened. */
     fun uninstallApp(packageName: String): Boolean
 
-    /** Whether the screen is on; off means Lumen left the screen because the Odin went to sleep. */
+    /** Whether the screen is on; off means Lumen left the screen because the device went to sleep. */
     fun screenOn(): Boolean = true
 
-    /** Keeps the game media downloads going while the Odin sleeps, or lets go. */
+    /** Keeps the game media downloads going while the device sleeps, or lets go. */
     fun keepDownloadingAsleep(on: Boolean) = Unit
 }
 
@@ -492,6 +565,9 @@ interface LibraryActions {
     /** The ROMs folder, or null when none is chosen. */
     val romsFolder: StateFlow<String?>
 
+    /** The other folders read for ROMs beside the ROMs folder. */
+    val extraRomsFolders: StateFlow<List<String>>
+
     /** Lumen's library folder ([dev.odinportal.lumen.core.library.LibraryFolders]), or null before it's set up. */
     val libraryFolder: StateFlow<String?>
     suspend fun setFavourite(id: String, favourite: Boolean)
@@ -499,6 +575,9 @@ interface LibraryActions {
 
     /** Any app as a game (an emulator, a recomp, a port): its library id, or null when it can't be opened. */
     suspend fun addAppAsGame(packageName: String): String? = null
+
+    /** Takes an app pinned to Home ([addAppAsGame] made its row) back out: its row goes, or is removed as before. */
+    suspend fun unpinApp(id: String) {}
 
     /** The player's own name for a game, shown everywhere instead of the found one; blank or null: the found name again. */
     suspend fun setCustomTitle(id: String, title: String?)
@@ -512,8 +591,16 @@ interface LibraryActions {
     suspend fun clearGameNativeSyncFolder()
     suspend fun setDroidDeckFolder(treeUri: String)
     suspend fun clearDroidDeckFolder()
+
+    /** Peanuts' folder, where Lumen finds the title IDs of the Switch dumps Peanuts built. */
+    suspend fun setPeanutsFolder(treeUri: String) {}
+
+    /** Peanuts' chosen folder and what it holds, read now. */
+    suspend fun peanutsFolder(): dev.odinportal.lumen.core.library.PeanutsFolder = dev.odinportal.lumen.core.library.PeanutsFolder.NotSet
     suspend fun setRomsFolder(treeUri: String)
     suspend fun clearRomsFolder()
+    suspend fun addRomsFolder(treeUri: String)
+    suspend fun removeRomsFolder(treeUri: String)
 
     /** Keeps access to the picked library folder and gives every source without a folder its folder in it. */
     suspend fun setLibraryFolder(treeUri: String): LibraryFolderSetup
@@ -670,7 +757,7 @@ object NoOwnWallpapers : OwnWallpapers {
     override suspend fun clearFolder() = Unit
 }
 
-enum class SpotlightOrder(val label: String) { LAST_PLAYED("Last played"), NAME("Name"), MOST_PLAYED("Most played") }
+enum class SpotlightOrder(val label: String) { LAST_PLAYED("Last played"), NAME("Name"), MOST_PLAYED("Most played"), RECENTLY_ADDED("Recently added") }
 
 enum class CollectionOrder(val label: String) {
     NAME("Name"),
@@ -705,15 +792,86 @@ interface RomMPort {
 
     /** Null when the server took the login, else why not. */
     suspend fun connect(address: String, username: String, secret: String): String?
+    /** Forgets the server and its login. */
     suspend fun disconnect()
+
+    /** Turns the server off (its login kept, its games gone from the library) or back on. */
+    suspend fun setEnabled(enabled: Boolean)
 
     /** Downloads a RomM game into the ROMs folder; null when it's there, else why not. */
     suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String?
+
+    /** The folder the server's BIOS files were last copied to; null before. */
+    fun biosFolder(): String? = null
+
+    /** Copies the server's BIOS files into [folder] (picked with the folder picker), kept for next time. */
+    suspend fun copyBios(folder: String): dev.odinportal.lumen.core.romm.BiosCopy = throw java.io.IOException("RomM isn't available.")
+
+    /** How play time with the server went the last time; null before (or without a server). */
+    val playTime: kotlinx.coroutines.flow.StateFlow<dev.odinportal.lumen.core.romm.RomMPlayTime?>
+        get() = NO_PLAY_TIME
+
+    /** Sends this device's play time to the server and reads other devices'; [now] skips the wait between runs. */
+    suspend fun syncPlay(now: Boolean = false) = Unit
+
+    /** Each emulator's saves folder while its save sync is on. */
+    val saveFolders: kotlinx.coroutines.flow.StateFlow<Map<dev.odinportal.lumen.core.romm.SaveEmulator, String>>
+        get() = NO_SAVE_FOLDERS
+
+    /** [emulator]'s saves folder picked last time, on or off (where the picker starts). */
+    fun lastSaveFolder(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): String? = null
+
+    /** Turns [emulator]'s save sync on with [folder] (picked with the folder picker), or off with null. */
+    suspend fun setSaveSync(emulator: dev.odinportal.lumen.core.romm.SaveEmulator, folder: String?) = Unit
+
+    /** Whether [game] is linked to a game on the server (its play time and saves sync). */
+    fun isOnRomM(game: dev.odinportal.lumen.core.library.GameEntry): Boolean = false
+
+    /** Whether [emulator]'s saves may be in its own Android/data folder and Shizuku is installed to reach it. */
+    fun appDataPossible(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean = false
+
+    /** Whether Lumen reaches [emulator]'s Android/data folder now; asks for Shizuku's permission when that's missing. */
+    suspend fun reachesAppData(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean = false
+
+    /** Whether [game]'s save is synced (save sync on for its emulator). */
+    fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry): Boolean = false
+
+    /** Before [game] starts: the server's save comes down if only it changed; both changed asks the player. */
+    suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry): dev.odinportal.lumen.core.romm.SaveCheck =
+        dev.odinportal.lumen.core.romm.SaveCheck.Ready()
+
+    /** The player's pick when both saves changed; null when done, else why not. */
+    suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean): String? = null
+
+    /** After [games] were played: their saves go to the server if they changed. */
+    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>): dev.odinportal.lumen.core.romm.SavesSent =
+        dev.odinportal.lumen.core.romm.SavesSent()
+
+    /** The ids of the games whose last save didn't reach the server yet. */
+    fun unsentSaves(): Set<String> = emptySet()
+
+    /** The waiting saves of [games] tried again (no new play). */
+    suspend fun retrySaves(games: List<dev.odinportal.lumen.core.library.GameEntry>): dev.odinportal.lumen.core.romm.SavesSent =
+        dev.odinportal.lumen.core.romm.SavesSent()
+
+    /** [game]'s save as its page shows it; null when it isn't synced. */
+    suspend fun saveState(game: dev.odinportal.lumen.core.library.GameEntry): dev.odinportal.lumen.core.romm.SaveState? = null
+
+    /** Counts changes to games' [saveState]. */
+    val saveChanges: kotlinx.coroutines.flow.StateFlow<Int>
+        get() = NO_SAVE_CHANGES
 }
+
+private val NO_SAVE_CHANGES = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+private val NO_SAVE_FOLDERS = kotlinx.coroutines.flow.MutableStateFlow<Map<dev.odinportal.lumen.core.romm.SaveEmulator, String>>(emptyMap())
+
+private val NO_PLAY_TIME = kotlinx.coroutines.flow.MutableStateFlow<dev.odinportal.lumen.core.romm.RomMPlayTime?>(null)
 
 object NoRomM : RomMPort {
     override val state = kotlinx.coroutines.flow.MutableStateFlow(dev.odinportal.lumen.core.romm.RomMState(loaded = true))
     override suspend fun connect(address: String, username: String, secret: String): String? = "RomM isn't available."
     override suspend fun disconnect() = Unit
+    override suspend fun setEnabled(enabled: Boolean) = Unit
     override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? = "RomM isn't available."
 }

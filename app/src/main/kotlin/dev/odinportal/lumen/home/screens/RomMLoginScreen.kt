@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,6 +23,8 @@ import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.ImeAction
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.odinportal.lumen.core.romm.RomMPlayTime
+import dev.odinportal.lumen.core.romm.SaveEmulator
 import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Hint
@@ -34,6 +37,8 @@ import dev.odinportal.lumen.home.theme.LumenSpacing
 import dev.odinportal.lumen.home.theme.su
 import dev.odinportal.lumen.home.ui.ActionPill
 import dev.odinportal.lumen.home.ui.LText
+import dev.odinportal.lumen.home.ui.LumenIcon
+import dev.odinportal.lumen.home.ui.LumenIconImage
 import dev.odinportal.lumen.home.ui.rememberTextEntry
 import kotlinx.coroutines.launch
 
@@ -42,8 +47,16 @@ object RomMKeys {
     const val USER = "romm:user"
     const val SECRET = "romm:secret"
     const val CONNECT = "romm:connect"
+    const val ENABLE = "romm:enable"
     const val DISCONNECT = "romm:disconnect"
+    const val BIOS = "romm:bios"
+
+    /** The save sync button of [emulator]. */
+    fun saves(emulator: SaveEmulator) = "romm:saves:${emulator.name}"
 }
+
+internal const val ROMM_OFF = "Turned off. Your login is saved; Lumen doesn't contact the server."
+internal const val ROMM_PLAY_OLD = "Play time syncs with RomM 4.9 or later."
 
 internal const val ROMM_LOGIN_ABOUT = "Your RomM server's address and your RomM username and password. A client API token (rmm_…) works in place of the password, with no username."
 
@@ -58,6 +71,7 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     val type = Lumen.typography
     val focus = rememberScreenFocus(entry)
     val state by controller.deps.romm.state.collectAsStateWithLifecycle()
+    val playTime by controller.deps.romm.playTime.collectAsStateWithLifecycle()
     val addressField = rememberTextEntry(controller.onKeyboardToggled)
     val userField = rememberTextEntry(controller.onKeyboardToggled)
     val secretField = rememberTextEntry(controller.onKeyboardToggled)
@@ -67,9 +81,25 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
     var secret by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var checking by remember { mutableStateOf(false) }
     val keyboardUp = fields.any { it.keyboardUp }
     val connected = state.address != null
-    val buttons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.DISCONNECT.takeIf { connected })
+    val enabled = state.enabled
+    // Get BIOS only while the server is on: an off server isn't contacted
+    val biosShown = connected && enabled
+    val saveFolders by controller.deps.romm.saveFolders.collectAsStateWithLifecycle()
+    // rows: the login's buttons, then what the server offers, then save sync per emulator (too many for one row)
+    val loginButtons = listOfNotNull(RomMKeys.CONNECT, RomMKeys.ENABLE.takeIf { connected }, RomMKeys.DISCONNECT.takeIf { connected })
+    val rows = listOf(loginButtons) +
+        if (biosShown) {
+            listOf(
+                listOf(RomMKeys.BIOS, RomMKeys.saves(SaveEmulator.RETROARCH)),
+                (SaveEmulator.entries - SaveEmulator.RETROARCH).map(RomMKeys::saves),
+            )
+        } else {
+            emptyList()
+        }
+    val buttons = rows.flatten()
 
     fun connect() {
         if (busy) return
@@ -94,6 +124,19 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 error = failure
                 controller.sounds.play(UiSound.ALERT)
             }
+        }
+    }
+
+    /** Off keeps the login: the server is left alone and its games leave the library until it's turned on again. */
+    fun toggle() {
+        if (busy) return
+        busy = true
+        checking = !enabled
+        controller.deps.scope.launch {
+            controller.deps.romm.setEnabled(!enabled)
+            busy = false
+            checking = false
+            controller.sounds.play(UiSound.CONFIRM)
         }
     }
 
@@ -144,21 +187,30 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                     else -> action.isMove
                 }
             }
-            button >= 0 -> when (action) {
+            button >= 0 -> {
+                val rowAt = rows.indexOfFirst { focus.focusedKey in it }
+                val row = rows[rowAt]
+                val at = row.indexOf(focus.focusedKey)
+                when (action) {
                 InputAction.UP -> {
-                    fields.last().select()
+                    if (rowAt > 0) focus.focus(rows[rowAt - 1].first()) else fields.last().select()
+                    true
+                }
+                InputAction.DOWN -> {
+                    rows.getOrNull(rowAt + 1)?.firstOrNull()?.let { focus.focus(it) }
                     true
                 }
                 InputAction.LEFT -> {
-                    buttons.getOrNull(button - 1)?.let { focus.focus(it) }
+                    row.getOrNull(at - 1)?.let { focus.focus(it) }
                     true
                 }
                 InputAction.RIGHT -> {
-                    buttons.getOrNull(button + 1)?.let { focus.focus(it) }
+                    row.getOrNull(at + 1)?.let { focus.focus(it) }
                     true
                 }
                 InputAction.CONFIRM -> focus.activateFocused()
                 else -> action.isMove
+            }
             }
             action.isMove || action == InputAction.CONFIRM -> {
                 fields.first().select()
@@ -198,15 +250,40 @@ fun RomMLoginScreen(controller: ShellController, entry: BackStackEntry) {
                 secret = it.take(256)
                 error = null
             }
-            val status = error ?: state.error?.takeIf { connected }
+            val status = error ?: ROMM_OFF.takeIf { connected && !enabled } ?: state.error?.takeIf { connected }
+                ?: ROMM_PLAY_OLD.takeIf { connected && enabled && playTime == RomMPlayTime.NEEDS_NEWER_SERVER }
             if (status != null) {
                 Spacer(Modifier.height(LumenSpacing.S10.su))
                 LText(status, type.caption, Modifier.padding(start = LumenSpacing.S6.su), maxLines = 2, color = colors.warning)
             }
             Spacer(Modifier.height(LumenSpacing.S26.su))
             Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
-                ActionPill(if (busy) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
-                if (connected) ActionPill("Disconnect", focus, RomMKeys.DISCONNECT, ::disconnect)
+                ActionPill(if (busy && !checking) "Connecting" else "Connect", focus, RomMKeys.CONNECT, ::connect)
+                if (connected) {
+                    ActionPill(if (checking) "Checking" else if (enabled) "Turn off" else "Turn on", focus, RomMKeys.ENABLE, ::toggle)
+                    ActionPill("Forget", focus, RomMKeys.DISCONNECT, ::disconnect)
+                }
+            }
+            if (biosShown) {
+                // each emulator's saves, a check while they sync: RetroArch beside Get BIOS, the rest below (one row is too wide)
+                @Composable
+                fun SavesPill(emulator: SaveEmulator) = ActionPill(
+                    "${emulator.label} saves",
+                    focus,
+                    RomMKeys.saves(emulator),
+                    { controller.toggleSaveSync(emulator) },
+                    leading = if (emulator in saveFolders) { ink -> LumenIconImage(LumenIcon.DONE, ink, Modifier.size(24.su)) } else null,
+                    paddingSu = 28f,
+                )
+                for (row in rows.drop(1)) {
+                    Spacer(Modifier.height(LumenSpacing.S14.su))
+                    Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S14.su)) {
+                        for (key in row) {
+                            if (key == RomMKeys.BIOS) ActionPill("Get BIOS", focus, RomMKeys.BIOS, controller::getBiosFromRomM)
+                            else SaveEmulator.entries.firstOrNull { RomMKeys.saves(it) == key }?.let { SavesPill(it) }
+                        }
+                    }
+                }
             }
         }
     }

@@ -21,9 +21,13 @@ import kotlinx.coroutines.flow.StateFlow
  * then [GameNativeDetector.downloadFinished]).
  */
 class ProviderDownloadListener : NotificationListenerService() {
-    override fun onListenerConnected() = refresh()
+    override fun onListenerConnected() {
+        connected = this
+        refresh()
+    }
 
     override fun onListenerDisconnected() {
+        if (connected === this) connected = null
         downloads.value = emptyList()
         tracker.reset()
     }
@@ -55,6 +59,11 @@ class ProviderDownloadListener : NotificationListenerService() {
     }
 
     companion object {
+        /** The listener while Android has it connected (notification access allowed), for the quick panel's list. */
+        @Volatile
+        internal var connected: ProviderDownloadListener? = null
+            private set
+
         private val downloads = MutableStateFlow<List<ProviderDownload>>(emptyList())
         private val tracker = GameNativeDownloadTracker()
 
@@ -79,6 +88,7 @@ class ProviderDownloadListener : NotificationListenerService() {
                     Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
                         .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, me.flattenToString())
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    dev.odinportal.lumen.home.display.MainDisplayLaunch.options(),
                 )
                 true
             } catch (_: android.content.ActivityNotFoundException) {

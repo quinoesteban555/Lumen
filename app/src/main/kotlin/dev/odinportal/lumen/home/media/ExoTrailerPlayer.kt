@@ -196,7 +196,9 @@ class ExoTrailerPlayer internal constructor(
     }
 
     override fun setMuted(muted: Boolean) {
-        if (!released) applyMuted(muted)
+        if (released) return
+        applyMuted(muted)
+        if (!muted) exo.playWhenReady = true
     }
 
     override fun stop() {
@@ -218,8 +220,11 @@ class ExoTrailerPlayer internal constructor(
         PlayerSurface(player = exo, modifier = modifier, surfaceType = SURFACE_TYPE_TEXTURE_VIEW)
     }
 
+    /**
+     * A muted trailer keeps its audio track at volume 0 and leaves the audio focus alone. Turning the track off and on
+     * instead made R3 re-select tracks mid-play, and the picture froze while the audio buffered (Lumen#6).
+     */
     private fun applyMuted(muted: Boolean) {
-        trackSelector.setParameters(trackSelector.buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, muted))
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
         exo.setAudioAttributes(attributes, !muted)
         exo.volume = if (muted) 0f else 1f

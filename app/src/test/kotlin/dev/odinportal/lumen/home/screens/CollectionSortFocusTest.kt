@@ -133,7 +133,7 @@ class CollectionSortFocusTest(private val motion: Boolean) {
         assertFocusedOnScreen(2, "and goes on from there")
     }
 
-    /** Start > Lumen settings, [change] there, then B until home (as on the Odin). */
+    /** Start > Lumen settings, [change] there, then B until home (as on the device). */
     private fun settingsRoundTrip(change: () -> Unit) {
         press(KeyEvent.KEYCODE_BUTTON_START)
         val menu = ControlCenter(controller)

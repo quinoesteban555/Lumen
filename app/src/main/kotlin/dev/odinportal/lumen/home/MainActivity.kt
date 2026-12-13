@@ -30,6 +30,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import dev.odinportal.lumen.home.display.DisplayModeSpec
 import dev.odinportal.lumen.home.display.RefreshModes
 import dev.odinportal.lumen.home.display.RefreshVoter
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
         controller.onKeyboardToggled = router::swallowHeld
         controllerDisconnects.register(this)
         startRefreshVoting()
+        startSecondScreen()
         onBackPressedDispatcher.addCallback(this) { controller.onAction(InputAction.BACK, isRepeat = false) }
         systemReducedMotion.value = !ValueAnimator.areAnimatorsEnabled()
         if (savedInstanceState == null) {
@@ -128,7 +130,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             CompositionLocalProvider(LocalDisplayRefreshHz provides displayRefreshHz) {
-                // the Odin's GameAssistant keeps an accessibility service on, so Compose would rebuild the whole
+                // the device's GameAssistant keeps an accessibility service on, so Compose would rebuild the whole
                 // accessibility tree on every move for nobody; with no screen reader on, Lumen offers none
                 val screenReader by screenReaderOn
                 Box(if (screenReader) Modifier else Modifier.clearAndSetSemantics { }) {
@@ -147,14 +149,23 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (::controller.isInitialized) graph.packageChangeMonitor.start()
+        // counted: a new Lumen screen can start before an old one stops, and that stop must not mark Lumen hidden
+        startedScreens++
+        dev.odinportal.lumen.home.launch.GameScreenService.lumenStarted = true
+        if (::controller.isInitialized) {
+            graph.packageChangeMonitor.start()
+            graph.secondScreen.setLumenInFront(true)
+        }
     }
 
     override fun onStop() {
+        startedScreens = (startedScreens - 1).coerceAtLeast(0)
+        dev.odinportal.lumen.home.launch.GameScreenService.lumenStarted = startedScreens > 0
         if (::controller.isInitialized) {
             graph.packageChangeMonitor.stop()
             refreshVoter.pause()
             controller.onLumenStopped()
+            graph.secondScreen.setLumenInFront(false)
         }
         super.onStop()
     }
@@ -166,6 +177,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // two frames on, Lumen has drawn: a guide fade over it can start
+        window.decorView.postOnAnimation { window.decorView.postOnAnimation { dev.odinportal.lumen.home.launch.GameScreenService.lumenDrawn() } }
         if (!::controller.isInitialized) return
         enterImmersive()
         systemReducedMotion.value = !ValueAnimator.areAnimatorsEnabled()
@@ -210,6 +223,8 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (!::controller.isInitialized) return
+        // only focus taken back from the second screen (SecondScreen.refocusLumen), not a return to Lumen
+        if (intent.getBooleanExtra(dev.odinportal.lumen.home.display.SecondScreen.EXTRA_REFOCUS, false)) return
         // delivered before onResume: Lumen's return is the player's doing (Home, its icon, the Guide fade)
         controller.onLumenIntent()
         if (intent.hasCategory(Intent.CATEGORY_HOME)) controller.goHome()
@@ -270,10 +285,32 @@ class MainActivity : ComponentActivity() {
         if (!::refreshVoter.isInitialized) return
         val current = display
         graph.lumenDisplay.update(current)
+        graph.secondScreen.lumenMoved()
         if (current.displayId == votedDisplayId) return
         votedDisplayId = current.displayId
         refreshVoter.setModes(refreshModesOf(current))
         displayRefreshHz.floatValue = current.refreshRate
+    }
+
+    /**
+     * A second screen (the AYN Thor's lower panel) shows the selected game, or the running one while Lumen is behind it.
+     * Started only while Lumen is in front; it stays up while a game runs.
+     */
+    private fun startSecondScreen() {
+        val second = graph.secondScreen
+        second.lumenMoved()
+        lifecycleScope.launch {
+            repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+                second.target.collect { if (it != null) second.showFrom(this@MainActivity) }
+            }
+        }
+        lifecycleScope.launch {
+            val deps = graph.shellDependencies
+            snapshotFlow { controller.homeGame to controller.runningGameId }.collect { (home, runningId) ->
+                val running = runningId?.let { id -> deps.library.game(id)?.let { dev.odinportal.lumen.home.ui.GameView(it, deps.metadata.all.value[id]) } }
+                second.update(home, running)
+            }
+        }
     }
 
     private fun refreshModesOf(display: Display): RefreshModes? {
@@ -294,6 +331,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val HEALTHY_AFTER_FIRST_FRAME_MILLIS = 10_000L
+
+        /** Lumen screens started and not yet stopped (main thread). */
+        private var startedScreens = 0
     }
 }
 

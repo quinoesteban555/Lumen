@@ -138,6 +138,9 @@ class LoadingScreenSetupTest {
                 if (intent.action == WatchSettings.ACTION_DETAILS) throw SecurityException("not allowed")
                 started += intent
             }
+
+            // (Lumen pins what it opens to the main display, with options)
+            override fun startActivity(intent: Intent, options: android.os.Bundle?) = startActivity(intent)
         }
         assertTrue(WatchSettings.open(context))
         val list = started.single()

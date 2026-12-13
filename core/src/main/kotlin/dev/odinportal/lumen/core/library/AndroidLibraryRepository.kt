@@ -33,7 +33,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-data class SourceRefreshResult(val source: GameSource, val gameCount: Int, val error: String?)
+/** [folderProblem]: the source's folder is readable but looks like the wrong one ([LibrarySource.folderProblem]). */
+data class SourceRefreshResult(val source: GameSource, val gameCount: Int, val error: String?, val folderProblem: String? = null)
 
 /** [error] is set when the refresh itself failed before every source was handled. */
 data class RefreshReport(
@@ -66,9 +67,16 @@ class AndroidLibraryRepository(
         GameNativeSource(context, { settings.currentAppPreferences().gameNativeTreeUri }, ownedSteamGames, familySteamGames, gameNativeInstalls),
         MoonlightSource(context),
         DroidDeckSource(context, { settings.currentAppPreferences().droidDeckTreeUri }, ownedSteamGames),
-        EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUri },
+        EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUris },
     )
     private val refreshMutex = Mutex()
+
+    /**
+     * What each source's last scan wrote (its games, and whether its app was there). A scan that finds the same writes
+     * nothing: with a RomM server's thousands of games, rewriting them on every return to Lumen kept it busy while a game
+     * started (2026-12-13). Any other change to the games found clears it, so the next scan writes again.
+     */
+    private val written = java.util.concurrent.ConcurrentHashMap<GameSource, Pair<List<DiscoveredGame>, Boolean>>()
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
     private val lastRefreshState = MutableStateFlow<RefreshReport?>(null)
 
@@ -179,6 +187,25 @@ class AndroidLibraryRepository(
     suspend fun setRomsFolder(uri: Uri) = setFolder(uri, { it.romsTreeUri }, settings::setRomsTreeUri)
 
     suspend fun clearRomsFolder() = clearFolder({ it.romsTreeUri }, settings::setRomsTreeUri)
+
+    /** Another folder read for ROMs beside the ROMs folder, picked with `ACTION_OPEN_DOCUMENT_TREE`. Rescans. */
+    suspend fun addRomsFolder(uri: Uri) {
+        withContext(ioDispatcher) {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val location = uri.toString()
+            if (location != settings.currentAppPreferences().romsTreeUri) settings.updateExtraRomsTreeUris { (it + location).distinct() }
+        }
+        refresh()
+    }
+
+    /** [location], one of the folders added with [addRomsFolder], no longer read. Rescans. */
+    suspend fun removeRomsFolder(location: String) {
+        withContext(ioDispatcher) {
+            settings.updateExtraRomsTreeUris { it - location }
+            releaseReadGrantIfUnused(Uri.parse(location))
+        }
+        refresh()
+    }
 
     private suspend fun setFolder(uri: Uri, current: (AppPreferences) -> String?, save: suspend (String?) -> Unit) {
         withContext(ioDispatcher) {
@@ -394,6 +421,7 @@ class AndroidLibraryRepository(
         return withContext(ioDispatcher) {
             val providerInstalled = Integrations.isInstalled(context.packageManager, Integrations.refreshMoonlightClient(context.packageManager))
             gameDao.upsertManual(discovered.toEntity(installed = providerInstalled, manual = true))
+            written.clear()
             discovered.id
         }
     }
@@ -406,9 +434,21 @@ class AndroidLibraryRepository(
         val discovered = AndroidNativeSource(context).entryFor(packageName) ?: return null
         return withContext(ioDispatcher) {
             if (gameDao.get(discovered.id) == null) gameDao.upsertManual(discovered.toEntity(installed = true, manual = true))
+            written.clear()
             gameDao.setRemoved(discovered.id, false)
             gameDao.setHidden(discovered.id, false)
             discovered.id
+        }
+    }
+
+    /**
+     * An app pinned to Home taken back out: the row [addAndroidApp] made goes; a row a scan found (a game removed before it
+     * was pinned) is removed again instead, so a rescan doesn't bring it back.
+     */
+    suspend fun unpinAndroidApp(id: String) {
+        withContext(ioDispatcher) {
+            if (gameDao.deleteManual(id) == 0) gameDao.setRemoved(id, true)
+            written.clear()
         }
     }
 
@@ -430,11 +470,13 @@ class AndroidLibraryRepository(
             val ids = kept.map { it.id }.toSet()
             val gone = hostRows(hostUuid).map { it.id }.filter { it !in ids }
             gameDao.replaceHostRows(kept.map { it.toRow(now) }, gone, hide, hideNow.map { remap[it] ?: it }.toSet())
+            written.clear()
         }
     }
 
     override suspend fun forgetHost(hostUuid: String) {
         withContext(ioDispatcher) { gameDao.markUninstalled(hostRows(hostUuid).map { it.id }) }
+        written.clear()
     }
 
     override fun setOfflineHosts(hostUuids: Set<String>) {
@@ -462,6 +504,7 @@ class AndroidLibraryRepository(
     /** Adds one game a source reported outside a refresh, e.g. an accepted pin request. */
     internal suspend fun upsertDiscoveredGame(game: DiscoveredGame) {
         withContext(ioDispatcher) { gameDao.upsertDiscovered(listOf(game.toRow(clock()))) }
+        written.clear()
     }
 
     /**
@@ -558,9 +601,12 @@ class AndroidLibraryRepository(
         // the PC host's imported apps are Moonlight games too: a rescan of the pins keeps them while Moonlight is there; an
         // imported app the player also pinned is one game (same id) and keeps its host mark
         val games = if (source.source == GameSource.MOONLIGHT && providerInstalled) (importedHostGames() + discovered).distinctBy { it.id } else discovered
+        val result = SourceRefreshResult(source.source, discovered.size, null, source.folderProblem)
+        if (written[source.source] == (games to providerInstalled)) return result
         val now = clock()
         gameDao.replaceDiscovered(source.source.name, games.map { it.toRow(now) }, providerInstalled)
-        return SourceRefreshResult(source.source, discovered.size, null)
+        written[source.source] = games to providerInstalled
+        return result
     }
 
     /**
@@ -569,7 +615,7 @@ class AndroidLibraryRepository(
      */
     private suspend fun releaseReadGrantIfUnused(uri: Uri) {
         val prefs = settings.currentAppPreferences()
-        val locations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.wallpapersTreeUri, prefs.romsTreeUri, prefs.libraryTreeUri)
+        val locations = listOf(prefs.gameNativeTreeUri, prefs.droidDeckTreeUri, prefs.wallpapersTreeUri, prefs.libraryTreeUri) + prefs.romsTreeUris
         if (locations.none { SafLocation.sameGrant(it, uri.toString()) }) releaseGrant(SafLocation.grantUri(uri))
     }
 

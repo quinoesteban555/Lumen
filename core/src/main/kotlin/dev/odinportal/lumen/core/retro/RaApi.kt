@@ -7,6 +7,8 @@ import dev.odinportal.lumen.core.steam.GameAchievement
 import dev.odinportal.lumen.core.steam.GameAchievements
 import dev.odinportal.lumen.core.steam.SteamAchievementInfo
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -28,21 +30,25 @@ data class RaGameProgress(val id: Int, val title: String, val achievements: Game
 
 /**
  * RetroAchievements' Web API (api-docs.retroachievements.org): `y` is the player's Web API key, `u` the username. Every
- * call reads only; the key goes in the query string, which Lumen's HTTP errors never print.
+ * call reads only; the key goes in the query string, which Lumen's HTTP errors never print. Calls are made from the main
+ * thread (sign-in, the Details page): the request and the reading of the answer (a console's list runs to megabytes) run
+ * on [Dispatchers.Default].
  */
 class RetroAchievementsApi(private val http: MetadataHttp) {
     /** The account's username as RetroAchievements spells it; throws [RaException] when the username or key is wrong. */
-    suspend fun profile(username: String, key: String): String {
+    suspend fun profile(username: String, key: String): String = withContext(Dispatchers.Default) {
         val text = call("API_GetUserProfile.php", mapOf("u" to username), key)
-        return parseProfile(text) ?: throw RaException(WRONG_ACCOUNT)
+        parseProfile(text) ?: throw RaException(WRONG_ACCOUNT)
     }
 
     /** [consoleId]'s games that have achievements, with their hashes. */
-    suspend fun gameList(consoleId: Int, key: String): List<RaGame> =
+    suspend fun gameList(consoleId: Int, key: String): List<RaGame> = withContext(Dispatchers.Default) {
         parseGameList(call("API_GetGameList.php", mapOf("i" to consoleId.toString(), "f" to "1", "h" to "1"), key, GAME_LIST_MAX_BYTES))
+    }
 
-    suspend fun gameProgress(gameId: Int, username: String, key: String): RaGameProgress =
+    suspend fun gameProgress(gameId: Int, username: String, key: String): RaGameProgress = withContext(Dispatchers.Default) {
         parseProgress(call("API_GetGameInfoAndUserProgress.php", mapOf("g" to gameId.toString(), "u" to username), key))
+    }
 
     private suspend fun call(endpoint: String, params: Map<String, String>, key: String, maxBytes: Int = MetadataHttp.MAX_PAGE_BYTES): String {
         val query = (params + ("y" to key)).entries.joinToString("&") { (k, v) -> "$k=${URLEncoder.encode(v, "UTF-8")}" }

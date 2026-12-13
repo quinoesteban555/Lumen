@@ -114,7 +114,7 @@ fun SearchScreen(controller: ShellController, entry: BackStackEntry) {
     val library = androidx.compose.runtime.remember(allGames, kids) { dev.odinportal.lumen.home.shell.KidsRules.visible(allGames, kids) }
     val metadata by deps.metadata.all.collectAsStateWithLifecycle()
     // One copy of an owned Steam game (GameNative's and DroidDeck's), as All shows it.
-    val views = remember(library, metadata) { oneCopyPerSteamGame(library.map { GameView(it, metadata[it.id]) }) }
+    val views = remember(library, metadata) { oneCopyPerGame(library.map { GameView(it, metadata[it.id]) }) }
     var query by remember { mutableStateOf("") }
     var settled by remember { mutableStateOf("") }
     LaunchedEffect(query) {

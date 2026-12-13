@@ -77,7 +77,7 @@ class PcGameEndTest {
     }
 
     @Test
-    fun aGameOnTheOdinLeavesThePcAlone() {
+    fun aGameOnTheDeviceLeavesThePcAlone() {
         start()
         playThenItEnds(android)
 

@@ -115,8 +115,8 @@ class SpotlightNotificationSettingsRowsTest {
 
     @Test
     fun everySpotlightRowIsReachedAndSetWithTheController() {
-        // a section of Home Screen (user, 2026-12-07)
-        openGroup(SettingsGroup.START_UP)
+        // a section of Layouts (user, 2026-12-10: out of Home Screen, which they made long)
+        openGroup(SettingsGroup.LAYOUTS)
         downTo("spotlight_order")
 
         // no "Start on the first game" row: Spotlight always opens on a game now (user, 2026-12-05)
@@ -173,7 +173,9 @@ class SpotlightNotificationSettingsRowsTest {
         pick(1)
         assertEquals(dev.odinportal.lumen.home.shell.CollectionOrder.entries[1], shell.preferences.collectionOrder.value)
 
-        // Library
+        // Library: Left back to the groups, then Layouts
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        openGroup(SettingsGroup.LAYOUTS)
         downTo(GridSettingsKeys.TILE_SIZE)
         pick(-1)
         assertEquals(LibraryTileSize.SMALL, ui.gameLibrary.tileSize)
@@ -181,8 +183,9 @@ class SpotlightNotificationSettingsRowsTest {
         pick(1)
         assertEquals(LibraryTileNames.ALWAYS, ui.gameLibrary.names)
         down(GridSettingsKeys.BACKGROUND)
-        pick(1)
-        assertEquals(LibraryBackground.GAME_ART, ui.gameLibrary.background)
+        // game art is the default (user, 2026-12-07)
+        pick(-1)
+        assertEquals(LibraryBackground.WALLPAPER, ui.gameLibrary.background)
         down(GridSettingsKeys.DIM)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(ui.gameLibrary.dimNotInstalled)
@@ -223,7 +226,7 @@ class SpotlightNotificationSettingsRowsTest {
 
         // the last row: Down goes round to the first (user, 2026-12-07)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertEquals("use_as_home", focused())
+        assertEquals("spotlight_order", focused())
         assertEquals(
             setOf(
                 GridSettingsKeys.TILE_SIZE, GridSettingsKeys.NAMES, GridSettingsKeys.BACKGROUND, GridSettingsKeys.DIM,
@@ -264,9 +267,15 @@ class SpotlightNotificationSettingsRowsTest {
         pick(1)
         assertEquals(HomeFilter.FAVOURITES.name, prefs.homeStartFilter.value)
 
+        down(SettingsKeys.TAB_ORDER)
         down(SettingsKeys.COLLECTION_ORDER)
 
-        down(SettingsKeys.START_UP_ANIMATION)
+        // first of Games shown, where the "my whole Steam library shows" question looks (Reddit, 2026-12)
+        down(SettingsKeys.HIDE_NOT_INSTALLED)
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertTrue(ui.hideNotInstalled)
+
+        downTo(SettingsKeys.START_UP_ANIMATION)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(prefs.startUpAnimation.value)
 
@@ -276,12 +285,15 @@ class SpotlightNotificationSettingsRowsTest {
 
         val d = dev.odinportal.lumen.home.shell.ShellPreferenceDefaults
         val changed = changedSettings(
-            UiSettings(startUpSound = ui.startUpSound), null, d.SWAP_CONFIRM_BACK, d.INTERFACE_SOUNDS, d.SOUND_VOLUME, d.TRAILER_SOUND, null, d.GAME_SONGS,
+            UiSettings(startUpSound = ui.startUpSound, hideNotInstalled = ui.hideNotInstalled), null, d.SWAP_CONFIRM_BACK, d.INTERFACE_SOUNDS, d.SOUND_VOLUME, d.TRAILER_SOUND, null, d.GAME_SONGS,
             d.SONGS_WITHOUT_TRAILERS, d.MUSIC_VOLUME, d.SPOTLIGHT_ORDER, d.BATTERY_SAVER, d.REFRESH_POLICY, d.HOME_MODE,
             homeStartTab = prefs.homeStartTab.value, homeStartFilter = prefs.homeStartFilter.value, startUpAnimation = prefs.startUpAnimation.value,
         )
         assertEquals(
-            setOf(SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.START_UP_ANIMATION, SettingsKeys.START_UP_SOUND),
+            setOf(
+                SettingsKeys.HOME_START_TAB, SettingsKeys.HOME_START_FILTER, SettingsKeys.HIDE_NOT_INSTALLED, SettingsKeys.START_UP_ANIMATION,
+                SettingsKeys.START_UP_SOUND,
+            ),
             changed,
         )
 
@@ -291,6 +303,7 @@ class SpotlightNotificationSettingsRowsTest {
         assertEquals(d.HOME_START_FILTER, prefs.homeStartFilter.value)
         assertTrue(prefs.startUpAnimation.value)
         assertTrue(ui.startUpSound)
+        assertFalse(ui.hideNotInstalled)
     }
 
     @Test
@@ -344,7 +357,7 @@ class SpotlightNotificationSettingsRowsTest {
     fun theStartUpSoundSitsInStartUp() {
         assertEquals(SettingsGroup.START_UP, settingsGroupOf(SettingsKeys.START_UP_SOUND))
         openGroup(SettingsGroup.START_UP)
-        repeat(10) { if (focused() != SettingsKeys.START_UP_SOUND) press(KeyEvent.KEYCODE_DPAD_DOWN) }
+        repeat(30) { if (focused() != SettingsKeys.START_UP_SOUND) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         assertEquals(SettingsKeys.START_UP_SOUND, focused())
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertFalse(ui.startUpSound)
@@ -368,8 +381,8 @@ class SpotlightNotificationSettingsRowsTest {
             ),
             changedSpotlightAndNotifications(ui),
         )
-        // Settings opens on Home Screen; Changed is up past Users and Accounts and Accessibility
-        repeat(SettingsGroup.entries.size) { if (focused() != SettingsGroup.CHANGED.key) press(KeyEvent.KEYCODE_DPAD_UP) }
+        // Settings opens on Home Screen; Changed is at the foot, above Search (user, 2026-12-07)
+        repeat(SettingsGroup.entries.size) { if (focused() != SettingsGroup.CHANGED.key) press(KeyEvent.KEYCODE_DPAD_DOWN) }
         assertEquals(SettingsGroup.CHANGED.key, focused())
         // Spotlight's come first under Changed, under its name
         compose.onNodeWithTag(SpotlightSettingsKeys.card(SpotlightCard.SURPRISE)).assertExists()
@@ -423,7 +436,7 @@ class SpotlightNotificationSettingsRowsTest {
             SettingsItem.Toggle(NotificationSettingsKeys.SOUND, "Notification sound", checked = true, onToggle = {}),
         )
         assertEquals(listOf(SpotlightSettingsKeys.card(SpotlightCard.NEWS)), findSettings(items, "news").map { it.key })
-        assertEquals("Home Screen · Spotlight cards", findSettings(items, "news card").single().where)
+        assertEquals("Layouts · Spotlight cards", findSettings(items, "news card").single().where)
         assertEquals("Notifications", findSettings(items, "notification sound").single().where)
     }
 }

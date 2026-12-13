@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationManager
 import android.content.Intent
 import android.media.AudioDeviceInfo
+import android.os.VibratorManager
 import android.provider.Settings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -15,6 +16,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import dev.odinportal.lumen.privileged.DeviceSnapshot
+import dev.odinportal.lumen.privileged.PrivilegedGateway
+import dev.odinportal.lumen.privileged.PrivilegedState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
@@ -39,6 +46,25 @@ class AndroidQuickControlsTest {
         assertEquals(BluetoothStatus(true, "Buds"), bluetoothStatus(true, listOf(speaker, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP to " Buds ")))
         assertEquals(BluetoothStatus(true, "Audio device"), bluetoothStatus(true, listOf(AudioDeviceInfo.TYPE_BLE_HEADSET to "")))
         assertEquals("Buds", bluetoothStatus(true, listOf(AudioDeviceInfo.TYPE_BLE_HEADSET to "Buds")).audioDevice)
+    }
+
+    @Test
+    fun autoRotateWritesOnlyWithTheGrantAndLocksWhereTheScreenIs() {
+        val resolver = app.contentResolver
+        Settings.System.putInt(resolver, Settings.System.ACCELEROMETER_ROTATION, 1)
+        Settings.System.putInt(resolver, Settings.System.USER_ROTATION, 3)
+        assertTrue(controls.isAutoRotate())
+        controls.setAutoRotate(false)
+        assertTrue(controls.isAutoRotate())
+
+        writable = true
+        controls.setAutoRotate(false)
+        assertFalse(controls.isAutoRotate())
+        // locked at the screen's rotation now, not a stale one
+        val screen = app.getSystemService(android.hardware.display.DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY).rotation
+        assertEquals(screen, Settings.System.getInt(resolver, Settings.System.USER_ROTATION))
+        controls.setAutoRotate(true)
+        assertTrue(controls.isAutoRotate())
     }
 
     @Test
@@ -83,13 +109,78 @@ class AndroidQuickControlsTest {
     }
 
     @Test
-    fun theAllowRowsAndTheStatusRowsOpenAndroidsOwnPages() {
+    fun theDoNotDisturbAllowRowOpensAndroidsOwnPage() {
         assertTrue(controls.openDoNotDisturbAccess())
         assertEquals(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS, nextActivity().action)
-        assertTrue(controls.openWifi())
-        assertEquals(Settings.Panel.ACTION_WIFI, nextActivity().action)
-        assertTrue(controls.openBluetooth())
-        assertEquals(Settings.ACTION_BLUETOOTH_SETTINGS, nextActivity().action)
+    }
+
+    @Test
+    fun withoutRootThereIsNoTuningAndTheRootSwitchesDoNothing() {
+        assertFalse(controls.hasRoot())
+        assertNull(controls.tuning())
+        controls.setWifiOn(false)
+        controls.setBluetoothOn(true)
+        controls.setPerformanceMode(1)
+        controls.setFanMode(4)
+        controls.setVibration(5)
+        assertNull(controls.tuning())
+    }
+
+    @Test
+    fun aVibrationTheDeviceTookBuzzesOnceAndNothingBuzzesOtherwise() {
+        var accepts = true
+        val gateway = object : PrivilegedGateway {
+            override val state = MutableStateFlow<PrivilegedState>(PrivilegedState.NotRunning)
+            override fun start() = Unit
+            override fun stop() = Unit
+            override fun requestPermission() = Unit
+            override suspend fun readSnapshot(): DeviceSnapshot? = null
+            override suspend fun setVibration(tenths: Int): Boolean = accepts
+        }
+        val rooted = AndroidQuickControls(app, canWrite = { true }, root = QuickRoot(CoroutineScope(Dispatchers.Unconfined), gateway))
+        val vibrator = shadowOf(app.getSystemService(VibratorManager::class.java).defaultVibrator)
+
+        // nothing to feel at zero
+        rooted.setVibration(0)
+        assertFalse(vibrator.isVibrating)
+        // a write the device refused gives no preview
+        accepts = false
+        rooted.setVibration(8)
+        assertFalse(vibrator.isVibrating)
+
+        accepts = true
+        rooted.setVibration(6)
+        assertTrue(vibrator.isVibrating)
+        assertEquals(120L, vibrator.milliseconds)
+    }
+
+    @Test
+    fun batteryMinutesFromTheChargeAndTheDrawInMicroamps() {
+        // 3 000 mAh at 1 A: three hours
+        assertEquals(180, batteryMinutes(3_000_000L, 1_000_000f))
+        assertEquals(45, batteryMinutes(750_000L, 1_000_000f))
+        // 4 000 mAh at 1.5 A
+        assertEquals(160, batteryMinutes(4_000_000L, 1_500_000f))
+    }
+
+    @Test
+    fun aDrawReportedInMilliampsIsScaledInsteadOfReadingAsDays() {
+        assertEquals(180, batteryMinutes(3_000_000L, 1_000f))
+        assertEquals(160, batteryMinutes(4_000_000L, 1_500f))
+    }
+
+    @Test
+    fun batteryMinutesAreNullWhenUnknownOrNotBelievable() {
+        assertNull(batteryMinutes(0L, 1_000_000f))
+        assertNull(batteryMinutes(-5L, 1_000_000f))
+        // BatteryManager's "not supported"
+        assertNull(batteryMinutes(Long.MIN_VALUE, 1_000_000f))
+        assertNull(batteryMinutes(3_000_000L, 0f))
+        assertNull(batteryMinutes(3_000_000L, -1f))
+        // still past two days once scaled
+        assertNull(batteryMinutes(5_000_000L, 1f))
+        // under a minute
+        assertNull(batteryMinutes(1_000L, 1_000_000f))
     }
 
     private fun nextActivity(): Intent {

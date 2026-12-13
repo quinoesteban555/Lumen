@@ -1,4 +1,4 @@
-"""ADB driver for the Odin 3 Portal: connection checks, Lumen launch, controller input, power, logcat helpers.
+"""ADB driver for an Android handheld: connection checks, Lumen launch, controller input, power, logcat helpers.
 
 Everything goes through `adb -s SERIAL`. Binary output (screencap, files) uses `exec-out` or pull, never `shell`
 (Windows corrupts binary data piped through `adb shell`).
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 # adb's only connected device.
 _SERIAL_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "serial.txt")
 DEFAULT_SERIAL = open(_SERIAL_FILE, encoding="utf-8").read().strip() if os.path.exists(_SERIAL_FILE) else ""
-LUMEN_PKG = "dev.odinportal.lumen.home.dev"
+LUMEN_PKG = os.environ.get("LUMEN_QA_PKG", "dev.odinportal.lumen.home")
 LUMEN_ACTIVITY = "dev.odinportal.lumen.home.MainActivity"
 LUMEN_COMPONENT = f"{LUMEN_PKG}/{LUMEN_ACTIVITY}"
 A11Y_SERVICES = (
@@ -252,7 +252,7 @@ class Device:
 
     def trigger_cmd(self, name: str, hold: float = 0.06) -> str:
         """Shell for a physical-like L2/R2 pull: the analog axis ramps up, the button goes down, then both release
-        (the Odin reports one pull as BTN_TL2/TR2 *and* ABS_BRAKE/ABS_GAS)."""
+        (AYN handhelds report one pull as BTN_TL2/TR2 *and* ABS_BRAKE/ABS_GAS)."""
         key = EVDEV_CODES[name.upper()]
         axis = TRIGGER_AXES[name.upper()]
         n = self.event_node()

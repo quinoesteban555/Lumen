@@ -60,6 +60,7 @@ import dev.odinportal.lumen.core.session.UsageAccess
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -95,7 +96,24 @@ class AppGraph(private val app: Application) {
 
     /** The player's RomM server (Game sources), its games in the Emulators tab. */
     val romm: dev.odinportal.lumen.core.romm.RomMLibrary by lazy {
-        dev.odinportal.lumen.core.romm.RomMLibrary(app, dev.odinportal.lumen.core.romm.RomMStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)))
+        dev.odinportal.lumen.core.romm.RomMLibrary(
+            app,
+            dev.odinportal.lumen.core.romm.RomMStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)),
+            storedLinks = dev.odinportal.lumen.core.romm.RomMLibrary.storedLinksIn(database),
+        )
+    }
+
+    /** Play time with the RomM server, both ways (RomM 4.9 and later). */
+    val rommPlay: dev.odinportal.lumen.core.romm.RomMPlaySync by lazy {
+        dev.odinportal.lumen.core.romm.RomMPlaySync.create(app, database, romm, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
+    }
+
+    /** Save sync with the RomM server (RetroArch games), off until the player turns it on. */
+    val rommSaves: dev.odinportal.lumen.core.romm.RomMSaveSync by lazy {
+        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, privilegedGateway, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME) { game ->
+            val path = game.launchExtras[dev.odinportal.lumen.core.library.Emulation.EXTRA_DOCUMENT_ID]?.let(dev.odinportal.lumen.core.library.Emulation::storagePath)
+            (path?.let { peanutsTitles.of(game, it) } as? dev.odinportal.lumen.core.library.PeanutsTitle.Found)?.id
+        }
     }
 
     /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
@@ -132,16 +150,26 @@ class AppGraph(private val app: Application) {
             }
         }
     }
-    val steamAccount: SteamAccountManager by lazy {
-        SteamAccountManager(
-            client = SteamClient(UrlConnectionSteamHttp(SteamMetadataRepository.userAgent(app))),
-            tokens = SteamTokenStore(AndroidKeystoreCipher(SteamTokenStore.KEY_ALIAS), DataStoreSealedStorage(app)),
-            cache = FileOwnedGamesCache(File(app.noBackupFilesDir, "steam_owned_games.json")),
+    /** The device's shared Steam account, and a profile's own one when it signed in for itself (#22). */
+    val steamAccount: dev.odinportal.lumen.core.steam.ProfileSteamAccounts by lazy {
+        val client = SteamClient(UrlConnectionSteamHttp(SteamMetadataRepository.userAgent(app)))
+        fun account(storage: dev.odinportal.lumen.core.metadata.SealedStorage, gamesFile: String) = SteamAccountManager(
+            client = client,
+            tokens = SteamTokenStore(AndroidKeystoreCipher(SteamTokenStore.KEY_ALIAS), storage),
+            cache = FileOwnedGamesCache(File(app.noBackupFilesDir, gamesFile)),
             scope = backgroundScope,
             deviceName = "Lumen (${Build.MODEL})",
             onLibraryChanged = { libraryRepository.requestRefresh() },
-            keys = dev.odinportal.lumen.core.metadata.CredentialStore(AndroidKeystoreCipher(), DataStoreSealedStorage(app)),
+            keys = dev.odinportal.lumen.core.metadata.CredentialStore(AndroidKeystoreCipher(), storage),
         )
+        dev.odinportal.lumen.core.steam.ProfileSteamAccounts(
+            shared = account(DataStoreSealedStorage(app), "steam_owned_games.json"),
+            scope = backgroundScope,
+            initialProfile = SharedPrefsProfileStore(app).read().activeId,
+            onAccountChanged = { libraryRepository.requestRefresh() },
+        ) { id ->
+            account(dev.odinportal.lumen.core.metadata.PrefixedSealedStorage(DataStoreSealedStorage(app), "profile.$id."), "steam_owned_games_$id.json")
+        }
     }
     /** RetroAchievements for ROMs: the key encrypted like the SteamGridDB key, ROM hashes and game lists cached on disk. */
     val retroAchievements: dev.odinportal.lumen.core.retro.RetroAchievementsManager by lazy {
@@ -157,14 +185,47 @@ class AppGraph(private val app: Application) {
     val sessionTracker: RoomSessionTracker by lazy { RoomSessionTracker(database, UsageAccess.create(app)) }
     /** The display Lumen is on (the Thor has two): where games open and whether the launch cover can show. */
     val lumenDisplay = dev.odinportal.lumen.home.display.LumenDisplay()
-    val gameLauncher: AndroidGameLauncher by lazy { AndroidGameLauncher(app, sessionTracker, launchDisplayId = lumenDisplay::gameDisplayId) }
+    /** Peanuts' folder and the title IDs of the Switch dumps it built ([dev.odinportal.lumen.core.library.PeanutsBuilds]). */
+    val peanutsTitles: dev.odinportal.lumen.core.library.PeanutsTitles by lazy {
+        dev.odinportal.lumen.core.library.PeanutsTitles(app) { rommSaves.learntTitle(it.id) }
+    }
+
+    val gameLauncher: AndroidGameLauncher by lazy {
+        AndroidGameLauncher(app, sessionTracker, launchDisplayId = lumenDisplay::gameDisplayId, peanutsTitle = peanutsTitles::of)
+    }
     val uiSettingsRepository: DataStoreUiSettingsRepository by lazy { DataStoreUiSettingsRepository(app) }
     val uiSettings: StateFlow<UiSettings> by lazy {
         uiSettingsRepository.settings.stateIn(mainScope, SharingStarted.Eagerly, UiSettings())
     }
     val privilegedGateway: PrivilegedGateway by lazy { PrivilegedGateways.select(app) }
+    /** The game's art on a second screen (the AYN Thor's lower panel). */
+    val secondScreen: dev.odinportal.lumen.home.display.SecondScreen by lazy {
+        dev.odinportal.lumen.home.display.SecondScreen(app, lumenDisplay, uiSettings, mainScope)
+    }
 
     /** Double-Home pause (D-1). Each time the privileged backend connects, games an earlier run left frozen are unfrozen. */
+    /** Lumen does the device's accidental-Home protection while its game is in front, so Home held opens Quick settings in one press. */
+    val homeGuard: dev.odinportal.lumen.home.launch.HomeButtonGuard by lazy {
+        dev.odinportal.lumen.home.launch.HomeButtonGuard(mainScope, privilegedGateway, dev.odinportal.lumen.home.launch.HomeButtonGuard.Prefs(app)).also { guard ->
+            // a protection an earlier run left off goes back on, once root is there to do it
+            mainScope.launch {
+                privilegedGateway.state.first { it is PrivilegedState.Connected }
+                guard.restore()
+            }
+        }
+    }
+
+    /** The sticks' lights fade at screen off and wait, then fade in, on wake (user, 2026-12-09). */
+    val stickLightFade: dev.odinportal.lumen.home.launch.StickLightFade by lazy {
+        val power = app.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        dev.odinportal.lumen.home.launch.StickLightFade(
+            mainScope, privilegedGateway, uiSettings, dev.odinportal.lumen.home.launch.PrefsLightsParked(app),
+            dev.odinportal.lumen.home.launch.SysfsLedWriter,
+            readLights = dev.odinportal.lumen.home.launch.StickLightFade.androidLights(app),
+            wakeLock = { ms -> power.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "lumen:stick-lights").acquire(ms) },
+        )
+    }
+
     val gamePause: GamePause by lazy {
         GamePause(mainScope, privilegedGateway, PrefsFrozenPackages(app), AndroidPauseAudio(app)).also { pause ->
             mainScope.launch {
@@ -223,7 +284,7 @@ class AppGraph(private val app: Application) {
         )
     }
     val libraryActions: AndroidLibraryActions by lazy {
-        AndroidLibraryActions(libraryRepository, uiSettingsRepository, mainScope)
+        AndroidLibraryActions(libraryRepository, uiSettingsRepository, mainScope, peanutsTitles)
     }
     val avatarPictures: AndroidAvatarPictures by lazy { AndroidAvatarPictures(app, SteamMetadataRepository.userAgent(app)) }
     val ownWallpapers: AndroidOwnWallpapers by lazy { AndroidOwnWallpapers(app, uiSettingsRepository, mainScope) }
@@ -231,7 +292,7 @@ class AppGraph(private val app: Application) {
         uiSettingsRepository.mediaDownloads.stateIn(mainScope, SharingStarted.Eagerly, null)
     }
     val metadataRepository: SteamMetadataRepository by lazy {
-        SteamMetadataRepository(app, database, libraryRepository, backgroundScope, mediaDownloads, artServerDefault = BuildConfig.ART_SERVER_URL, gameInfoServer = BuildConfig.GAME_INFO_SERVER_URL)
+        SteamMetadataRepository(app, database, libraryRepository, backgroundScope, mediaDownloads, artServerDefault = BuildConfig.ART_SERVER_URL, gameInfoServer = BuildConfig.GAME_INFO_SERVER_URL, romm = romm)
     }
     val artworkKeys: SteamGridDbArtworkKeys by lazy { SteamGridDbArtworkKeys(metadataRepository, backgroundScope, BuildConfig.ART_SERVER_URL) }
     val soundPlayer: SoundPoolPlayer by lazy { SoundPoolPlayer(app) }
@@ -294,8 +355,16 @@ class AppGraph(private val app: Application) {
                 override val state = romm.state
                 override suspend fun connect(address: String, username: String, secret: String): String? =
                     romm.connect(address, username, secret).also { if (it == null) libraryRepository.refresh() }
+                override val playTime = rommPlay.state
                 override suspend fun disconnect() {
-                    romm.disconnect()
+                    romm.disconnect()?.let {
+                        rommPlay.forget(it)
+                        rommSaves.forget(it)
+                    }
+                    libraryRepository.refresh()
+                }
+                override suspend fun setEnabled(enabled: Boolean) {
+                    romm.setEnabled(enabled)
                     libraryRepository.refresh()
                 }
                 override suspend fun download(game: dev.odinportal.lumen.core.library.GameEntry): String? {
@@ -308,8 +377,40 @@ class AppGraph(private val app: Application) {
                         extras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM].orEmpty(),
                         game.title,
                         uiSettingsRepository.currentAppPreferences().romsTreeUri,
+                        multipleFiles = extras[dev.odinportal.lumen.core.romm.RomMApi.EXTRA_MULTI] == "1",
                     )
                 }
+                override fun biosFolder(): String? = romm.biosFolder()
+                override suspend fun copyBios(folder: String): dev.odinportal.lumen.core.romm.BiosCopy {
+                    romm.setBiosFolder(folder)
+                    return romm.copyBios(folder)
+                }
+                override suspend fun syncPlay(now: Boolean) = rommPlay.sync(now)
+                override val saveFolders = rommSaves.folders
+                override fun lastSaveFolder(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): String? = rommSaves.lastFolder(emulator)
+                override suspend fun setSaveSync(emulator: dev.odinportal.lumen.core.romm.SaveEmulator, folder: String?) {
+                    if (folder == null) return rommSaves.turnOff(emulator)
+                    if (folder != dev.odinportal.lumen.core.romm.RomMSaveSync.APP_DATA) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { dev.odinportal.lumen.core.romm.SafFileTree.keep(app, folder) }
+                    }
+                    rommSaves.turnOn(emulator, folder)
+                }
+                override fun isOnRomM(game: dev.odinportal.lumen.core.library.GameEntry) = romm.romIdFor(game.source.name, game.launchExtras) != null
+                override fun appDataPossible(emulator: dev.odinportal.lumen.core.romm.SaveEmulator) = emulator.appData && privilegedGateway.reachesAppData
+                override suspend fun reachesAppData(emulator: dev.odinportal.lumen.core.romm.SaveEmulator): Boolean {
+                    if (rommSaves.reachesAppData(emulator)) return true
+                    // Shizuku running but Lumen not allowed yet: its prompt, then the player tries again
+                    if (privilegedGateway.state.value == PrivilegedState.PermissionRequired) privilegedGateway.requestAppFreezePermission()
+                    return false
+                }
+                override fun syncsSave(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.covers(game)
+                override suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.beforeLaunch(game)
+                override suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean) = rommSaves.resolve(game, keepDevice)
+                override suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>) = rommSaves.afterPlay(games)
+                override fun unsentSaves() = rommSaves.unsent()
+                override suspend fun retrySaves(games: List<dev.odinportal.lumen.core.library.GameEntry>) = rommSaves.afterPlay(games, retry = true)
+                override suspend fun saveState(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.state(game)
+                override val saveChanges get() = rommSaves.changed
             },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),
             updates = run {
@@ -331,6 +432,7 @@ class AppGraph(private val app: Application) {
             retro = retroAchievements,
             problemReport = dev.odinportal.lumen.home.report.AndroidProblemReportSource(app, crashGuard),
             pcHosts = pcHosts,
+            secondDisplay = secondScreen.available,
         )
     }
 

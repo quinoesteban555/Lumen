@@ -65,6 +65,6 @@ class FormFactorVgaTest : FormFactorMatrix() {
 
 /** The development unit itself, with its renders checked too (the reference the others are compared with). */
 @Config(application = Application::class, qualifiers = "w840dp-h480dp-land-369dpi")
-class FormFactorOdinTest : FormFactorMatrix() {
+class FormFactorReferenceTest : FormFactorMatrix() {
     override val panel = Panel.ODIN_3_PORTAL
 }

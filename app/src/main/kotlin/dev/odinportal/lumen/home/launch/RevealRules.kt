@@ -78,13 +78,13 @@ object WindowUpReveal : RevealRule {
 
 /**
  * Moonlight: the stream's surface fills the screen. Its StreamView reports itself as a plain View to accessibility (seen
- * on the Odin, Moonlight 12.2), so a full-screen window with no text and nothing to press is the stream too; until the
+ * on the device, Moonlight 12.2), so a full-screen window with no text and nothing to press is the stream too; until the
  * first picture it is black, which the frame check waits out. A dialog with buttons (pairing, an error) needs the player.
  */
 object MoonlightReveal : RevealRule {
     /**
      * Moonlight draws nothing before the stream's first frame and has no splash on its stream view, so any light is the
-     * picture: a dark desktop or a night scene would otherwise hold the cover until it gives up (seen on the Odin: a
+     * picture: a dark desktop or a night scene would otherwise hold the cover until it gives up (seen on the device: a
      * dark-themed Windows desktop had 6 % of its samples lit).
      */
     override val litShare: Float get() = 0.01f
@@ -93,14 +93,14 @@ object MoonlightReveal : RevealRule {
     override val readyCapMs: Long? get() = null
 
     /**
-     * The stream shows the PC's desktop for a few seconds while Steam starts the game (seen on the Odin with Apollo:
+     * The stream shows the PC's desktop for a few seconds while Steam starts the game (seen on the device with Apollo:
      * about 4 s of the Windows desktop before Detroit's window, Apollo's "App launched" toast sliding in): only a moving
      * picture without a taskbar is the game.
      */
     override val needsMotion: Boolean get() = true
 
     /**
-     * Moonlight opens its audio as the stream connects, before any picture (seen on the Odin: the cover went while the
+     * Moonlight opens its audio as the stream connects, before any picture (seen on the device: the cover went while the
      * stream still showed the PC's desktop): sound says nothing about the game here.
      */
     override val revealsOnSound: Boolean get() = false

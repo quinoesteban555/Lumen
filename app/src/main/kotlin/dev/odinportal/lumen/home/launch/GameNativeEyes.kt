@@ -114,7 +114,7 @@ internal class GameNativeEyes(private val service: AccessibilityService, private
         }
         running.keys = keys
         GameScreenService.keyHandler = keys
-        val started = runCatching { service.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
+        val started = runCatching { service.startActivity(open.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), dev.odinportal.lumen.home.display.MainDisplayLaunch.options()) }.isSuccess
         if (!started) {
             finish(running, GameNativeScan.Step.Abort("GameNative didn't open"))
             return true

@@ -227,7 +227,10 @@ class YouTubeTrailerPlayer(context: Context) : TrailerPlayer {
             }
             function lumenSetMuted(muted) {
               if (!player || !player.mute) return;
-              if (muted) { player.mute(); } else { player.unMute(); player.setVolume(100); }
+              if (muted) { player.mute(); return; }
+              player.unMute();
+              player.setVolume(100);
+              if (player.getPlayerState && player.getPlayerState() === 2) { player.playVideo(); }
             }
             </script>
             <script src="https://www.youtube.com/iframe_api"></script>

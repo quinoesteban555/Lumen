@@ -117,6 +117,20 @@ class RunningGameTest {
     }
 
     @Test
+    fun resumeComesBackThroughTheDissolveWithNoWindowAnimation() {
+        shell.processes.running["pkg.one"] = true
+        shell.gamePause.dissolves = true
+        launchThenBack()
+
+        controller.launch(game1)
+        idle()
+
+        assertTrue("dissolve pkg.one" in shell.gamePause.calls)
+        assertEquals(listOf(game1), shell.launcher.quietResumes)
+        assertEquals(listOf(game1), shell.launcher.resumed)
+    }
+
+    @Test
     fun resumeOfARunningGameBringsItBackWithoutANewSession() {
         shell.processes.running["pkg.one"] = true
         launchThenBack()
@@ -160,6 +174,40 @@ class RunningGameTest {
 
         assertEquals(listOf(hosted), shell.launcher.resumed)
         assertTrue(shell.launcher.resumedTasks.isEmpty())
+    }
+
+    /**
+     * A GameNative game ended during a multi-slot switch keeps its process alive (its foreground service and native
+     * children outlive the unfreeze). Relaunching it from the library moves its surviving task instead of a fresh
+     * LAUNCH_GAME intent, which would hang GameNative on "Launching game..." (user, 2026-12-08).
+     */
+    @Test
+    fun relaunchingAnEndedHostedGameWithALiveTaskMovesItInsteadOfRelaunching() {
+        val hosted = fakeGame(3, GameSource.GAMENATIVE).copy(packageName = dev.odinportal.lumen.core.library.Integrations.GAMENATIVE_PACKAGE)
+        shell = FakeShell(games = listOf(game1, hosted), scope = scope)
+        controller = ShellController(shell.deps, startWithOnboarding = false)
+        shell.processes.running["pkg.one"] = true
+        shell.processes.running[hosted.packageName] = true
+        launchThenBack(hosted)
+        shell.gamePause.mutablePaused.value = true
+
+        // GameNative can't be suspended: launching another game ends it (but its process survives)
+        controller.launch(game1)
+        idle()
+        assertEquals("g1", controller.runningGameId)
+
+        // its task is still there; relaunch it from the library with game1 now paused behind Lumen
+        shell.processes.taskIds[hosted.packageName] = 71
+        shell.launcher.resumedTasks.clear()
+        shell.launcher.launched.clear()
+        shell.gamePause.mutablePaused.value = true
+
+        controller.launch(hosted)
+        idle()
+
+        assertEquals(listOf(hosted to 71), shell.launcher.resumedTasks)
+        assertTrue(shell.launcher.launched.isEmpty())
+        assertEquals(hosted.id, controller.runningGameId)
     }
 
     @Test
@@ -236,8 +284,9 @@ class RunningGameTest {
         assertEquals("ended g1", shell.sessionTracker.calls.last())
     }
 
+    /** Multi-slot Quick Resume: a different suspendable game is kept frozen in the background, not ended (see MultiSlotQuickResumeTest). */
     @Test
-    fun launchingAnotherGameUnfreezesThePausedOneFirst() {
+    fun launchingAnotherSuspendableGameKeepsThePausedOneSuspended() {
         shell.processes.running["pkg.one"] = true
         launchThenBack()
         shell.gamePause.mutablePaused.value = true
@@ -246,8 +295,10 @@ class RunningGameTest {
         controller.launch(game2)
         idle()
 
-        assertEquals(listOf("end", "watch pkg.two"), shell.gamePause.calls)
+        // the paused game is detached (kept frozen), not ended
+        assertEquals(listOf("detach", "watch pkg.two"), shell.gamePause.calls)
         assertEquals(listOf(game1, game2), shell.launcher.launched)
+        assertEquals(listOf("g1"), controller.suspendedGames.map { it.gameId })
     }
 
     @Test

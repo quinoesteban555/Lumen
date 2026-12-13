@@ -312,6 +312,29 @@ class TrailerControllerTest {
         assertFalse(trailers.soundOn)
     }
 
+    /** Lumen#6: the song and the background music read it to stay off a trailer with sound from its wait on. */
+    @Test
+    fun withSoundIsKnownWhileTheTrailerWaitsAndFollowsR3() = runTest {
+        val trailers = controller()
+        trailers.setPreviewSound(true)
+        assertFalse("no trailer", trailers.withSound)
+        trailers.request(owner, request("a", TrailerSlot.SPOTLIGHT_CARD))
+        assertTrue(trailers.state is TrailerState.Waiting)
+        assertTrue(trailers.withSound)
+        assertFalse("not heard yet", trailers.soundOn)
+
+        advance(2_500)
+        assertTrue(trailers.withSound)
+        assertTrue(trailers.toggleSound())
+        assertFalse(trailers.withSound)
+        assertEquals(true, players.created.single().muted)
+
+        trailers.request(owner, request("b"))
+        assertFalse("a Library trailer starts muted", trailers.withSound)
+        trailers.clear(owner)
+        assertFalse(trailers.withSound)
+    }
+
     @Test
     fun r3DoesNothingWithoutATrailer() = runTest {
         assertFalse(controller().toggleSound())

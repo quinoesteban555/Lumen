@@ -115,6 +115,7 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
     val romsFolder by deps.libraryActions.romsFolder.collectAsStateWithLifecycle()
     val games by deps.library.games.collectAsStateWithLifecycle()
     val hiddenGames by deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
+    val lastRefresh by deps.libraryActions.lastRefresh.collectAsStateWithLifecycle()
     var resumes by remember { mutableIntStateOf(0) }
     var loadingScreenOn by remember { mutableStateOf(deps.launchCover.isTurnedOn()) }
     var usageAccess by remember { mutableStateOf(deps.systemActions.hasUsageAccess()) }
@@ -131,8 +132,12 @@ fun OnboardingScreen(controller: ShellController, entry: BackStackEntry, firstRu
     LaunchedEffect(serviceChecks) { loadingScreenOn = deps.launchCover.isTurnedOn() }
     val folders = StoredFolders(libraryFolder, gameNativeFolder, droidDeckFolder, romsFolder)
     // hidden games count too, as on the Game sources screen and its Settings row
-    val sources = remember(installedSources, folders, games, hiddenGames, resumes) {
-        gameSourcesStatus(installedSources, folders, deps.libraryActions::hasAccess, games + hiddenGames, romsFound = null)
+    val steamSignedIn = steam is SteamAccountState.SignedIn
+    val sources = remember(installedSources, folders, games, hiddenGames, resumes, steamSignedIn, lastRefresh) {
+        gameSourcesStatus(
+            installedSources, folders, deps.libraryActions::hasAccess, games + hiddenGames, romsFound = null,
+            steamSignedIn = steamSignedIn, droidDeckProblem = droidDeckFolderProblem(lastRefresh),
+        )
     }
 
     val items = buildList {

@@ -23,12 +23,13 @@ class DataStoreUiSettingsRepositoryTest {
         assertEquals(dev.odinportal.lumen.core.library.EmulatorChoices(), repository.currentEmulatorChoices())
 
         val gameId = "rom:psx:primary:ROMs/psx/A = B.chd"
-        repository.updateEmulatorChoices { it.withSystem("psx", "com.retroarch.aarch64").withGame(gameId, "com.github.stenzek.duckstation") }
+        repository.updateEmulatorChoices { it.withSystem("psx", "com.retroarch.aarch64").withGame(gameId, "com.github.stenzek.duckstation").withRunner("gamenative:STEAM:1", "gamehub.lite") }
         val read = DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).currentEmulatorChoices()
         assertEquals(mapOf("psx" to "com.retroarch.aarch64"), read.systems)
         assertEquals(mapOf(gameId to "com.github.stenzek.duckstation"), read.games)
+        assertEquals(mapOf("gamenative:STEAM:1" to "gamehub.lite"), read.runners)
 
-        repository.updateEmulatorChoices { it.withSystem("psx", null).withGame(gameId, null) }
+        repository.updateEmulatorChoices { it.withSystem("psx", null).withGame(gameId, null).withRunner("gamenative:STEAM:1", null) }
         assertEquals(dev.odinportal.lumen.core.library.EmulatorChoices(), repository.currentEmulatorChoices())
     }
 
@@ -68,6 +69,15 @@ class DataStoreUiSettingsRepositoryTest {
         // a shade outside the slider is kept on it
         repository.update { it.copy(spotlight = it.spotlight.copy(backgroundShade = 140)) }
         assertEquals(100, repository.settings.first().spotlight.backgroundShade)
+    }
+
+    /** Second screen starts off (on only on the Thor) and is kept as written. */
+    @Test
+    fun secondScreenStartsOffOffTheThorAndIsKept() = runBlocking {
+        repository.update { UiSettings() }
+        assertEquals("a handheld other than the Thor plugged into a TV keeps games on the TV", false, repository.settings.first().secondScreen)
+        repository.update { it.copy(secondScreen = true) }
+        assertEquals(true, DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).settings.first().secondScreen)
     }
 
     /** Settings > Library starts with everything shown and keeps each switch as written. */
@@ -131,6 +141,27 @@ class DataStoreUiSettingsRepositoryTest {
         assertEquals(false, repository.settings.first().highContrast)
     }
 
+    /** The top bar's clock and battery start shown and are kept hidden once turned off. */
+    @Test
+    fun topBarItemsStartShownAndAreKept() = runBlocking {
+        repository.update { UiSettings() }
+        assertEquals(true, repository.settings.first().topBarClock)
+        assertEquals(true, repository.settings.first().topBarBattery)
+        repository.update { it.copy(topBarClock = false, topBarBattery = false) }
+        val reread = DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).settings.first()
+        assertEquals(false, reread.topBarClock)
+        assertEquals(false, reread.topBarBattery)
+    }
+
+    /** The top bar's source logos start always shown and a stored choice is kept. */
+    @Test
+    fun sourceLogosStartShownAndAreKept() = runBlocking {
+        repository.update { UiSettings() }
+        assertEquals(SourceLogos.ALWAYS, repository.settings.first().sourceLogos)
+        repository.update { it.copy(sourceLogos = SourceLogos.WITH_NAME) }
+        assertEquals(SourceLogos.WITH_NAME, DataStoreUiSettingsRepository(RuntimeEnvironment.getApplication()).settings.first().sourceLogos)
+    }
+
     /** A fresh install (no stored choice) downloads art and trailers; a stored Not now is kept as it was. */
     @Test
     fun mediaDownloadsStartAllowedAndAStoredChoiceIsKept() = runBlocking {
@@ -169,5 +200,12 @@ class DataStoreUiSettingsRepositoryTest {
         val app = RuntimeEnvironment.getApplication()
         app.lumenPreferences.edit { it[androidx.datastore.preferences.core.stringPreferencesKey("media_consent")] = MediaConsent.NOT_NOW.name }
         assertEquals(MediaConsent.ALLOWED, repository.mediaDownloads.first().consent)
+    }
+
+    @Test
+    fun onlyTheThorCountsAsTheThor() {
+        assertEquals(true, DeviceModel.isThor("AYN Thor", null))
+        assertEquals(true, DeviceModel.isThor(null, "thor"))
+        assertEquals(false, DeviceModel.isThor("Odin3", "odin3", null))
     }
 }

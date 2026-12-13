@@ -68,6 +68,8 @@ class TrailerBackendTest {
         assertTrue("autoplay: 1, mute: 1, controls: 0, modestbranding: 1, rel: 0, playsinline: 1" in html)
         assertTrue("iv_load_policy: 3, disablekb: 1, fs: 0, loop: 1, playlist: 'HLUY1nICQRY'" in html)
         assertTrue("LumenTrailer.onState(3, event.data)" in html)
+        // Lumen#6: R3's unmute plays on a trailer a lost audio focus paused
+        assertTrue("player.getPlayerState() === 2) { player.playVideo(); }" in html)
         assertTrue("loop: 0" in YouTubeTrailerPlayer.embedHtml("HLUY1nICQRY", muted = false, loop = false, generation = 1))
         assertEquals(setOf(100, 101, 150), YouTubeTrailerPlayer.UNPLAYABLE_ERRORS)
     }

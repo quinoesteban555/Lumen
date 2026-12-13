@@ -80,7 +80,7 @@ import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.LumenTabs
 import dev.odinportal.lumen.home.ui.SeleneTile
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.launch
 import dev.odinportal.lumen.home.theme.LumenShapes
 
 /**
@@ -259,6 +259,7 @@ private class WallpaperChoice(val path: String?, val group: String)
 private fun wallpaperChoices(themeId: String, own: List<String>): List<WallpaperChoice> = buildList {
     val name = SelenePalettes.byId(themeId).name
     add(WallpaperChoice(null, "Theme"))
+    add(WallpaperChoice(SeleneWallpapers.SYSTEM, "Android"))
     SeleneWallpapers.forTheme(themeId).drop(1).forEach { add(WallpaperChoice(it, name)) }
     SeleneWallpapers.groups.filter { it != themeId }.forEach { other ->
         val group = SelenePalettes.byId(other).name
@@ -456,7 +457,18 @@ private fun WallpaperGrid(palette: LumenPalette, choices: List<WallpaperChoice>,
             ) {
                 SeleneTile(204f * k, 115f * k, 12f * k, i == focused, gapSu = 5f * k, focusScale = 1.06f) {
                     val path = choice.path ?: SeleneWallpapers.defaultFor(palette.id)
-                    ArtImage(if (path != null) SeleneWallpapers.model(path) else BACKDROP_STILL_MODEL, Modifier.fillMaxSize(), decodeWidth = 320, decodeHeight = 180)
+                    if (SeleneWallpapers.isSystem(choice.path)) {
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF2B3A55), Color(0xFF10151F)))))
+                        LText(
+                            "Android wallpaper",
+                            Lumen.typography.label.copy(fontSize = scale.sp(15f * k)),
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0x99 / 255f)).padding(vertical = (5f * k).su),
+                            color = Color.White,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
+                    } else {
+                        ArtImage(if (path != null) SeleneWallpapers.model(path) else BACKDROP_STILL_MODEL, Modifier.fillMaxSize(), decodeWidth = 320, decodeHeight = 180)
+                    }
                     if (choice.path == null) {
                         LText(
                             "Theme's own",
@@ -517,6 +529,7 @@ private fun SampleHome(palette: LumenPalette, wallpaper: String?, art: Boolean) 
             androidx.compose.ui.text.TextStyle(fontFamily = display, fontSize = sp(size), color = color.copy(alpha = color.alpha * alpha), fontWeight = weight)
         val scrim = colors.scrim
         when {
+            SeleneWallpapers.isSystem(wallpaper) -> Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF2B3A55), Color(0xFF10151F)))))
             wallpaper != null -> ArtImage(SeleneWallpapers.model(wallpaper), Modifier.fillMaxSize(), decodeWidth = 960, decodeHeight = 540)
             palette.id == "selene" -> ArtImage(BACKDROP_STILL_MODEL, Modifier.fillMaxSize(), decodeWidth = 960, decodeHeight = 540)
         }
@@ -630,7 +643,7 @@ private const val SWATCH_PITCH = 190f
 /**
  * The step's scale: [k], or less on a panel too narrow (4:3, near-square) for the grid ([besideSelene] wide, with the
  * gap) and at least [PREVIEW_MIN] of preview beside it, so the swatches shrink a little rather than push the preview off.
- * On the Odin it is [k].
+ * On the device it is [k].
  */
 @Composable
 private fun pickerK(besideSelene: Float, k: Float): Float {
@@ -641,7 +654,7 @@ private fun pickerK(besideSelene: Float, k: Float): Float {
 
 /**
  * The preview's width: Selene's [selene] (scaled by [k]), or what's left beside the grid ([besideSelene] wide, with the
- * gap) on a narrower panel, so the preview never runs off the side. On the Odin it is Selene's.
+ * gap) on a narrower panel, so the preview never runs off the side. On the device it is Selene's.
  */
 @Composable
 private fun previewWidth(selene: Float, besideSelene: Float, k: Float): Float {

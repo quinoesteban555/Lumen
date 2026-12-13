@@ -11,7 +11,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * One person on this Odin (Selene's Profile): a name, a theme (its accent is their colour), their favourites and the home
+ * One person on this device (Selene's Profile): a name, a theme (its accent is their colour), their favourites and the home
  * view they like. Play time stays the device's.
  */
 data class Profile(
@@ -212,7 +212,7 @@ class ProfileManager(
         switchTo(profile.id, keptLook)
     }
 
-    /** Who's playing? at start: when more than one person uses this Odin and asking is on. */
+    /** Who's playing? at start: when more than one person uses this device and asking is on. */
     val askAtStart: Boolean get() = book.profiles.size > 1 && book.askAtStart
 
     /** The current setup as a profile (its theme, favourites and home view right now). */

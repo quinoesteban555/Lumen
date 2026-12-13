@@ -13,6 +13,7 @@ import dev.odinportal.lumen.home.input.InputAction
 import dev.odinportal.lumen.home.shell.BackStackEntry
 import dev.odinportal.lumen.home.shell.Destination
 import dev.odinportal.lumen.home.shell.GameCollection
+import dev.odinportal.lumen.home.shell.GameCollections
 import dev.odinportal.lumen.home.shell.Hint
 import dev.odinportal.lumen.home.shell.HintSet
 import dev.odinportal.lumen.home.shell.ShellController
@@ -27,6 +28,7 @@ import dev.odinportal.lumen.home.ui.SettingsScreenFrame
 
 object CollectionsKeys {
     const val NEW = "collections:new"
+    const val AUTO = "collections:auto"
     const val PREFIX = "collections:"
     fun row(collection: GameCollection) = PREFIX + collection.id
 }
@@ -42,25 +44,44 @@ internal fun collectionCount(collection: GameCollection, libraryIds: Collection<
 
 /**
  * Settings > Games > Collections: New collection, then each of the player's collections. A renames the focused one, X
- * removes it (asking first).
+ * removes it (asking first). With [platforms], the same for the player's platforms (Settings > Games > Platforms).
  */
 @Composable
-fun CollectionsScreen(controller: ShellController, entry: BackStackEntry) {
-    val collections by controller.collections.all.collectAsStateWithLifecycle()
+fun CollectionsScreen(controller: ShellController, entry: BackStackEntry, platforms: Boolean = false) {
+    val store = if (platforms) controller.platforms else controller.collections
+    val collections by store.all.collectAsStateWithLifecycle()
     val library by controller.deps.library.games.collectAsStateWithLifecycle()
     val hidden by controller.deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
     val focus = rememberScreenFocus(entry)
     var lastFocusedIndex by remember { mutableIntStateOf(0) }
     val libraryIds = remember(library, hidden) { (library + hidden).map { it.id } }
 
+    val settings by controller.deps.uiSettings.collectAsStateWithLifecycle()
     val items = buildList {
-        add(SettingsItem.Action(CollectionsKeys.NEW, "New collection", onActivate = { controller.navigate(Destination.CollectionName()) }))
+        if (platforms) {
+            add(
+                SettingsItem.Toggle(
+                    key = CollectionsKeys.AUTO,
+                    label = "Sort automatically",
+                    about = "Each console's ROMs, PC games and Android games get a tab of their own.",
+                    checked = settings.autoPlatforms,
+                    onToggle = { on -> controller.updateSettings { it.copy(autoPlatforms = on) } },
+                ),
+            )
+        }
+        add(
+            SettingsItem.Action(
+                CollectionsKeys.NEW,
+                if (platforms) "New platform" else "New collection",
+                onActivate = { controller.navigate(Destination.CollectionName(platform = platforms)) },
+            ),
+        )
         collections.byName().forEach { collection ->
             add(
                 SettingsItem.Action(
                     key = CollectionsKeys.row(collection),
                     label = collection.name,
-                    onActivate = { controller.navigate(Destination.CollectionName(collectionId = collection.id)) },
+                    onActivate = { controller.navigate(Destination.CollectionName(collectionId = collection.id, platform = platforms)) },
                     trailingText = collectionCount(collection, libraryIds),
                     trailingColor = Lumen.colors.ink70,
                 ),
@@ -85,7 +106,7 @@ fun CollectionsScreen(controller: ShellController, entry: BackStackEntry) {
             InputAction.UP, InputAction.DOWN -> rowSteps.move(action, keys.take(1))
             InputAction.CONFIRM -> focus.activateFocused()
             InputAction.INFO -> {
-                focused?.let { askDelete(controller, it) }
+                focused?.let { askDelete(controller, it, store) }
                 true
             }
             InputAction.LEFT, InputAction.RIGHT -> true
@@ -105,11 +126,11 @@ fun CollectionsScreen(controller: ShellController, entry: BackStackEntry) {
         ),
     )
 
-    SettingsScreenFrame(title = "Collections", items = items, focus = focus, listState = listState)
+    SettingsScreenFrame(title = if (platforms) "Platforms" else "Collections", items = items, focus = focus, listState = listState)
 }
 
-/** Removing a collection asks first; its games stay in the library. */
-internal fun askDelete(controller: ShellController, collection: GameCollection) {
+/** Removing a collection (or a platform) asks first; its games stay in the library. */
+internal fun askDelete(controller: ShellController, collection: GameCollection, store: GameCollections = controller.collections) {
     controller.openDialog(
         ShellDialog(
             icon = LumenIcon.DELETE,
@@ -119,7 +140,7 @@ internal fun askDelete(controller: ShellController, collection: GameCollection) 
             noLabel = "Keep it",
             warning = true,
             widthSu = ShellDialog.WIDTH,
-            onYes = { controller.collections.delete(collection.id) },
+            onYes = { store.delete(collection.id) },
             onNo = { controller.sounds.play(UiSound.BACK) },
         ),
     )

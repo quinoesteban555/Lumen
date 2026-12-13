@@ -159,9 +159,7 @@ class SteamWebApiKeyTest {
         }
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         compose.onNodeWithTag(SteamWebApiKeyKeys.PASTE).assertIsFocused()
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithTag(SteamWebApiKeyKeys.FIELD).assertTextEquals(key)
-        compose.onNodeWithTag(SteamWebApiKeyKeys.SAVE).assertIsFocused()
+        // a whole key pasted saves at once, no Save press (user, 2026-12-07)
         press(KeyEvent.KEYCODE_BUTTON_A)
 
         assertEquals(key, shell.steam.storedWebApiKey)

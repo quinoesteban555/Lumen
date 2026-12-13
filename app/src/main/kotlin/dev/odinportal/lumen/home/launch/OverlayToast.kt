@@ -10,7 +10,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -43,12 +45,17 @@ import kotlinx.coroutines.flow.StateFlow
 internal class OverlayToast(private val service: AccessibilityService, private val uiSettings: StateFlow<UiSettings>) {
     private val main = Handler(Looper.getMainLooper())
     private var shown: Pair<ComposeView, OverlayOwner>? = null
+    private var shownIsHint = false
     private val removal = Runnable { removeNow() }
 
-    fun show(message: String, ok: Boolean) {
+    /** [hint]: a plain line (no tick), e.g. how to go home. */
+    fun show(message: String, ok: Boolean, hint: Boolean = false) {
         removeNow()
+        // a hint stays as long as its second press is still taken (DoubleHomeDetector.GUARDED_WINDOW_MILLIS)
+        val showMs = if (hint) DoubleHomeDetector.GUARDED_WINDOW_MILLIS else SHOW_MS
         val settings = uiSettings.value
         val owner = OverlayOwner()
+        val topPx = service.resources.displayMetrics.heightPixels * TOP_SHARE
         val view = ComposeView(service).apply {
             setViewTreeLifecycleOwner(owner)
             setViewTreeSavedStateRegistryOwner(owner)
@@ -58,17 +65,21 @@ internal class OverlayToast(private val service: AccessibilityService, private v
                 LaunchedEffect(Unit) {
                     val motion = if (settings.reducedMotion) 0 else FADE_MS
                     alpha.animateTo(1f, tween(motion, easing = LumenEasing.CubicOut))
-                    kotlinx.coroutines.delay(SHOW_MS - 2L * motion)
+                    kotlinx.coroutines.delay(showMs - 2L * motion)
                     alpha.animateTo(0f, tween(motion, easing = LumenEasing.CubicOut))
                 }
                 LumenTheme(settings = settings, reducedMotion = settings.reducedMotion) {
-                    QuickToast(message, ok, Modifier.graphicsLayer { this.alpha = alpha.value })
+                    // the window covers the screen and Compose places the pill: a wrap-size overlay window was laid out
+                    // larger than the pill on the device, which left it off centre (user, 2026-12-10)
+                    Box(Modifier.fillMaxSize().padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { topPx.toDp() }), contentAlignment = Alignment.TopCenter) {
+                        QuickToast(message, ok, hint = hint, modifier = Modifier.graphicsLayer { this.alpha = alpha.value })
+                    }
                 }
             }
         }
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -76,8 +87,7 @@ internal class OverlayToast(private val service: AccessibilityService, private v
                 WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (service.resources.displayMetrics.heightPixels * TOP_SHARE).toInt()
+            gravity = Gravity.TOP or Gravity.START
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
             title = "LumenToast"
         }
@@ -89,7 +99,19 @@ internal class OverlayToast(private val service: AccessibilityService, private v
             return
         }
         shown = view to owner
-        main.postDelayed(removal, SHOW_MS + REMOVE_GRACE_MS)
+        shownIsHint = hint
+        main.postDelayed(removal, showMs + REMOVE_GRACE_MS)
+    }
+
+    /** When a hint was last removed ([android.os.SystemClock.uptimeMillis]), 0 if never. */
+    var hintRemovedAt = 0L
+        private set
+
+    /** Removes the message only if it is a hint (a "Screenshot saved" stays). */
+    fun removeHint() {
+        if (!shownIsHint || shown == null) return
+        removeNow()
+        hintRemovedAt = android.os.SystemClock.uptimeMillis()
     }
 
     fun removeNow() {
@@ -113,7 +135,7 @@ internal class OverlayToast(private val service: AccessibilityService, private v
 
 /** The toast's pill: a tick or an error sign and one short line, on Lumen's glass. */
 @Composable
-internal fun QuickToast(message: String, ok: Boolean, modifier: Modifier = Modifier) {
+internal fun QuickToast(message: String, ok: Boolean, modifier: Modifier = Modifier, hint: Boolean = false) {
     val colors = Lumen.colors
     Row(
         modifier
@@ -124,8 +146,12 @@ internal fun QuickToast(message: String, ok: Boolean, modifier: Modifier = Modif
             .padding(horizontal = 26.su, vertical = 14.su),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LumenIconImage(if (ok) LumenIcon.DONE else LumenIcon.ERROR, if (ok) colors.success else colors.warning, Modifier.size(28.su))
-        LText(message, Lumen.typography.bodyStrong, Modifier.padding(start = 12.su), maxLines = 1)
+        if (hint) {
+            LText(message, Lumen.typography.bodyStrong, maxLines = 1)
+        } else {
+            LumenIconImage(if (ok) LumenIcon.DONE else LumenIcon.ERROR, if (ok) colors.success else colors.warning, Modifier.size(28.su))
+            LText(message, Lumen.typography.bodyStrong, Modifier.padding(start = 12.su), maxLines = 1)
+        }
     }
 }
 

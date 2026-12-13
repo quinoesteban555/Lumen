@@ -33,7 +33,7 @@ object LumenImages {
      */
     const val BACKGROUND_CACHE_SHARE = 0.25
 
-    fun newImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
+    fun newImageLoader(context: Context, romm: dev.odinportal.lumen.core.romm.RomMMetadataSource? = null): ImageLoader = ImageLoader.Builder(context)
         .allowHardware(true)
         .memoryCacheMaxSizePercentWhileInBackground(BACKGROUND_CACHE_SHARE)
         .components {
@@ -42,6 +42,10 @@ object LumenImages {
             add(AppTileFetcher.Factory())
             add(AppTileKeyer())
             add(TrustedHttpsFetcher.Factory())
+            if (romm != null) {
+                add(RomMImageFetcher.Factory(romm))
+                add(RomMImageFetcher.Key())
+            }
             // avatars that move (Selene's GIF avatars, your own, Steam's animated one)
             add(coil3.gif.AnimatedImageDecoder.Factory())
         }

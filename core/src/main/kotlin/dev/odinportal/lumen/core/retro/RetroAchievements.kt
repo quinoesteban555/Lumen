@@ -267,6 +267,11 @@ class RetroAchievementsManager(
                 }
                 CredentialState.ABSENT -> RaAccountState.SignedOut(user)
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // unreadable stored credentials: signed out, to enter them again
+            mutableState.value = RaAccountState.SignedOut(null, "Lumen couldn't read the saved key. Enter it again.")
         } finally {
             loaded.complete(Unit)
         }

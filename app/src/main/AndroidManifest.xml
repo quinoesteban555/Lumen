@@ -3,6 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Close game: ends a game Lumen started once it is in the background (Selene's Close game). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.REORDER_TASKS" />
 
@@ -114,6 +115,18 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity-alias>
+
+        <!-- A second screen (the AYN Thor's lower panel): the selected or running game's art. Its own task, so it stays
+             while a game runs on the main screen; neither focusable nor touchable (set in code). -->
+        <activity
+            android:name=".display.SecondScreenActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|colorMode"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleInstance"
+            android:resizeableActivity="true"
+            android:taskAffinity="dev.odinportal.lumen.secondscreen"
+            android:theme="@style/Theme.Lumen.SecondScreen" />
 
         <activity
             android:name=".MoonlightPinActivity"

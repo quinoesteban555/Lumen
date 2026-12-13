@@ -15,9 +15,18 @@ data class UiSettings(
     val highContrast: Boolean = false,
     /** The battery's percentage inside its icon in the top bar (user, 2026-12-05). */
     val batteryPercent: Boolean = true,
+    /** The top bar's clock and battery, each shown or not (Reddit, 2026-12: "optionally hide/show different UI items"). */
+    val topBarClock: Boolean = true,
+    val topBarBattery: Boolean = true,
+    /** The top bar's source logos (All, GameNative, …): always, only while their name shows, or never (Reddit, 2026-12). */
+    val sourceLogos: SourceLogos = SourceLogos.ALWAYS,
+    /** The sticks' lights fade out at screen off and back in on wake (AYN, root) (user, 2026-12-09). */
+    val stickLightFade: Boolean = true,
+    /** How long the sticks' lights stay dark after a wake, in ms (0: as soon as the device allows, about 0.6 s; user, 2026-12-09: 1 s was too long). */
+    val stickLightWakeDelayMs: Int = 0,
     /** A little parallax: the focused tile's art shifts inside its frame, Art Book's art drifts (user, 2026-12-07). */
     val parallax: Boolean = true,
-    /** How far the art moves as the Odin tilts (user, 2026-12-07: "a setting on how much intensity"). */
+    /** How far the art moves as the device tilts (user, 2026-12-07: "a setting on how much intensity"). */
     val parallaxStrength: ParallaxStrength = ParallaxStrength.MEDIUM,
     /** The top bar's clock: 24-hour (true), 12-hour (false), or as Android's own setting has it (null) (user, 2026-12-05). */
     val clock24Hour: Boolean? = null,
@@ -36,6 +45,8 @@ data class UiSettings(
     val shuffleWallpapers: Boolean = false,
     /** Selene's "Start-up sound" (`startsound`): the chime as Lumen starts. */
     val startUpSound: Boolean = true,
+    /** Master switch for trailer autoplay in every layout (user, 2026-12-08); off keeps every layout's art still. */
+    val playTrailers: Boolean = true,
     val spotlight: SpotlightSettings = SpotlightSettings(),
     val library: LibrarySettings = LibrarySettings(),
     val gameLibrary: GameLibrarySettings = GameLibrarySettings(),
@@ -45,6 +56,18 @@ data class UiSettings(
     val steamAutoSync: Boolean = true,
     /** The Store leaves out games already in the library. */
     val storeHideOwned: Boolean = false,
+    /** The home leaves out games that aren't installed (an owned Steam game that isn't on the device). */
+    val hideNotInstalled: Boolean = false,
+    /** Games get a platform tab of their own (each console's ROMs, PC, Android) without being put in one by hand. */
+    val autoPlatforms: Boolean = false,
+    /**
+     * A second screen (the AYN Thor's lower panel) shows the focused or running game's art. On by default only on the Thor:
+     * a device plugged into a TV can see the TV as a second screen, and games must go to the TV there.
+     */
+    val secondScreen: Boolean = DeviceModel.isThor,
+
+    /** The performance overlay over games (root): 0 off, 1 frame rate only, up to 4 every figure. */
+    val perfOverlay: Int = 0,
     /** The Store shows the focused game's art behind it. */
     val storeArtBackground: Boolean = false,
 )
@@ -55,6 +78,9 @@ enum class TrailerDelay(val millis: Long?) { S1(1_000L), S2_5(2_500L), S5(5_000L
 /** Selene's Idle screen (`idle`): game art after this long without input, or never. */
 /** When the bottom button guide shows. */
 enum class ButtonGuide { ALWAYS, AUTO_HIDE, OFF }
+
+/** When the top bar shows its source logos: always, only with the source's name (bar focused, or just after a switch), or never. */
+enum class SourceLogos { ALWAYS, WITH_NAME, HIDDEN }
 
 enum class IdleScreenAfter(val millis: Long?) { NEVER(null), MIN_5(5 * 60_000L), MIN_10(10 * 60_000L), MIN_20(20 * 60_000L) }
 

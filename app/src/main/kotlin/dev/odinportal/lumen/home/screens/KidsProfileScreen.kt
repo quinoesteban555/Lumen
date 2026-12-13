@@ -35,7 +35,7 @@ object KidsProfileKeys {
 
 /** The games a kids' profile can be allowed, by title: a Steam game once (the copy All shows). */
 internal fun kidsGameChoices(games: List<dev.odinportal.lumen.core.library.GameEntry>): List<dev.odinportal.lumen.core.library.GameEntry> =
-    oneCopyPerSteamGame(games.map { dev.odinportal.lumen.home.ui.GameView(it, null) }).map { it.entry }.sortedBy { it.title.lowercase() }
+    oneCopyPerGame(games.map { dev.odinportal.lumen.home.ui.GameView(it, null) }).map { it.entry }.sortedBy { it.title.lowercase() }
 
 /**
  * A profile's kids' settings (Who's playing? > Menu, behind the parent's PIN once there is one): Kids' profile on or off

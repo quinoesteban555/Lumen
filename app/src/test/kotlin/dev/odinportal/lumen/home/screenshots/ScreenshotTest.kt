@@ -78,7 +78,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * Renders each screen at the Odin 3 Portal's panel size (1920x1080 px, density 2.30625) into
+ * Renders each screen at the device's panel size (1920x1080 px, density 2.30625) into
  * `app/build/screenshots/`. The window is slightly larger than the panel; the shell is laid out in an
  * exact 1920x1080 box and only that box is captured.
  *
@@ -109,7 +109,7 @@ open class ScreenshotTest {
     /** Whether the test [method] renders in this class (a regression subset renders only the screens it checks). */
     protected open fun renders(method: String): Boolean = true
 
-    /** Checks a render's layout ([LayoutAudit]); the Odin's own renders are only written. */
+    /** Checks a render's layout ([LayoutAudit]); the device's own renders are only written. */
     protected open fun audit(name: String, report: LayoutAudit.Report) = Unit
 
     @Before
@@ -565,13 +565,13 @@ open class ScreenshotTest {
     @Test
     fun quickPanel() = shootQuickPanel("quick-panel", focus = null)
 
-    /** The panel scrolled to its end: the focus on Close game, a kids' profile's time left in the header. */
+    /** The panel scrolled to its end: the focus on Sleep, a kids' profile's time left in the header. */
     @Test
-    fun quickPanelEnd() = shootQuickPanel("quick-panel-end", focus = dev.odinportal.lumen.home.launch.QuickItem.CLOSE_GAME)
+    fun quickPanelEnd() = shootQuickPanel("quick-panel-end", focus = dev.odinportal.lumen.home.launch.QuickItem.SLEEP)
 
     private fun shootQuickPanel(name: String, focus: dev.odinportal.lumen.home.launch.QuickItem?) {
         val controls = dev.odinportal.lumen.home.launch.FakeQuickControls(
-            installedTuner = dev.odinportal.lumen.home.launch.Tuner.PULSE,
+            root = true,
             bluetoothNow = dev.odinportal.lumen.home.launch.BluetoothStatus(on = true, audioDevice = "WH-1000XM5 Wireless Headphones"),
         )
         val state = dev.odinportal.lumen.home.launch.QuickPanelState(
@@ -585,11 +585,13 @@ open class ScreenshotTest {
             todayMillis = 125 * 60_000L,
             leftMillis = if (focus == null) null else 8 * 60_000L,
         )
+        // the panel opens on its icons; Left goes into the page's rows, onto [focus]
+        if (focus != null) state.onAction(dev.odinportal.lumen.home.input.InputAction.LEFT, isRepeat = false)
         render(name) {
             // over a game: a dark stand-in for it
             Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF1B2433)))
             dev.odinportal.lumen.home.theme.LumenTheme(settings = UiSettings(reducedMotion = true), reducedMotion = true) {
-                dev.odinportal.lumen.home.launch.QuickPanel(state, dev.odinportal.lumen.home.shell.BatteryInfo(53, charging = false), "2:38 PM")
+                dev.odinportal.lumen.home.launch.QuickPanel(state, dev.odinportal.lumen.home.shell.BatteryInfo(53, charging = false))
             }
         }
         settle()

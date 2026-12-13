@@ -30,6 +30,10 @@ interface MetadataDao {
     @Upsert
     suspend fun upsert(metadata: MetadataEntity)
 
+    /** Many rows at once: watchers hear of them once. */
+    @Upsert
+    suspend fun upsertAll(metadata: List<MetadataEntity>)
+
     @Query("DELETE FROM metadata WHERE gameId = :gameId")
     suspend fun delete(gameId: String)
 
@@ -56,6 +60,9 @@ interface MetadataDao {
 
     @Upsert
     suspend fun upsertMatch(match: MetadataMatchEntity)
+
+    @Upsert
+    suspend fun upsertMatches(matches: List<MetadataMatchEntity>)
 
     @Query("UPDATE metadata_match SET igdbId = :igdbId WHERE gameId = :gameId")
     suspend fun setIgdbId(gameId: String, igdbId: Long?)

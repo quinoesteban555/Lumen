@@ -16,9 +16,52 @@ internal class PServerReadCommand private constructor(val key: SnapshotKey) {
     }
 }
 
+/**
+ * A command that mutates state (an app cgroup freeze, ADR-0021), whose text is built only from validated inputs — a
+ * package name matched to [AppFreezePolicy]'s strict pattern, or an integers-only app uid. There is no public String
+ * constructor, so no caller text ever reaches PServer.
+ */
+internal class PServerExecCommand private constructor(val text: String) {
+    companion object {
+        fun resolveCgroup(packageName: String) = PServerExecCommand(AppCgroupFreeze.resolveCommand(packageName))
+        fun taskOf(packageName: String) = PServerExecCommand(AppTaskLookup.command(packageName))
+        fun gameNativeContainer() = PServerExecCommand(GameNativeContainer.COMMAND)
+        fun freeze(uid: String, freeze: Boolean) = PServerExecCommand(AppCgroupFreeze.freezeCommand(uid, freeze))
+        fun setHomeProtection(on: Boolean) = PServerExecCommand(HomeButtonProtection.setCommand(on))
+        fun readHomeProtection() = PServerExecCommand(HomeButtonProtection.readCommand())
+        fun radio(radio: QuickRadio, on: Boolean) = PServerExecCommand(DeviceQuickSettings.radioCommand(radio, on))
+        fun readTuning() = PServerExecCommand(DeviceQuickSettings.readCommand())
+        fun readMoreTuning() = PServerExecCommand(DeviceQuickSettings.readMoreCommand())
+        fun readLastTuning() = PServerExecCommand(DeviceQuickSettings.readLastCommand())
+        fun readFourthTuning() = PServerExecCommand(DeviceQuickSettings.readFourthCommand())
+        fun readLights() = PServerExecCommand(DeviceQuickSettings.readLightsCommand())
+        fun readVitals() = PServerExecCommand(DeviceQuickSettings.vitalsCommand())
+        fun readPerf() = PServerExecCommand(DeviceQuickSettings.perfCommand())
+        fun airplaneMode(on: Boolean) = PServerExecCommand(DeviceQuickSettings.airplaneModeCommand(on))
+        fun readAirplaneMode() = PServerExecCommand(DeviceQuickSettings.AIRPLANE_MODE_READ)
+        fun batterySaver(on: Boolean) = PServerExecCommand(DeviceQuickSettings.batterySaverCommand(on))
+        fun readBatterySaver() = PServerExecCommand(DeviceQuickSettings.BATTERY_SAVER_READ)
+        fun readWifiName() = PServerExecCommand(DeviceQuickSettings.WIFI_NAME_READ)
+        fun reboot() = PServerExecCommand(DeviceQuickSettings.REBOOT_COMMAND)
+        fun shutdown() = PServerExecCommand(DeviceQuickSettings.SHUTDOWN_COMMAND)
+        fun screenshot() = PServerExecCommand(DeviceQuickSettings.SCREENSHOT_COMMAND)
+        fun odinChoice(choice: DeviceChoice, value: Int) = DeviceQuickSettings.choiceCommand(choice, value)?.let(::PServerExecCommand)
+        fun performanceMode(mode: Int) = DeviceQuickSettings.performanceModeCommand(mode)?.let(::PServerExecCommand)
+        fun refreshRate(hz: Int) = DeviceQuickSettings.refreshRateCommand(hz)?.let(::PServerExecCommand)
+        fun odinSwitch(switch: DeviceSwitch, on: Boolean) = PServerExecCommand(DeviceQuickSettings.switchCommand(switch, on))
+        fun lightBrightness(tenths: Int) = DeviceQuickSettings.lightBrightnessCommand(tenths)?.let(::PServerExecCommand)
+        fun lightFrames(frames: List<Int>, enableFirst: Boolean, disableAfter: Boolean) =
+            DeviceQuickSettings.lightFramesCommand(frames, enableFirst, disableAfter)?.let(::PServerExecCommand)
+        fun fanMode(mode: Int) = DeviceQuickSettings.fanModeCommand(mode)?.let(::PServerExecCommand)
+        fun vibration(tenths: Int) = DeviceQuickSettings.vibrationCommand(tenths)?.let(::PServerExecCommand)
+        fun grantQuickSettings(packageName: String) = DeviceQuickSettings.grantCommand(packageName)?.let(::PServerExecCommand)
+    }
+}
+
 internal interface PServerTransport {
     fun isServicePresent(): Boolean
     fun read(command: PServerReadCommand): String?
+    fun exec(command: PServerExecCommand): String?
 }
 
 /**
@@ -31,13 +74,17 @@ internal interface PServerTransport {
 internal class BinderPServerTransport : PServerTransport {
     override fun isServicePresent(): Boolean = lookup()?.isBinderAlive == true
 
-    override fun read(command: PServerReadCommand): String? {
+    override fun read(command: PServerReadCommand): String? = run(command.text)
+
+    override fun exec(command: PServerExecCommand): String? = run(command.text)
+
+    private fun run(commandText: String): String? {
         val service = lookup() ?: throw PrivilegedFailure.Unavailable("PServer service is not registered")
         val request = Parcel.obtain()
         val reply = Parcel.obtain()
         try {
             request.writeInt(2)
-            request.writeString(command.text)
+            request.writeString(commandText)
             request.writeString(CAPTURE_OUTPUT)
             if (!service.transact(TRANSACTION_RUN, request, reply, 0)) {
                 throw PrivilegedFailure.InvalidReply("PServer rejected the transaction")

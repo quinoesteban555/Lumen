@@ -42,10 +42,13 @@ class EmulatorAndEsDeTest {
             installed = mapOf("psx" to listOf(duck, retro), "ps2" to listOf("xyz.aethersx2.android"), "nes" to emptyList()),
             systemChoices = emptyMap(),
         ) { system, pkg -> picked += system to pkg }
-        val psx = items.single()
-        assertEquals(SettingsKeys.emulator("psx"), psx.key)
+        // a system with one emulator installed shows too, so every system says what plays it; one with none doesn't
+        assertEquals(listOf(SettingsKeys.emulator("psx"), SettingsKeys.emulator("ps2")), items.map { it.key })
+        assertEquals(listOf("$EMULATOR_AUTOMATIC (NetherSX2)", "NetherSX2"), items[1].options)
+        val psx = items.first()
         assertEquals("PlayStation", psx.label)
-        assertEquals(listOf(EMULATOR_AUTOMATIC, "DuckStation", "RetroArch"), psx.options)
+        // Automatic names the one it picks
+        assertEquals(listOf("$EMULATOR_AUTOMATIC (DuckStation)", "DuckStation", "RetroArch"), psx.options)
         assertEquals(0, psx.selected)
         psx.onSelect(2)
         psx.onSelect(0)

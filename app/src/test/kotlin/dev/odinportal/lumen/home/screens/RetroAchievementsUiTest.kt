@@ -157,7 +157,7 @@ class RetroAchievementsUiTest {
     }
 
     /**
-     * QA 2026-12-05 (again, on the Odin): with the focused text field holding an input session, the system brought its
+     * QA 2026-12-05 (again, on the device): with the focused text field holding an input session, the system brought its
      * keyboard up on every D-pad move onto a field, whatever showKeyboardOnFocus said, and the fake keyboard above never
      * saw it. The D-pad now focuses the frame; the text field (and an input session, the system's cue to type) only on A.
      */
@@ -198,7 +198,7 @@ class RetroAchievementsUiTest {
         start(FakeRetroAchievements(), Destination.RetroAchievementsSignIn, ime)
         val screen = compose.onRoot().fetchSemanticsNode().size.height
         fun bottom(tag: String) = compose.onNodeWithTag(tag).fetchSemanticsNode().let { it.positionInRoot.y + it.size.height }
-        // the Odin's Gboard: the username's keyboard covers the lower 52 %, the key's (with its number row) 58 %
+        // the device's Gboard: the username's keyboard covers the lower 52 %, the key's (with its number row) 58 %
         ime.heightPx = (screen * 0.58f).toInt()
         press(KeyEvent.KEYCODE_DPAD_UP)
         compose.onNodeWithTag(RetroAchievementsKeysUi.KEY_FIELD).assertIsFocused()

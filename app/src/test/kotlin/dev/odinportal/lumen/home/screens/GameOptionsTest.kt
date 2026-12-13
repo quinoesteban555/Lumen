@@ -53,10 +53,11 @@ class GameOptionsTest {
     )
 
     private var installedForPsx = listOf(DUCK, RETRO)
+    private var extraGames = emptyList<dev.odinportal.lumen.core.library.GameEntry>()
 
     private fun start(gameId: String, downloads: MediaConsent = MediaConsent.ALLOWED) {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        shell = FakeShell(games = listOf(native, pinned, steam, rom), scope = scope)
+        shell = FakeShell(games = listOf(native, pinned, steam, rom) + extraGames, scope = scope)
         shell.library.installedEmulatorsBySystem["psx"] = installedForPsx
         shell.mediaStorage.state.value = MediaDownloads(consent = downloads)
         shell.systemActions.uninstallable = setOf(native.packageName)
@@ -88,7 +89,7 @@ class GameOptionsTest {
     @Test
     fun uninstallAsksFirstThenOpensAndroidsUninstaller() {
         start(native.id)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 8)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 10)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("Uninstall Game 1?", controller.dialog?.title)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
@@ -99,7 +100,7 @@ class GameOptionsTest {
     @Test
     fun keepItLeavesTheGameInstalled() {
         start(native.id)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 8)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 10)
         press(KeyEvent.KEYCODE_BUTTON_A)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertTrue(shell.systemActions.uninstalled.isEmpty())
@@ -109,7 +110,7 @@ class GameOptionsTest {
     fun aGameAddedByHandCanBeRemovedFromTheLibrary() {
         start(pinned.id)
         compose.onNodeWithText("Uninstall").assertDoesNotExist()
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 7)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 9)
         press(KeyEvent.KEYCODE_BUTTON_A)
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -123,7 +124,7 @@ class GameOptionsTest {
         start(native.id)
         press(KeyEvent.KEYCODE_DPAD_DOWN)
         press(KeyEvent.KEYCODE_BUTTON_A) // Favourite on
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 6)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 8)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("Remove Game 1?", controller.dialog?.title)
         assertEquals("It stays installed, and Hidden games in Settings brings it back.", controller.dialog?.body)
@@ -141,7 +142,7 @@ class GameOptionsTest {
     @Test
     fun keepItLeavesTheGameInTheLibrary() {
         start(native.id)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 7)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 9)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals("Remove Game 1?", controller.dialog?.title)
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -170,7 +171,7 @@ class GameOptionsTest {
     fun metadataSourceOpensALevelWithCrumbsAndBStepsBackToTheRowThatOpenedIt() {
         start(native.id)
         compose.onNodeWithTag(GAME_OPTIONS_CRUMBS_TAG).assertTextEquals("GAME OPTIONS")
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 6) // Play, Favourite, Add to collection, Move, Rename, Hidden, Metadata source
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 7) // Play, Favourite, Add to collection, Move, Rename, Hidden, Show on home, Metadata source
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithTag(GAME_OPTIONS_CRUMBS_TAG).assertTextEquals("GAME 1")
         compose.onNodeWithText("Metadata source").assertExists()
@@ -192,7 +193,7 @@ class GameOptionsTest {
     @Test
     fun refreshScreenshotsFetchesTheGameAgain() {
         start(native.id)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 6)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 7)
         press(KeyEvent.KEYCODE_BUTTON_A)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(listOf(native.id), shell.metadata.ingestRequests.last())
@@ -226,10 +227,51 @@ class GameOptionsTest {
         assertEquals(null, shell.library.emulators.value.games[rom.id])
     }
 
+    /** Reddit, 2.0.0: one emulator for every game of a platform, set from a game's Play with…. */
+    @Test
+    fun useForAllMakesTheGamesEmulatorItsSystemsDefault() {
+        start(rom.id)
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // Play, Play with…
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.onNodeWithText("Use for all PlayStation games").assertDoesNotExist() // nothing chosen for it yet
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 2) // System default, DuckStation, RetroArch
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(RETRO, shell.library.emulators.value.games[rom.id])
+
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        compose.onNodeWithText("Use for all PlayStation games").assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(RETRO, shell.library.emulators.value.systems["psx"])
+        assertEquals("the game follows the default now", null, shell.library.emulators.value.games[rom.id])
+        compose.onNodeWithText("Use for all PlayStation games").assertDoesNotExist()
+    }
+
     @Test
     fun playWithIsOnlyForRomsWithMoreThanOneEmulator() {
         start(native.id)
         compose.onNodeWithText("Play with…").assertDoesNotExist()
+    }
+
+    /** Issue 18: a PC game pinned from Winlator plays there once Play with chose it, without asking where. */
+    @Test
+    fun playWithPicksThePcRunnerAndPlayStartsItsShortcut() {
+        val winlator = fakeGame(5).copy(
+            title = steam.title,
+            packageName = "com.winlator.cmod",
+            launchExtras = mapOf(dev.odinportal.lumen.core.library.PinnedShortcuts.EXTRA_SHORTCUT_ID to "game3"),
+        )
+        extraGames = listOf(winlator)
+        start(steam.id)
+        compose.onNodeWithText("Ask each time").assertExists()
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // Play, Play with…
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        press(KeyEvent.KEYCODE_DPAD_DOWN) // Ask each time, Winlator
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(mapOf(steam.id to "com.winlator.cmod"), shell.library.emulators.value.runners)
+
+        compose.runOnUiThread { controller.launch(steam) }
+        compose.waitForIdle()
+        assertEquals(listOf(winlator.id), shell.launcher.launched.map { it.id })
     }
 
     @Test

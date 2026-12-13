@@ -7,7 +7,7 @@ import org.junit.Test
 class StripFitTest {
     @Test
     fun wholeItemsExactlyFillTheSpaceBetweenTheMargins() {
-        // Spotlight on the Odin: 1536 su wide, 80 su margins, 448 su shots 22 apart -> three shots of 444
+        // Spotlight on the device: 1536 su wide, 80 su margins, 448 su shots 22 apart -> three shots of 444
         val width = StripFit.itemWidth(1536f - 160f, 448f, 22f)
         assertEquals(3, StripFit.count(1536f - 160f, 448f, 22f))
         assertEquals(1376f, 3 * width + 2 * 22f, 0.01f)

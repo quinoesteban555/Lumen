@@ -258,10 +258,13 @@ internal fun SpotlightContent(
     val owner = remember { Any() }
     // (drawn out of sight for Settings > Layout's preview: no trailer)
     val offstage = dev.odinportal.lumen.home.ui.LocalSnapshotRender.current
+    // the global Play trailers switch gates every layout (user, 2026-12-08)
+    val playTrailers = controller.deps.uiSettings.collectAsStateWithLifecycle().value.playTrailers
     // a new row (L2 / R2's filter) closes the playing trailer; the focused game's starts again in the new row
-    LaunchedEffect(controller, trailerGame, rowKey) {
+    LaunchedEffect(controller, trailerGame, rowKey, playTrailers) {
         if (offstage) return@LaunchedEffect
         controller.trailers.request(owner, null)
+        if (!playTrailers) return@LaunchedEffect
         snapshotFlow { trailerGame.value }.collect { game ->
             val source = game?.trailer
             controller.trailers.request(owner, if (game != null && source != null) TrailerRequest(TrailerSlot.SPOTLIGHT_CARD, game.id, source) else null)
@@ -493,6 +496,8 @@ internal fun SpotlightContent(
                                 val shifted by remember(index) { derivedStateOf { rowAnchor.value in 0 until index } }
                                 val shift = animateTileShift(shifted)
                                 val cardKey = HomeKeys.card(card.key)
+                                // the focused tile moved (the row re-sorted while a game was open): the row anchors on it again
+                                if (!offstage) LaunchedEffect(index) { if (focus.focusedKey == cardKey) focusedTileIndex.intValue = index }
                                 val drop = animateFloatAsState(if (movingKey == cardKey) 1f else 0f, motion.tween(MOVE_DROP_MILLIS), label = "moveDrop")
                                 SpotlightCardTile(
                                     modifier = Modifier
@@ -520,6 +525,9 @@ internal fun SpotlightContent(
                                 val index = cards.size + gameIndex
                                 val shifted by remember(index) { derivedStateOf { rowAnchor.value in 0 until index } }
                                 val shift = animateTileShift(shifted)
+                                // the focused tile moved (recently played re-sorted the row while a game was open): without
+                                // this the row anchors on whatever tile took its old index and the card overlaps its neighbour
+                                if (!offstage) LaunchedEffect(index) { if (focus.focusedKey == HomeKeys.tile(game.id)) focusedTileIndex.intValue = index }
                                 DisposableEffect(index, shift) {
                                     tileShifts[index] = shift
                                     onDispose { if (tileShifts[index] === shift) tileShifts.remove(index) }
@@ -578,6 +586,9 @@ internal fun SpotlightContent(
                     .graphicsLayer {
                         alpha = introInfoAlpha(intro.value)
                         translationY = introInfoRise(intro.value) * introRisePx
+                        // faded per draw, not through a layer cut to the block: a tall logo (Zelda's sword) stands
+                        // above it, and was cut off until the intro ended (user, 2026-12-10)
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
                     },
             ) {
                 // Selene's card panels: in over 300 ms after 120, gone at once; the game block hides at once under a card
@@ -608,7 +619,7 @@ internal fun SpotlightContent(
                     focus = focus,
                     onPlay = { selectedGame.value?.let { controller.launch(it.entry) } },
                     onDetails = { selectedGame.value?.let { controller.navigate(Destination.Details(it.id)) } },
-                    onClose = { controller.closeRunningGame() },
+                    onClose = { selectedGame.value?.let { controller.closeGame(it.entry) } },
                     onFavourite = { controller.setFavourite(it.entry, !it.entry.isFavourite) },
                     onAchievements = { controller.navigate(Destination.Achievements(it.id)) },
                     sourcePackage = controller.deps.sourceApps::packageName,
@@ -619,7 +630,11 @@ internal fun SpotlightContent(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(start = LumenSpacing.CONTENT_LEFT.su)
-                        .graphicsLayer { alpha = if (focusedCard.value != null) 0f else blockAlpha.value },
+                        .graphicsLayer {
+                            alpha = if (focusedCard.value != null) 0f else blockAlpha.value
+                            // no layer clipped to the block as it fades: a tall logo stands above it
+                            compositingStrategy = CompositingStrategy.ModulateAlpha
+                        },
                 )
                 if (spotlightSettings.achievements) LibraryAchievements(
                     controller,
@@ -1095,6 +1110,8 @@ private fun GameBlock(
             val logoIn = Modifier.graphicsLayer {
                 val t = ((logoClock.value - LOGO_HOLD_MILLIS) / (LOGO_IN_MILLIS - LOGO_HOLD_MILLIS)).coerceIn(0f, 1f)
                 alpha = t
+                // faded per draw, not through a layer clipped to the slot: a tall logo (Zelda's sword) stands above it
+                compositingStrategy = CompositingStrategy.ModulateAlpha
                 translationX = -scale.px(30f) * (1f - LumenEasing.CubicOut.transform(t))
                 // its top comes down while its foot stays on the buttons
                 val drop = 1f - (if (needsRoom) logoDrop() else 0f) * TRAILER_LOGO_DROP / logoHeight

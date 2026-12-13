@@ -12,4 +12,11 @@
         <item name="android:windowLayoutInDisplayCutoutMode">always</item>
         <item name="android:windowSplashScreenBackground">#FF05080F</item>
     </style>
+
+    <!-- The second screen (SecondScreenActivity): black, no wallpaper, no opening animation. -->
+    <style name="Theme.Lumen.SecondScreen" parent="Theme.Lumen">
+        <item name="android:windowShowWallpaper">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
 </resources>

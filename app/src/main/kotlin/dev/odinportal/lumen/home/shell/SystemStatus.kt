@@ -27,7 +27,7 @@ import java.util.Date
 @Immutable
 /**
  * [charging]: energy is going in (charging or full); [plugged]: a charger is connected, filling the battery or not;
- * [passthrough]: on the charger with the Odin's Charging separation on, so the charger runs the device and the battery rests.
+ * [passthrough]: on the charger with the device's Charging separation on, so the charger runs the device and the battery rests.
  */
 data class BatteryInfo(val levelPercent: Int, val charging: Boolean, val plugged: Boolean = charging, val passthrough: Boolean = false)
 
@@ -45,7 +45,7 @@ fun rememberBatteryInfo(): State<BatteryInfo?> {
         if (parsed != null && parsed != state.value) state.value = parsed
     }
     LifecycleReceiver(filter) { intent -> update(intent) }
-    // the Odin's Charging separation switch (its quick settings tile) shows at once, not at the next battery broadcast
+    // the device's Charging separation switch (its quick settings tile) shows at once, not at the next battery broadcast
     DisposableEffect(context) {
         val resolver = context.contentResolver
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -120,7 +120,7 @@ internal fun isCharging(status: Int): Boolean =
     status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
 
 /**
- * On the charger: charging or full, or simply plugged in. The Odin reports "discharging" while plugged in when its charge
+ * On the charger: charging or full, or simply plugged in. The device reports "discharging" while plugged in when its charge
  * limit holds the battery, or when the charger delivers nothing (user, 2026-12-05).
  */
 internal fun isOnCharger(status: Int, plugged: Int): Boolean = isCharging(status) || plugged != 0

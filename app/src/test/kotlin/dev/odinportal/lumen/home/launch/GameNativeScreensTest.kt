@@ -27,7 +27,7 @@ class FakeGnNode(
 }
 
 /**
- * The windows of GameNative v1.4.1 as its accessibility tree shows them (read from an Odin 3, 2026-12-06):
+ * The windows of GameNative v1.4.1 as its accessibility tree shows them (read from a device, 2026-12-06):
  * `LibraryAppScreen` (a game's page), the tab row (clickable pills in a scrolling row: "All (335)", Favorites, "Steam (335)",
  * GOG...), and `LibraryGridCard` (a clickable card straight under the scrolling grid: two image views, the title, the
  * "Installed" check when installed, "Family Shared", four stat texts, "Plays well" and "Steam"). GameNative has no

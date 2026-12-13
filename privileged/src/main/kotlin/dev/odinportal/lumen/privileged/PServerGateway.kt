@@ -49,11 +49,12 @@ internal class SharedPreferencesProbeCache(private val context: Context) : PServ
 }
 
 /**
- * Tier 1 backend through AYN's stock PServer, read-only. Probed on a background thread; only a passing
- * probe is cached per firmware fingerprint, so a failure (e.g. PServer not registered yet at boot) is
- * probed again on the next [start]. Every transact is bounded. It doesn't freeze apps (the default
- * [FreezeResult.Unavailable]): that command would carry a pid found from a package name, and PServer commands are built
- * only from fixed enums (SECURITY.md principle 7, ADR-0019).
+ * Tier 1 backend through AYN's stock PServer. Probed on a background thread; only a passing probe is cached per firmware
+ * fingerprint, so a failure (e.g. PServer not registered yet at boot) is probed again on the next [start]. Every transact
+ * is bounded. As root it can freeze a game's whole process subtree through the kernel cgroup-v2 freezer (ADR-0021,
+ * [AppCgroupFreeze]) — the only way to stop GameNative's native children — so it overrides [freezeApp]; the command never
+ * carries text derived from a package name (the name is used only to read the app's uid, which is then validated
+ * to integers before any write, SECURITY.md principle 7).
  */
 class PServerGateway internal constructor(
     private val transport: PServerTransport,
@@ -61,6 +62,7 @@ class PServerGateway internal constructor(
     private val fingerprint: String,
     private val worker: Executor,
     private val bounded: BoundedCaller,
+    private val ownPackage: String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : PrivilegedGateway {
 
@@ -70,6 +72,7 @@ class PServerGateway internal constructor(
         fingerprint = Build.FINGERPRINT,
         worker = Executors.newSingleThreadExecutor(daemonThreads("lumen-pserver-probe")),
         bounded = BoundedCaller("lumen-pserver-call", CALL_TIMEOUT_MILLIS),
+        ownPackage = context.applicationContext.packageName,
     )
 
     private val lock = Any()
@@ -91,6 +94,139 @@ class PServerGateway internal constructor(
     }
 
     override fun requestPermission() = Unit
+
+    override val freezesNativeChildren: Boolean get() = mutableState.value is PrivilegedState.Connected
+
+    override suspend fun odinHomeProtection(): Boolean? = execValue(PServerExecCommand.readHomeProtection())
+
+    override suspend fun setHomeButtonProtection(on: Boolean): Boolean? = execValue(PServerExecCommand.setHomeProtection(on))
+
+    override suspend fun setRadio(radio: QuickRadio, on: Boolean): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.radio(radio, on)))
+
+    override suspend fun deviceTuning(): DeviceTuningValues? {
+        val first = execRaw(PServerExecCommand.readTuning())?.trim() ?: return null
+        // the second half missing (an older reply): the first four values still stand
+        // (and never joined as the text "null": with the last read's four values that reads as the nine-value form)
+        val more = execRaw(PServerExecCommand.readMoreTuning())?.trim() ?: return DeviceQuickSettings.parse(first)
+        val last = execRaw(PServerExecCommand.readLastTuning())?.trim() ?: return DeviceQuickSettings.parse("$first $more") ?: DeviceQuickSettings.parse(first)
+        val fourth = execRaw(PServerExecCommand.readFourthTuning())?.trim()
+        return fourth?.let { DeviceQuickSettings.parse("$first $more $last $it") }
+            ?: DeviceQuickSettings.parse("$first $more $last")
+            ?: DeviceQuickSettings.parse("$first $more")
+            ?: DeviceQuickSettings.parse(first)
+    }
+
+    override suspend fun setPerformanceMode(mode: Int): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.performanceMode(mode)))
+
+    override suspend fun setRefreshRate(hz: Int): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.refreshRate(hz)))
+
+    override suspend fun setDeviceSwitch(switch: DeviceSwitch, on: Boolean): Boolean =
+        DeviceQuickSettings.ok(execRaw(PServerExecCommand.odinSwitch(switch, on)))
+
+    override suspend fun setLightBrightness(tenths: Int): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.lightBrightness(tenths)))
+
+    override suspend fun stickLights(): DeviceTuningValues? = DeviceQuickSettings.parseLights(execRaw(PServerExecCommand.readLights()))
+
+    override suspend fun playStickLightFrames(frames: IntArray, enableFirst: Boolean, disableAfter: Boolean): Boolean =
+        DeviceQuickSettings.ok(execRaw(PServerExecCommand.lightFrames(frames.toList(), enableFirst, disableAfter)))
+
+    override suspend fun setDeviceChoice(choice: DeviceChoice, value: Int): Boolean =
+        DeviceQuickSettings.ok(execRaw(PServerExecCommand.odinChoice(choice, value)))
+
+    override suspend fun deviceVitals(): DeviceVitals? = DeviceQuickSettings.parseVitals(execRaw(PServerExecCommand.readVitals()))
+
+    override suspend fun perfSample(): PerfSample? = DeviceQuickSettings.parsePerf(execRaw(PServerExecCommand.readPerf()))
+
+    override suspend fun setAirplaneMode(on: Boolean): Boolean =
+        DeviceQuickSettings.parseFlag(execRaw(PServerExecCommand.airplaneMode(on))) == on
+
+    override suspend fun airplaneMode(): Boolean? = DeviceQuickSettings.parseFlag(execRaw(PServerExecCommand.readAirplaneMode()))
+
+    override suspend fun setBatterySaver(on: Boolean): Boolean =
+        DeviceQuickSettings.parseFlag(execRaw(PServerExecCommand.batterySaver(on))) == on
+
+    override suspend fun batterySaver(): Boolean? = DeviceQuickSettings.parseFlag(execRaw(PServerExecCommand.readBatterySaver()))
+
+    override suspend fun wifiNetworkName(): String? = DeviceQuickSettings.parseWifiName(execRaw(PServerExecCommand.readWifiName()))
+
+    override suspend fun reboot(): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.reboot()))
+
+    override suspend fun shutdown(): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.shutdown()))
+
+    override suspend fun takeScreenshot(): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.screenshot()))
+
+    override suspend fun setFanMode(mode: Int): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.fanMode(mode)))
+
+    override suspend fun setVibration(tenths: Int): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.vibration(tenths)))
+
+    override suspend fun grantQuickSettings(): Boolean = DeviceQuickSettings.ok(execRaw(PServerExecCommand.grantQuickSettings(ownPackage)))
+
+    /** The command's first line of output; null without a connection, on a failure, or for a refused value. */
+    private suspend fun execRaw(command: PServerExecCommand?): String? {
+        if (command == null || mutableState.value !is PrivilegedState.Connected) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                bounded.call { transport.exec(command) }
+            } catch (failure: PrivilegedFailure) {
+                null
+            }
+        }
+    }
+
+    private suspend fun execValue(command: PServerExecCommand): Boolean? {
+        if (mutableState.value !is PrivilegedState.Connected) return null
+        return withContext(Dispatchers.IO) {
+            try {
+                HomeButtonProtection.parse(bounded.call { transport.exec(command) })
+            } catch (failure: PrivilegedFailure) {
+                null
+            }
+        }
+    }
+
+    override suspend fun freezeApp(packageName: String): FreezeResult = cgroupFreeze(packageName, freeze = true)
+
+    override suspend fun unfreezeApp(packageName: String): FreezeResult = cgroupFreeze(packageName, freeze = false)
+
+    /** The package's task, read as root ([AppTaskLookup]); null without a connection or when it has none. */
+    override suspend fun taskIdOf(packageName: String): Int? {
+        if (!AppFreezePolicy.isValidPackageName(packageName)) return null
+        return AppTaskLookup.parse(execRaw(PServerExecCommand.taskOf(packageName)))
+    }
+
+    /** GameNative's open game's container, read as root ([GameNativeContainer]); null without a connection. */
+    override suspend fun gameNativeContainer(): String? = GameNativeContainer.parse(execRaw(PServerExecCommand.gameNativeContainer()))
+
+    /**
+     * Freezes or thaws the package's whole process subtree through the cgroup freezer. The name is validated and used only
+     * to read the app's uid; the uid is validated to integers before the write (ADR-0021, [AppCgroupFreeze]).
+     */
+    private suspend fun cgroupFreeze(packageName: String, freeze: Boolean): FreezeResult {
+        val allowed = if (freeze) AppFreezePolicy.mayFreeze(packageName, ownPackage) else AppFreezePolicy.mayUnfreeze(packageName, ownPackage)
+        if (!allowed) return FreezeResult.Refused
+        val (callGeneration, currentState) = synchronized(lock) { generation to mutableState.value }
+        if (currentState !is PrivilegedState.Connected) return FreezeResult.Unavailable(currentState)
+        return withContext(Dispatchers.IO) {
+            try {
+                val uid = bounded.call { transport.exec(PServerExecCommand.resolveCgroup(packageName)) }?.trim().orEmpty()
+                if (uid.isEmpty()) return@withContext FreezeResult.NotRunning
+                if (!AppCgroupFreeze.isValidUid(uid)) return@withContext FreezeResult.Failed("unexpected uid")
+                val reply = bounded.call { transport.exec(PServerExecCommand.freeze(uid, freeze)) }
+                when {
+                    AppCgroupFreeze.notRunning(reply) -> FreezeResult.NotRunning
+                    AppCgroupFreeze.tookEffect(reply, freeze) -> FreezeResult.Done(1)
+                    else -> FreezeResult.Failed("cgroup.freeze did not take")
+                }
+            } catch (failure: PrivilegedFailure) {
+                if (failure is PrivilegedFailure.TimedOut || failure is PrivilegedFailure.StillHung) {
+                    synchronized(lock) {
+                        if (callGeneration == generation) mutableState.value = PrivilegedState.Failed("PServer freeze hung: ${failure.message}")
+                    }
+                }
+                FreezeResult.Failed(failure.message ?: "PServer freeze failed")
+            }
+        }
+    }
 
     override suspend fun readSnapshot(): DeviceSnapshot? =
         (readSnapshotResult() as? SnapshotResult.Success)?.snapshot

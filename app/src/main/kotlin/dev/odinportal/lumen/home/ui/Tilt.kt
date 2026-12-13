@@ -22,11 +22,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /*
  * Tilt parallax (user, 2026-12-07: "when i move my odin around physically it reacts to it"): the background art shifts as
- * the Odin is tilted, like a view through a window. The motion sensor is listened to only while Lumen is in front and
+ * the device is tilted, like a view through a window. The motion sensor is listened to only while Lumen is in front and
  * Settings > Theme and Display > Parallax is on (off with Reduce motion and Battery saver too).
  */
 
-/** How far the Odin is tilted from how it is usually held, -1 to 1 each way; read while drawing. */
+/** How far the device is tilted from how it is usually held, -1 to 1 each way; read while drawing. */
 @Stable
 class TiltState {
     /** Left (-1) to right (1). */
@@ -42,7 +42,7 @@ class TiltState {
 val LocalTilt = staticCompositionLocalOf { TiltState() }
 
 /**
- * Follows the tilt from [baseline], the way the Odin is held lately (it follows slowly, so a new way of holding it
+ * Follows the tilt from [baseline], the way the device is held lately (it follows slowly, so a new way of holding it
  * settles back to centre). Angles in radians; the result is -1 to 1, full at [TILT_FULL_RADIANS].
  */
 internal class TiltFilter {
@@ -96,7 +96,7 @@ fun rememberTilt(enabled: Boolean): TiltState {
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
                 SensorManager.getRotationMatrixFromVector(matrix, event.values)
-                // the screen's own axes, whichever way the Odin is turned
+                // the screen's own axes, whichever way the device is turned
                 @Suppress("DEPRECATION")
                 val rotation = (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
                 val (ax, ay) = when (rotation) {
@@ -153,7 +153,7 @@ internal const val TILT_FULL_RADIANS = 0.35f
 /** A turn this big from the reference is a new grip: measured from there on. */
 internal const val TILT_REGRIP_RADIANS = 0.9f
 
-/** How fast the centre follows a new way of holding the Odin, per reading (about 3 s at the game rate). */
+/** How fast the centre follows a new way of holding the device, per reading (about 3 s at the game rate). */
 internal const val TILT_RECENTRE = 0.006f
 
 /** How much of each reading is taken (the rest is the last value). */

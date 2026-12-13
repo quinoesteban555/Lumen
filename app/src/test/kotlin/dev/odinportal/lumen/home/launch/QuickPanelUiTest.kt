@@ -1,13 +1,12 @@
 package dev.odinportal.lumen.home.launch
 
-import androidx.compose.ui.test.swipe
-import androidx.compose.ui.test.performTouchInput
-import androidx.compose.ui.test.click
-import androidx.compose.ui.geometry.Offset
 import android.app.Application
 import android.view.KeyEvent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -15,9 +14,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import dev.odinportal.lumen.core.settings.UiSettings
 import dev.odinportal.lumen.home.input.InputRouter
 import dev.odinportal.lumen.home.shell.BatteryInfo
+import dev.odinportal.lumen.home.shell.SwitchTarget
 import dev.odinportal.lumen.home.theme.LumenTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +28,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -45,13 +49,15 @@ class QuickPanelUiTest {
     private lateinit var state: QuickPanelState
     private lateinit var router: InputRouter
 
-    private fun start(battery: BatteryInfo? = BatteryInfo(53, charging = false)) {
-        state = QuickPanelState(controls, actions, "Hades")
+    /** The panel as it opens on [initial]'s page; [onRail] false goes into the page first (as a tap on its icon). */
+    private fun start(battery: BatteryInfo? = BatteryInfo(53, charging = false), initial: QuickItem? = null, onRail: Boolean = false, motion: Boolean = false) {
+        state = QuickPanelState(controls, actions, "Hades", initial)
+        if (!onRail) state.tapTab(state.tab)
         router = InputRouter(scope, swapConfirmBack = { false })
         router.sink = dev.odinportal.lumen.home.input.InputSink { action, repeat -> state.onAction(action, repeat) }
         compose.setContent {
-            LumenTheme(settings = UiSettings(reducedMotion = true), reducedMotion = true) {
-                QuickPanel(state, battery, "2:38 PM")
+            LumenTheme(settings = UiSettings(reducedMotion = !motion), reducedMotion = !motion) {
+                QuickPanel(state, battery)
             }
         }
         compose.waitForIdle()
@@ -82,72 +88,13 @@ class QuickPanelUiTest {
         }
     }
 
-    @Test
-    fun itShowsTheGameTheStatusAndOnlyTheRealControls() {
-        start()
-        compose.onNodeWithText("Hades").assertExists()
-        compose.onNodeWithText("53%").assertExists()
-        compose.onNodeWithText("2:38 PM").assertExists()
-        compose.onNodeWithText("Brightness").assertExists()
-        compose.onNodeWithText("50%").assertExists()
-        compose.onNodeWithText("Volume").assertExists()
-        compose.onNodeWithText("40%").assertExists()
-        // no performance app installed: no performance row, and nothing PULSE owns is offered
-        compose.onNodeWithText("Performance").assertDoesNotExist()
-        compose.onNodeWithText("Refresh rate").assertDoesNotExist()
-        compose.onNodeWithText("Night light").assertDoesNotExist()
-        assertFocused(QuickItem.BRIGHTNESS)
-    }
-
-    @Test
-    fun theDpadWalksEveryRowAndTheFocusedRowScrollsIntoView() {
-        controls.installedTuner = Tuner.PULSE
-        start()
-        assertFocused(QuickItem.BRIGHTNESS)
-        press(KeyEvent.KEYCODE_DPAD_UP, 2)
-        assertFocused(QuickItem.HOME)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        assertFocused(QuickItem.SCREENSHOT)
-        val order = listOf(
-            QuickItem.VOLUME, QuickItem.BRIGHTNESS, QuickItem.AUTO_BRIGHTNESS, QuickItem.DO_NOT_DISTURB, QuickItem.WIFI,
-            QuickItem.BLUETOOTH, QuickItem.NOTIFICATIONS, QuickItem.PERFORMANCE, QuickItem.CLOSE_GAME,
-        )
-        for (item in order) {
-            press(KeyEvent.KEYCODE_DPAD_DOWN)
-            assertFocused(item)
-            assertInView(item)
+    private fun assertShows(page: QuickTab) {
+        compose.onNodeWithTag(tabTagOf(page)).assertIsSelected()
+        for (other in QuickTab.entries - page) {
+            if (compose.onAllNodesWithTag(tabTagOf(other)).fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithTag(tabTagOf(other)).assertIsNotSelected()
+            }
         }
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-        assertFocused(QuickItem.CLOSE_GAME)
-        press(KeyEvent.KEYCODE_DPAD_UP, order.size)
-        assertFocused(QuickItem.HOME)
-        assertInView(QuickItem.HOME)
-    }
-
-    @Test
-    fun noHintBarAndTheRowsUseThePanelDownToItsBottomPadding() {
-        // the owner, 2026-12-06: the panel shows no button hints; B, Home and the rows work as before
-        start()
-        for (hint in listOf("Close", "Adjust", "Take", "Cancel")) compose.onNodeWithText(hint).assertDoesNotExist()
-        val perSu = compose.onRoot().fetchSemanticsNode().size.height / 1080f
-        val panel = compose.onNodeWithTag(PANEL_TAG, useUnmergedTree = true).fetchSemanticsNode()
-        val area = compose.onNodeWithTag(SCROLL_TAG, useUnmergedTree = true).fetchSemanticsNode()
-        val gap = (panel.positionInRoot.y + panel.size.height) - (area.positionInRoot.y + area.size.height)
-        assertTrue("the rows end ${gap / perSu} su above the panel's bottom", gap >= 0f && gap <= 40f * perSu)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 10)
-        assertFocused(QuickItem.CLOSE_GAME)
-        assertInView(QuickItem.CLOSE_GAME)
-        press(KeyEvent.KEYCODE_BUTTON_B)
-        assertEquals(listOf("close"), actions.calls)
-    }
-
-    private fun assertTagInView(tag: String) {
-        val area = compose.onNodeWithTag(SCROLL_TAG, useUnmergedTree = true).fetchSemanticsNode()
-        val node = compose.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
-        val top = node.positionInRoot.y
-        val bottom = top + node.size.height
-        val areaBottom = area.positionInRoot.y + area.size.height
-        assertTrue("$tag at $top..$bottom, area ${area.positionInRoot.y}..$areaBottom", top >= area.positionInRoot.y - 1f && bottom <= areaBottom + 1f)
     }
 
     /** [item]'s whole box is drawn inside the panel's scrolling area (real bounds: position and size, not clipped bounds). */
@@ -159,6 +106,92 @@ class QuickPanelUiTest {
         val top = node.positionInRoot.y
         val bottom = top + node.size.height
         assertTrue("$item at $top..$bottom, area $areaTop..$areaBottom", top >= areaTop - 1f && bottom <= areaBottom + 1f)
+    }
+
+    @Test
+    fun itShowsTheGameAndOnlyTheRealControls() {
+        start()
+        compose.onNodeWithText("Hades").assertExists()
+        // no status bar: the battery is on the Performance page only
+        compose.onNodeWithText("53%").assertDoesNotExist()
+        // Display is a section of Settings now
+        compose.onNodeWithText("Brightness").assertExists()
+        compose.onNodeWithText("DISPLAY").assertExists()
+        compose.onNodeWithText("Volume").assertExists()
+        compose.onNodeWithText("40%").assertExists()
+        compose.onNodeWithText("Interface sounds").assertDoesNotExist()
+        compose.onNodeWithText("SOUND").assertExists()
+        // no root: no Wi-Fi or Bluetooth row, no Performance page; nothing removed comes back
+        compose.onNodeWithTag(tagOf(QuickItem.WIFI)).assertDoesNotExist()
+        compose.onNodeWithTag(tagOf(QuickItem.BLUETOOTH)).assertDoesNotExist()
+        compose.onNodeWithText("CONNECTIONS").assertDoesNotExist()
+        compose.onNodeWithTag(tabTagOf(QuickTab.PERFORMANCE)).assertDoesNotExist()
+        // Screenshot only with root
+        for (gone in listOf("Home", "Screenshot", "Close game", "Notifications")) compose.onNodeWithText(gone).assertDoesNotExist()
+        assertShows(QuickTab.SETTINGS)
+        compose.onNodeWithTag(tabTagOf(QuickTab.BATTERY)).assertExists()
+        assertFocused(QuickItem.VOLUME)
+    }
+
+    @Test
+    fun itOpensOnTheIconsAndBGoesBackOutBeforeClosing() {
+        start(onRail = true)
+        assertTrue(state.railFocused)
+        // no row looks focused while the icons have it
+        compose.onNodeWithTag(tagOf(QuickItem.VOLUME)).assertIsNotSelected()
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 2)
+        assertShows(QuickTab.NOTIFICATIONS)
+        compose.onNodeWithText("Do Not Disturb").assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertFocused(QuickItem.DO_NOT_DISTURB)
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertTrue(state.railFocused)
+        assertEquals(emptyList<String>(), actions.calls)
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertEquals(listOf("close"), actions.calls)
+    }
+
+    @Test
+    fun theDpadWalksEveryRowAndTheFocusedRowScrollsIntoView() {
+        controls.root = true
+        actions.games = listOf(SwitchTarget("g1", "Zelda"))
+        start()
+        assertFocused(QuickItem.VOLUME)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertFocused(QuickItem.SWITCH_GAME)
+        val order = listOf(
+            QuickItem.VOLUME, QuickItem.BRIGHTNESS, QuickItem.AUTO_BRIGHTNESS, QuickItem.AUTO_ROTATE, QuickItem.WIFI, QuickItem.BLUETOOTH,
+            QuickItem.SCREENSHOT,
+        )
+        for (item in order) {
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertFocused(item)
+            assertInView(item)
+        }
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertFocused(QuickItem.SCREENSHOT)
+        press(KeyEvent.KEYCODE_DPAD_UP, order.size)
+        assertFocused(QuickItem.SWITCH_GAME)
+        assertInView(QuickItem.SWITCH_GAME)
+    }
+
+    @Test
+    fun noHintBarAndTheRowsUseThePanelDownToItsBottomPadding() {
+        // the owner, 2026-12-06: the panel shows no button hints; B and the rows work as before. Rows enough to scroll.
+        controls.root = true
+        actions.games = listOf(SwitchTarget("g1", "Zelda"))
+        start()
+        for (hint in listOf("Close", "Adjust", "Take", "Cancel")) compose.onNodeWithText(hint).assertDoesNotExist()
+        val perSu = compose.onRoot().fetchSemanticsNode().size.height / 1080f
+        val panel = compose.onNodeWithTag(PANEL_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        val area = compose.onNodeWithTag(SCROLL_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        val gap = (panel.positionInRoot.y + panel.size.height) - (area.positionInRoot.y + area.size.height)
+        assertTrue("the rows end ${gap / perSu} su above the panel's bottom", gap >= 0f && gap <= 40f * perSu)
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 12)
+        assertFocused(QuickItem.SCREENSHOT)
+        assertInView(QuickItem.SCREENSHOT)
+        press(KeyEvent.KEYCODE_BUTTON_B, times = 2)
+        assertEquals(listOf("close"), actions.calls)
     }
 
     @Test
@@ -177,8 +210,7 @@ class QuickPanelUiTest {
     @Test
     fun theTogglesSwitchAndAskWhenNotAllowed() {
         controls.dndAllowed = false
-        start()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        start(initial = QuickItem.AUTO_BRIGHTNESS)
         assertFocused(QuickItem.AUTO_BRIGHTNESS)
         press(KeyEvent.KEYCODE_BUTTON_A)
         // automatic now: the slider goes, the switch keeps the focus
@@ -187,7 +219,8 @@ class QuickPanelUiTest {
         assertTrue(state.autoBrightness)
         press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithText("Brightness").assertExists()
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        // Do Not Disturb is on Notifications, two pages on
+        press(KeyEvent.KEYCODE_BUTTON_R1, times = 2)
         assertFocused(QuickItem.DO_NOT_DISTURB)
         compose.onNodeWithText("Lets Lumen turn Do Not Disturb on and off.").assertExists()
         press(KeyEvent.KEYCODE_BUTTON_A)
@@ -196,37 +229,30 @@ class QuickPanelUiTest {
     }
 
     @Test
-    fun wifiAndBluetoothShowTheirStatus() {
+    fun withRootWifiAndBluetoothShowTheirStatusAndASwitchesThem() {
+        controls.root = true
         controls.bluetoothNow = BluetoothStatus(on = true, audioDevice = "WH-1000XM5")
         start()
+        compose.onNodeWithText("CONNECTIONS").assertExists()
+        compose.onNodeWithText("Wi-Fi · Connected").assertExists()
+        compose.onNodeWithText("Bluetooth · WH-1000XM5").assertExists()
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 4)
+        assertFocused(QuickItem.WIFI)
+        press(KeyEvent.KEYCODE_BUTTON_A)
         compose.onNodeWithText("Wi-Fi").assertExists()
-        compose.onNodeWithText("Connected").assertExists()
-        compose.onNodeWithText("WH-1000XM5").assertExists()
         compose.runOnUiThread {
-            controls.wifiNow = WifiStatus.OFF
             controls.bluetoothNow = BluetoothStatus(on = false)
             state.refresh()
         }
         compose.waitForIdle()
-        assertEquals(2, compose.onAllNodesWithText("Off").fetchSemanticsNodes().size)
-    }
-
-    @Test
-    fun aOnScreenshotAndNotificationsHandsThemToTheService() {
-        start()
-        press(KeyEvent.KEYCODE_DPAD_UP, 2)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        assertFocused(QuickItem.SCREENSHOT)
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 7)
-        assertFocused(QuickItem.NOTIFICATIONS)
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(listOf("screenshot", "notifications"), actions.calls)
+        compose.onNodeWithText("Bluetooth").assertExists()
+        assertEquals(listOf("wifi off"), controls.calls)
+        assertEquals(emptyList<String>(), actions.calls)
     }
 
     @Test
     fun rightOnBrightnessRaisesItAndKeepsFocus() {
-        start()
+        start(initial = QuickItem.BRIGHTNESS)
         press(KeyEvent.KEYCODE_DPAD_RIGHT, 2)
         compose.onNodeWithText("60%").assertExists()
         assertFocused(QuickItem.BRIGHTNESS)
@@ -234,29 +260,12 @@ class QuickPanelUiTest {
     }
 
     @Test
-    fun closeGameAsksThenClosesAndBTakesItBack() {
-        start()
-        press(KeyEvent.KEYCODE_DPAD_DOWN, 10)
-        assertFocused(QuickItem.CLOSE_GAME)
-        press(KeyEvent.KEYCODE_BUTTON_A)
-        compose.onNodeWithText("Close game?").assertExists()
-        compose.onNodeWithText("Unsaved progress is lost.").assertExists()
-        // the only cue for the second A now the hints are gone: drawn whole in the scrolling area
-        compose.waitForIdle()
-        assertTagInView(CLOSE_WARNING_TAG)
-        press(KeyEvent.KEYCODE_BUTTON_B)
-        compose.onNodeWithText("Unsaved progress is lost.").assertDoesNotExist()
-        assertEquals(emptyList<String>(), actions.calls)
-        press(KeyEvent.KEYCODE_BUTTON_A, 2)
-        assertEquals(listOf("closeGame"), actions.calls)
-    }
-
-    @Test
     fun brightnessNotAllowedSaysWhyAndAOpensAndroidsPage() {
         controls.brightnessAllowed = false
-        start()
+        start(initial = QuickItem.BRIGHTNESS)
         assertTrue(compose.onAllNodesWithText("Allow").fetchSemanticsNodes().isNotEmpty())
-        compose.onNodeWithText("Lets Lumen change the screen brightness.").assertExists()
+        // on both rows it holds back, focused or not
+        assertEquals(2, compose.onAllNodesWithText("Lets Lumen change the screen brightness.").fetchSemanticsNodes().size)
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(listOf("access"), controls.calls)
         assertEquals(listOf("close"), actions.calls)
@@ -270,22 +279,339 @@ class QuickPanelUiTest {
         compose.waitForIdle()
         assertFocused(QuickItem.VOLUME)
         compose.onNodeWithText("Muted").assertExists()
+        // B out to the icons, B again closes
+        press(KeyEvent.KEYCODE_BUTTON_B)
+        assertEquals(emptyList<String>(), actions.calls)
         press(KeyEvent.KEYCODE_BUTTON_B)
         assertEquals(listOf("close"), actions.calls)
     }
 
     @Test
     fun theSlidersFollowTheFinger() {
-        start()
+        start(initial = QuickItem.BRIGHTNESS)
         compose.onNodeWithTag(sliderTagOf(QuickItem.BRIGHTNESS), useUnmergedTree = true).performTouchInput {
             swipe(Offset(width * 0.5f, centerY), Offset(width - 1f, centerY), durationMillis = 300)
         }
         compose.waitForIdle()
         assertEquals(100, controls.brightness)
         assertFocused(QuickItem.BRIGHTNESS)
+        compose.onNodeWithTag(tabTagOf(QuickTab.SETTINGS)).performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag(sliderTagOf(QuickItem.VOLUME), useUnmergedTree = true).performTouchInput { click(Offset(1f, centerY)) }
         compose.waitForIdle()
         assertEquals(0, controls.step)
         assertFocused(QuickItem.VOLUME)
+    }
+
+    @Test
+    fun theSwitchCardGoesThroughTheKeptGamesAndASwitches() {
+        actions.games = listOf(SwitchTarget("g1", "Zelda"), SwitchTarget("g2", "Genshin Impact"))
+        start()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertFocused(QuickItem.SWITCH_GAME)
+        compose.onNodeWithTag(SWITCH_TITLE_TAG, useUnmergedTree = true).assertTextEquals("‹  Zelda  ›")
+        compose.onNodeWithText("1 / 2").assertExists()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag(SWITCH_TITLE_TAG, useUnmergedTree = true).assertTextEquals("‹  Genshin Impact  ›")
+        compose.onNodeWithText("2 / 2").assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf("switch g2"), actions.calls)
+    }
+
+    // Pages
+
+    @Test
+    fun theShouldersAndTheIconColumnSwitchPages() {
+        controls.withDeviceRoot()
+        start()
+        assertShows(QuickTab.SETTINGS)
+        compose.onNodeWithTag(BATTERY_TAG, useUnmergedTree = true).assertDoesNotExist()
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        assertShows(QuickTab.PERFORMANCE)
+        compose.onNodeWithTag(BATTERY_TAG, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("Performance mode").assertExists()
+        compose.onNodeWithText("Fan").assertExists()
+        compose.onNodeWithText("Vibration").assertDoesNotExist()
+        compose.onNodeWithTag(tagOf(QuickItem.VOLUME)).assertDoesNotExist()
+        assertFocused(QuickItem.PERFORMANCE_MODE)
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        assertShows(QuickTab.BATTERY)
+        compose.onNodeWithTag(BATTERY_TAG, useUnmergedTree = true).assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        assertShows(QuickTab.NOTIFICATIONS)
+        compose.onNodeWithText("Do Not Disturb").assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        assertShows(QuickTab.POWER)
+        compose.onNodeWithText("Sleep").assertExists()
+        press(KeyEvent.KEYCODE_BUTTON_L1, times = 4)
+        assertShows(QuickTab.SETTINGS)
+        assertFocused(QuickItem.VOLUME)
+
+        // Right on a plain row: the icon column; Down there is the next page, Left back to its rows
+        press(KeyEvent.KEYCODE_DPAD_DOWN, 3)
+        assertFocused(QuickItem.AUTO_ROTATE)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertFalse(state.railFocused)
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        assertTrue(state.railFocused)
+        // no row looks focused while the column has it
+        compose.onNodeWithTag(tagOf(QuickItem.AUTO_ROTATE)).assertIsNotSelected()
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertShows(QuickTab.PERFORMANCE)
+        press(KeyEvent.KEYCODE_DPAD_LEFT)
+        assertFalse(state.railFocused)
+        assertFocused(QuickItem.PERFORMANCE_MODE)
+    }
+
+    @Test
+    fun aTapOnAPageIconShowsIt() {
+        controls.withDeviceRoot()
+        start()
+        compose.onNodeWithTag(tabTagOf(QuickTab.PERFORMANCE)).performClick()
+        compose.waitForIdle()
+        assertShows(QuickTab.PERFORMANCE)
+        assertFocused(QuickItem.PERFORMANCE_MODE)
+        compose.onNodeWithTag(tabTagOf(QuickTab.SETTINGS)).performClick()
+        compose.waitForIdle()
+        assertShows(QuickTab.SETTINGS)
+    }
+
+    @Test
+    fun theTuningRowsLightTheSettingInForceAndTakeTapsAndTheDpad() {
+        controls.withDeviceRoot()
+        start()
+        press(KeyEvent.KEYCODE_BUTTON_R1)
+        compose.onNodeWithTag(choiceTagOf(QuickItem.PERFORMANCE_MODE, 0)).assertIsSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.PERFORMANCE_MODE, 1)).assertIsNotSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.FAN, 4)).assertIsSelected()
+        press(KeyEvent.KEYCODE_DPAD_RIGHT)
+        compose.onNodeWithTag(choiceTagOf(QuickItem.PERFORMANCE_MODE, 1)).assertIsSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.PERFORMANCE_MODE, 0)).assertIsNotSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.FAN, 5)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.FAN, 5)).assertIsSelected()
+        assertFocused(QuickItem.FAN)
+        // Vibration is in Settings' Controller section
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        compose.onNodeWithTag(sliderTagOf(QuickItem.VIBRATION), useUnmergedTree = true).performScrollTo().performTouchInput { click(Offset(width - 1f, centerY)) }
+        compose.waitForIdle()
+        assertFocused(QuickItem.VIBRATION)
+        compose.onNodeWithText("100%").assertExists()
+        assertEquals(listOf("performance 1", "fan 5", "vibration 10"), controls.calls)
+    }
+
+    @Test
+    fun thePageIconsRunDownThePanelsRightSide() {
+        controls.withDeviceRoot()
+        start()
+        val panel = compose.onNodeWithTag(PANEL_TAG).fetchSemanticsNode()
+        val rows = compose.onNodeWithTag(SCROLL_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        val icon = compose.onNodeWithTag(tabTagOf(QuickTab.PERFORMANCE)).fetchSemanticsNode()
+        // docked at the left edge
+        assertEquals(0f, panel.positionInRoot.x, 0.5f)
+        // the icons right of the rows, inside the panel
+        assertTrue(icon.positionInRoot.x >= rows.positionInRoot.x + rows.size.width - 1f)
+        assertTrue(icon.positionInRoot.x + icon.size.width <= panel.positionInRoot.x + panel.size.width + 1f)
+    }
+
+    @Test
+    fun theDevicesSwitchesShowAndStickLightsOffHidesTheirBrightness() {
+        controls.withDeviceRoot(
+            DeviceTuning(performanceMode = 0, fanMode = 4, vibration = 6, stickLights = true, lightBrightness = 4, bypassCharging = false, chargeLimit = false, nightLight = true),
+        )
+        start(initial = QuickItem.NIGHT_LIGHT)
+        compose.onNodeWithText("Night Light").assertExists()
+        compose.onNodeWithTag(tabTagOf(QuickTab.BATTERY)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("BATTERY").assertExists()
+        compose.onNodeWithText("Stop charging at 80%").assertExists()
+        compose.onNodeWithTag(tabTagOf(QuickTab.SETTINGS)).performClick()
+        compose.waitForIdle()
+        // the lights are a section of Settings, headed once
+        compose.onAllNodesWithText("LIGHTS").fetchSemanticsNodes().single()
+        compose.onNodeWithText("Stick lights").assertExists()
+        compose.onNodeWithText("Light brightness").assertExists()
+        compose.onNodeWithTag(tagOf(QuickItem.STICK_LIGHTS)).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertFocused(QuickItem.STICK_LIGHTS)
+        compose.onNodeWithTag(tagOf(QuickItem.LIGHT_BRIGHTNESS)).assertDoesNotExist()
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        compose.onNodeWithTag(tagOf(QuickItem.LIGHT_BRIGHTNESS)).assertExists()
+        assertEquals(listOf("switch STICK_LIGHTS false", "switch STICK_LIGHTS true"), controls.calls)
+    }
+
+    @Test
+    fun theControllerAndLightRowsShowAndTakeTaps() {
+        controls.withDeviceRoot(
+            DeviceTuning(
+                performanceMode = 0, fanMode = 4, vibration = 6, stickLights = true, lightBrightness = 4, bypassCharging = false,
+                controllerLayout = 1, triggerMode = 2, gamepadMouse = false, lightColor = null,
+            ),
+        )
+        // the controller and lights rows are sections of Settings
+        start()
+        compose.onNodeWithText("Button layout").assertExists()
+        compose.onNodeWithText("Triggers").assertExists()
+        compose.onNodeWithText("Controller as mouse").assertExists()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.CONTROLLER_LAYOUT, 1)).assertIsSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.TRIGGERS, 2)).assertIsSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.TRIGGERS, 0)).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.TRIGGERS, 0)).assertIsSelected()
+        compose.onNodeWithTag(tagOf(QuickItem.GAMEPAD_MOUSE)).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("choice TRIGGER_MODE 0", "switch GAMEPAD_MOUSE true"), controls.calls)
+        controls.calls.clear()
+
+        compose.onNodeWithText("Light colour").assertExists()
+        // a colour set elsewhere: named Custom, no swatch lit
+        compose.onNodeWithText("Custom").assertExists()
+        for (choice in LIGHT_COLORS) compose.onNodeWithTag(choiceTagOf(QuickItem.LIGHT_COLOR, choice.value)).assertIsNotSelected()
+
+        compose.onNodeWithTag(choiceTagOf(QuickItem.LIGHT_COLOR, 2)).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertFocused(QuickItem.LIGHT_COLOR)
+        compose.onNodeWithTag(choiceTagOf(QuickItem.LIGHT_COLOR, 2)).assertIsSelected()
+        compose.onNodeWithText("Red").assertExists()
+        assertEquals(listOf("choice LIGHT_COLOR 2"), controls.calls)
+
+        // the lights off take their colour's row with them
+        compose.onNodeWithTag(tagOf(QuickItem.STICK_LIGHTS)).performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(tagOf(QuickItem.LIGHT_COLOR)).assertDoesNotExist()
+    }
+
+    @Test
+    fun aRowsReasonShowsWithoutItsFocus() {
+        controls.withDeviceRoot(DeviceTuning(performanceMode = 0, bypassCharging = false, chargeLimit = false))
+        start()
+        press(KeyEvent.KEYCODE_BUTTON_R1, times = 2)
+        press(KeyEvent.KEYCODE_DPAD_DOWN)
+        assertFocused(QuickItem.CHARGE_LIMIT)
+        compose.onNodeWithText("Plugged in, it runs from the charger and leaves the battery alone.").assertExists()
+    }
+
+    @Test
+    fun performanceShowsTheBatteryAndTheTimeLeftOrThatItIsCharging() {
+        controls.withDeviceRoot()
+        controls.minutesLeft = 237
+        controls.vitalsNow = DeviceVitals(batteryTempTenths = 285)
+        start()
+        press(KeyEvent.KEYCODE_BUTTON_R1, times = 2)
+        compose.onNodeWithText("3h 57m").assertExists()
+        compose.onNodeWithText("LEFT").assertExists()
+        compose.onAllNodesWithTag(BATTERY_TAG, useUnmergedTree = true).fetchSemanticsNodes().single()
+        compose.onNodeWithTag(BATTERY_TEMP_TAG, useUnmergedTree = true).assertTextEquals("29°C")
+    }
+
+    @Test
+    fun whileChargingNoTimeLeftIsShown() {
+        controls.withDeviceRoot()
+        controls.minutesLeft = 237
+        start(BatteryInfo(53, charging = true))
+        press(KeyEvent.KEYCODE_BUTTON_R1, times = 2)
+        // no temperature read: none shown
+        compose.onNodeWithTag(BATTERY_TEMP_TAG, useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithText("CHARGING").assertExists()
+        compose.onNodeWithText("3h 57m").assertDoesNotExist()
+    }
+
+    @Test
+    fun performanceShowsTheTemperaturesAndDrawThatRead() {
+        controls.withDeviceRoot()
+        controls.vitalsNow = DeviceVitals(cpuTempC = 47, gpuTempC = null, drawMilliwatts = 6410)
+        start(initial = QuickItem.FAN)
+        compose.onNodeWithTag(VITALS_TAG, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("47°C").assertExists()
+        compose.onNodeWithText("6.4 W").assertExists()
+        compose.onNodeWithText("GPU").assertDoesNotExist()
+        // not focusable: the first row still takes the focus going in
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertFocused(QuickItem.PERFORMANCE_MODE)
+    }
+
+    @Test
+    fun theNewRowsShowOnTheirPages() {
+        controls.withDeviceRoot(DeviceTuning(performanceMode = 0, keepScreenOn = false, monoAudio = true, screenPwm = 1, chargingSpeed = 0))
+        start()
+        compose.onNodeWithText("Mono audio").assertExists()
+        compose.onNodeWithText("Screenshot").assertExists()
+        compose.onNodeWithText("Keep screen on").assertExists()
+        compose.onNodeWithText("Screen PWM").performScrollTo().assertExists()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.SCREEN_PWM, 1)).assertIsSelected()
+        compose.onNodeWithTag(choiceTagOf(QuickItem.SCREEN_PWM, 0)).performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("choice SCREEN_PWM 0"), controls.calls)
+        compose.onNodeWithTag(tabTagOf(QuickTab.BATTERY)).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Charging speed").assertExists()
+        compose.onNodeWithText("Slow charging is gentler on the battery.").assertExists()
+    }
+
+    /** The game playing and Switch to share one card, side by side, playing on the left (user, 2026-12-10). */
+    @Test
+    fun theGamePlayingAndSwitchToSitSideBySide() {
+        actions.games = listOf(SwitchTarget("g1", "Zelda"))
+        start()
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        assertFocused(QuickItem.SWITCH_GAME)
+        val playing = compose.onNodeWithTag(HEADER_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val switch = compose.onNodeWithTag(tagOf(QuickItem.SWITCH_GAME), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(playing.top, switch.top, 1f)
+        assertEquals(playing.bottom, switch.bottom, 1f)
+        compose.onNodeWithText("Playing").assertExists()
+        compose.onNodeWithTag(SWITCH_TITLE_TAG, useUnmergedTree = true).assertTextEquals("Zelda")
+        press(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf("switch g1"), actions.calls)
+    }
+
+    /** Down from the side-by-side card, the highlight lands on the row; it slid out of the card's rectangle before. */
+    @Test
+    fun leavingTheSideBySideCardTheHighlightLandsOnTheRowNotOutOfTheCard() {
+        actions.games = listOf(SwitchTarget("g1", "Zelda"))
+        start(motion = true)
+        press(KeyEvent.KEYCODE_DPAD_UP)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.mainClock.autoAdvance = false
+        compose.runOnUiThread {
+            state.onAction(dev.odinportal.lumen.home.input.InputAction.DOWN, false)
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
+        // a few frames: far from the end of the focus slide
+        compose.mainClock.advanceTimeBy(50)
+        assertFocused(QuickItem.VOLUME)
+        val row = compose.onNodeWithTag(tagOf(QuickItem.VOLUME), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val highlight = compose.onNodeWithTag(HIGHLIGHT_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertEquals(row.height, highlight.height, 2f)
+        assertEquals(row.top, highlight.top, 2f)
+        compose.mainClock.autoAdvance = true
+    }
+
+    @Test
+    fun theSlantedSplitLeavesTwoEqualHalvesAndAnEvenGap() {
+        val split = SlantSplit(width = 600f, height = 180f, slant = 46f, gap = 8f)
+        assertEquals(8f, split.bottomRightStart - split.bottomLeftEnd, 0.01f)
+        assertEquals(8f, split.topRightStart - split.topLeftEnd, 0.01f)
+        // leaning like "/": each half is as wide as the other, measured halfway up
+        val leftMid = (split.topLeftEnd + split.bottomLeftEnd) / 2f
+        val rightMid = split.width - (split.topRightStart + split.bottomRightStart) / 2f
+        assertEquals(leftMid, rightMid, 0.01f)
+        assertTrue(split.topLeftEnd > split.bottomLeftEnd)
+    }
+
+    /** Scrolled down and back up to the first row, the game's card above it shows again (user, 2026-12-10). */
+    @Test
+    fun backAtTheFirstRowThePageScrollsToItsTop() {
+        start()
+        val first = state.rows.flatten().first()
+        val steps = state.rows.flatten().size - 1
+        press(KeyEvent.KEYCODE_DPAD_DOWN, steps)
+        press(KeyEvent.KEYCODE_DPAD_UP, steps)
+        compose.mainClock.advanceTimeBy(1_000)
+        compose.waitForIdle()
+        assertFocused(first)
+        val area = compose.onNodeWithTag(SCROLL_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        val header = compose.onNodeWithTag(HEADER_TAG, useUnmergedTree = true).fetchSemanticsNode()
+        assertTrue("Now playing at ${header.positionInRoot.y}, area at ${area.positionInRoot.y}", header.positionInRoot.y >= area.positionInRoot.y - 1f)
     }
 }

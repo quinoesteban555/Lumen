@@ -103,13 +103,13 @@ class SetupDesignTest {
                 assertTrue("$count cards on ${scale.viewWidthSu} su: $grown > ${scale.viewWidthSu - 2 * margin}", grown <= scale.viewWidthSu - 2 * margin + 0.01f)
             }
         }
-        // the Odin keeps near full-size cards
+        // the device keeps near full-size cards
         assertTrue(setupRowFit(5, LumenScale.from(1920, 1080, 2.3f, 1.25f, 1f)).cardSu >= 240f)
     }
 
-    /** The empty tab's code is about a third of the old plate: 300-360 px on the Odin, the sign-in screen's under 480. */
+    /** The empty tab's code is about a third of the old plate: 300-360 px on the device, the sign-in screen's under 480. */
     @Test
-    fun theQrCardIsCompactOnTheOdin() {
+    fun theQrCardIsCompactOnASixInchScreen() {
         val odin = LumenScale.from(1920, 1080, 2.3f, 1.25f, 1f)
         val inline = odin.px(signInFit(odin, inline = true).qr)
         assertTrue("inline code card $inline px", inline in 300f..360f)

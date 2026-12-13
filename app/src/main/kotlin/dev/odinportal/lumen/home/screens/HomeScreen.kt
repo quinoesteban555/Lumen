@@ -36,8 +36,10 @@ import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.odinportal.lumen.core.library.GameCopies
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.Emulation
+import dev.odinportal.lumen.core.romm.RomMApi
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.steamCopyKey
 import dev.odinportal.lumen.core.library.InstallState
@@ -79,6 +81,11 @@ import kotlinx.coroutines.launch
 object HomeKeys {
     const val PILL_PLAY = "pill:play"
     const val PILL_DETAILS = "pill:details"
+
+    /** The focusable Resume / Close pills shown over the running game in the Shelf and Library grid headers. */
+    const val RUN_RESUME = "run:resume"
+    const val RUN_CLOSE = "run:close"
+    val RUN_PILLS = listOf(RUN_RESUME, RUN_CLOSE)
     const val EMPTY_ACTION = "empty:action"
     const val EMPTY_SECONDARY = "empty:secondary"
     const val PILL_FAV = "pill:fav"
@@ -93,6 +100,14 @@ object HomeKeys {
 
     /** A tile of the Library layout's grid. */
     fun grid(id: String) = "grid:$id"
+
+    /** A console in the RomM tab's Platforms. */
+    fun shelf(systemId: String) = "$SHELF_PREFIX$systemId"
+    const val SHELF_PREFIX = "shelf:"
+
+    /** A letter on the Library grid's letter rail. */
+    fun rail(letter: Char) = "$RAIL_PREFIX$letter"
+    const val RAIL_PREFIX = "rail:"
 
     /** The Library layout's round sort button, and the orders in its menu. */
     const val LIBRARY_SORT = "library:sort"
@@ -135,9 +150,55 @@ data class PlatformTab(val platform: GameCollection) : HomeTab {
     }
 }
 
-/** The player's platforms that hold a game in the library, by name, after the sources. */
+/**
+ * The platforms that hold a game in the library, after the sources: those named like a console first, in Lumen's console
+ * order (a player on Reddit, 2026-12-09: "PS1, PS2, PS3"), then PC and Android, then the rest by name.
+ */
 fun platformTabs(platforms: List<GameCollection>, games: List<GameEntry>): List<PlatformTab> =
-    platforms.filter { p -> games.any { p.holds(it.id) } }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER, GameCollection::name)).map(::PlatformTab)
+    platforms.filter { p -> games.any { p.holds(it.id) } }
+        .sortedWith(compareBy<GameCollection> { autoPlatformRank(it.name) }.thenBy(String.CASE_INSENSITIVE_ORDER, GameCollection::name))
+        .map(::PlatformTab)
+
+/** An automatic platform's id ([autoPlatforms]) starts with this. */
+internal const val AUTO_PLATFORM = "auto:"
+internal const val PC_PLATFORM = "PC"
+internal const val ANDROID_PLATFORM = "Android"
+
+private val autoPlatformNames = Emulation.systems.map { it.name } + PC_PLATFORM + ANDROID_PLATFORM
+
+private fun autoPlatformRank(name: String): Int =
+    autoPlatformNames.indexOfFirst { it.equals(name, ignoreCase = true) }.let { if (it < 0) Int.MAX_VALUE else it }
+
+/**
+ * The platforms [games] fall into by themselves (a player on Reddit, 2026-12-09: "auto-sort into platforms"; Settings >
+ * Games > Platforms > Sort automatically): each console with ROMs, PC (GameNative, DroidDeck, Moonlight) and Android.
+ */
+fun autoPlatforms(games: List<GameEntry>): List<GameCollection> {
+    val consoles = Emulation.systems.mapNotNull { system ->
+        // the RomM server's games not on the device keep to the RomM tab
+        val ids = games.filter { it.source == GameSource.EMULATION && !RomMApi.isRomM(it.launchExtras) && it.launchExtras[Emulation.EXTRA_SYSTEM] == system.id }.map { it.id }
+        if (ids.isEmpty()) null else GameCollection(AUTO_PLATFORM + system.id, system.name, ids)
+    }
+    val pcSources = setOf(GameSource.GAMENATIVE, GameSource.DROIDDECK, GameSource.MOONLIGHT)
+    val pc = games.filter { it.source in pcSources }.map { it.id }
+    val android = games.filter { it.source == GameSource.ANDROID_NATIVE }.map { it.id }
+    return consoles +
+        listOfNotNull(
+            pc.takeIf { it.isNotEmpty() }?.let { GameCollection(AUTO_PLATFORM + "pc", PC_PLATFORM, it) },
+            android.takeIf { it.isNotEmpty() }?.let { GameCollection(AUTO_PLATFORM + "android", ANDROID_PLATFORM, it) },
+        )
+}
+
+/** The player's [platforms], with [autoPlatforms] added when [auto]: one named like a player's platform joins it as one tab. */
+fun withAutoPlatforms(platforms: List<GameCollection>, games: List<GameEntry>, auto: Boolean): List<GameCollection> {
+    if (!auto) return platforms
+    val result = platforms.toMutableList()
+    autoPlatforms(games).forEach { made ->
+        val same = result.indexOfFirst { it.name.equals(made.name, ignoreCase = true) }
+        if (same < 0) result += made else result[same] = result[same].let { it.copy(gameIds = (it.gameIds + made.gameIds).distinct()) }
+    }
+    return result
+}
 
 enum class SourceTab(override val label: String, val source: GameSource?) : HomeTab {
     ALL("All", null),
@@ -145,30 +206,28 @@ enum class SourceTab(override val label: String, val source: GameSource?) : Home
     DROIDDECK("DroidDeck", GameSource.DROIDDECK),
     ANDROID("Android", GameSource.ANDROID_NATIVE),
     MOONLIGHT("Moonlight", GameSource.MOONLIGHT),
-    EMULATION("Emulators", GameSource.EMULATION);
+    EMULATION("Emulators", GameSource.EMULATION),
 
-    override fun matches(game: GameEntry): Boolean = source == null || game.source == source
+    /** The RomM server's games that aren't on the device (NeoStation's RomM tab): they show nowhere else. */
+    ROMM("RomM", GameSource.EMULATION);
+
+    override fun matches(game: GameEntry): Boolean {
+        val remote = RomMApi.isRomM(game.launchExtras)
+        return if (this == ROMM) remote else !remote && (source == null || game.source == source)
+    }
 }
 
 /**
- * An owned Steam game shows in both GameNative's and DroidDeck's tabs; All keeps one copy: the installed one, else
- * GameNative's. Other games pass through untouched.
+ * A game in several sources shows in each one's tab; All keeps one copy: the one installed on the device, else a stream of
+ * a PC that is on, else GameNative's ([GameCopies.rank]). The Steam copies of GameNative and DroidDeck, and games of those
+ * two and Moonlight with the same title, are one game. Other games pass through untouched.
  */
-fun oneCopyPerSteamGame(games: List<GameView>): List<GameView> {
-    fun steamAppId(game: GameView): String? {
-        val id = game.entry.id
-        return if (id.startsWith("gamenative:STEAM:") || id.startsWith("droiddeck:STEAM:")) id.substringAfterLast(':') else null
-    }
-    // an installed copy first; otherwise GameNative's, which knows it isn't installed and offers Install (a DroidDeck copy
-    // of unknown state used to win and showed Play, user 2026-12-05)
-    fun rank(game: GameView): Int = when {
-        game.entry.installState == InstallState.INSTALLED -> 0
-        game.entry.source == GameSource.GAMENATIVE -> 1
-        game.entry.installState == InstallState.UNKNOWN -> 2
-        else -> 3
-    }
-    val best = games.filter { steamAppId(it) != null }.groupBy(::steamAppId).mapValues { (_, copies) -> copies.minBy(::rank).entry.id }
-    return games.filter { game -> steamAppId(game)?.let { best[it] == game.entry.id } ?: true }
+/** Tabs that mix sources (All, and platforms: PC holds GameNative's and DroidDeck's copies of a Steam game) show one copy of each game. */
+fun oneCopyIn(tab: HomeTab): Boolean = tab == SourceTab.ALL || tab is PlatformTab
+
+fun oneCopyPerGame(games: List<GameView>): List<GameView> {
+    val keep = GameCopies.groups(games.map { it.entry }).mapTo(HashSet()) { group -> group.minWith(compareBy(GameCopies::rank).thenBy { it.source.ordinal }).id }
+    return games.filter { it.entry.id in keep }
 }
 
 /**
@@ -189,9 +248,29 @@ fun withoutHiddenCopies(games: List<GameEntry>, hidden: List<GameEntry>): List<G
     return games.filterNot { steamAppIdOf(it.id) in hiddenSteam }
 }
 
+/** [games] without the apps pinned to Home (Apps > Pin to home): those aren't games, and show in All only. */
+fun withoutPinnedApps(games: List<GameEntry>, pinnedApps: Collection<String>): List<GameEntry> =
+    if (pinnedApps.isEmpty()) games else pinnedApps.toHashSet().let { ids -> games.filterNot { it.id in ids } }
+
+/** Whether this tab shows [game]: an app pinned to Home is in All (and a platform the player put it in), never a source's tab. */
+fun HomeTab.shows(game: GameEntry, pinnedApps: Set<String>): Boolean =
+    matches(game) && (this !is SourceTab || this == SourceTab.ALL || game.id !in pinnedApps)
+
+/** The home's tabs before the player's order: the sources and platforms of the games, pinned apps left out. */
+fun homeTabs(library: List<GameEntry>, installed: Set<GameSource>, platforms: List<GameCollection>, autoPlatforms: Boolean, pinnedApps: Collection<String>): List<HomeTab> {
+    val games = withoutPinnedApps(library, pinnedApps)
+    return visibleSourceTabs(games, installed) + platformTabs(withAutoPlatforms(platforms, games, autoPlatforms), library)
+}
+
 /** All, then each source whose app is installed or that has games, in [SourceTab] order. */
 fun visibleSourceTabs(games: List<GameEntry>, installed: Set<GameSource>): List<SourceTab> {
-    val sources = SourceTab.entries.filter { tab -> tab.source != null && (tab.source in installed || games.any { it.source == tab.source }) }
+    val sources = SourceTab.entries.filter { tab ->
+        when {
+            tab.source == null -> false
+            tab == SourceTab.ROMM -> games.any(tab::matches)
+            else -> tab.source in installed || games.any(tab::matches)
+        }
+    }
     // All sits in the middle of the carousel, with sources on both sides of it
     return sources.toMutableList().apply { add(sources.size / 2, SourceTab.ALL) }
 }
@@ -243,10 +322,30 @@ class SystemFilter(val systemId: String, override val label: String) : RowFilter
 
 /** A filter for each console the library has ROMs of, in Lumen's console order; none unless there are two or more. */
 fun systemFilters(games: List<GameEntry>): List<SystemFilter> {
-    val held = games.filter { it.source == GameSource.EMULATION }.mapNotNull { it.launchExtras[Emulation.EXTRA_SYSTEM] }.toSet()
+    val held = games.filter(SourceTab.EMULATION::matches).mapNotNull { it.launchExtras[Emulation.EXTRA_SYSTEM] }.toSet()
     if (held.size < 2) return emptyList()
     return Emulation.systems.filter { it.id in held }.map { SystemFilter(it.id, it.name) }
 }
+
+/** The RomM tab's first entry on L2 / R2: its consoles as tiles ([RomMShelf]), in place of games. */
+object RomMPlatforms : RowFilter {
+    override val key: String get() = "romm:platforms"
+    override val label: String get() = "Platforms"
+    override fun matches(game: GameView): Boolean = false
+}
+
+/** The RomM tab's strip: Platforms, then each console its games are on. */
+fun rommFilters(games: List<GameEntry>): List<RowFilter> {
+    val held = games.filter(SourceTab.ROMM::matches).mapNotNull { it.launchExtras[Emulation.EXTRA_SYSTEM] }.toSet()
+    return listOf(RomMPlatforms) + Emulation.systems.filter { it.id in held }.map { SystemFilter(it.id, it.name) }
+}
+
+/** The number beside each Library tab: its games, or for Platforms its consoles. */
+internal fun libraryCounts(
+    filters: List<RowFilter>,
+    inTab: List<GameView>,
+    counts: (RowFilter, GameView) -> Boolean = { f, game -> f.matches(game) },
+): List<Int> = filters.map { f -> if (f === RomMPlatforms) filters.count { it is SystemFilter } else inTab.count { counts(f, it) } }
 
 /** Selene's home-row filters (`BuiltInFilters`), on L2 / R2. All games sits in the middle of the strip, centred on screen. */
 enum class HomeFilter(override val label: String) : RowFilter {
@@ -295,6 +394,7 @@ fun homeOrder(
             SpotlightOrder.LAST_PLAYED -> games.sortedByDescending { it.entry.lastPlayedAtMillis ?: Long.MIN_VALUE }
             SpotlightOrder.NAME -> games.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             SpotlightOrder.MOST_PLAYED -> games.sortedByDescending { it.entry.totalPlayMillis }
+            SpotlightOrder.RECENTLY_ADDED -> games.sortedByDescending { it.entry.addedAtMillis }
         }
         val (favourites, rest) = sorted.partition { it.entry.isFavourite }
         if (order == SpotlightOrder.LAST_PLAYED) pinnedFirst(favourites + rest, pins) { it.id } else favourites + rest
@@ -357,7 +457,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     var seenMode by rememberSaveable { mutableStateOf(chosenMode) }
     // Art Book picks a section, then browses it in the Library grid until B (saved: back from a game, it is still open)
     var artBookBrowsing by rememberSaveable { mutableStateOf(false) }
-    val mode = if (chosenMode == HomeMode.ART_BOOK && artBookBrowsing) HomeMode.LIBRARY else chosenMode
+    val layoutMode = if (chosenMode == HomeMode.ART_BOOK && artBookBrowsing) HomeMode.LIBRARY else chosenMode
     val gameNativeFolder by deps.libraryActions.gameNativeFolder.collectAsStateWithLifecycle()
     val droidDeckFolder by deps.libraryActions.droidDeckFolder.collectAsStateWithLifecycle()
     val romsFolder by deps.libraryActions.romsFolder.collectAsStateWithLifecycle()
@@ -378,23 +478,41 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     // a hidden Steam game is hidden in every source: its other copy (GameNative's or DroidDeck's) used to take its place
     // in All (device check 2026-12-05)
     val hidden by deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
-    val visibleLibrary = remember(library, hidden) { withoutHiddenCopies(library, hidden) }
+    // Settings > Games > Hide games not installed
+    val hideNotInstalled = deps.uiSettings.collectAsStateWithLifecycle().value.hideNotInstalled
+    val visibleLibrary = remember(library, hidden, hideNotInstalled) { homeLibrary(withoutHiddenCopies(library, hidden), hideNotInstalled) }
+    // games left off the home in Game options: in Search and collections still
+    val offHome by deps.preferences.offHomeGames.collectAsStateWithLifecycle()
+    val offHomeIds = remember(offHome, visibleLibrary) { offHomeWithCopies(offHome, visibleLibrary) }
     val views = remember(visibleLibrary, metadata) { viewCache.build(visibleLibrary, metadata) }
     val platforms by controller.platforms.all.collectAsStateWithLifecycle()
-    val tabs: List<HomeTab> = remember(library, installed, platforms) { visibleSourceTabs(library, installed) + platformTabs(platforms, library) }
+    val tabOrder by deps.preferences.tabOrder.collectAsStateWithLifecycle()
+    val autoPlatforms = deps.uiSettings.collectAsStateWithLifecycle().value.autoPlatforms
+    // apps pinned to Home (Apps > Pin to home): tiles in All, but not games
+    val pinnedAppList by deps.preferences.pinnedApps.collectAsStateWithLifecycle()
+    val pinnedApps = remember(pinnedAppList) { pinnedAppList.toSet() }
+    val tabs: List<HomeTab> = remember(library, installed, platforms, tabOrder, autoPlatforms, pinnedApps) {
+        orderedTabs(homeTabs(library, installed, platforms, autoPlatforms, pinnedApps), tabOrder)
+    }
     // Settings > Start-up > Opens on: the chosen source, or the last one (a source not shown falls back to All)
     var tabName by rememberSaveable { mutableStateOf(startTabName(deps.preferences.homeStartTab.value, deps.preferences.lastHomeTab.value)) }
     val tab: HomeTab = tabs.firstOrNull { it.name == tabName } ?: SourceTab.ALL
+    // RomM's thousands of games read best as a grid (NeoStation's), whatever the layout chosen for the rest
+    val mode = if (tab == SourceTab.ROMM) HomeMode.LIBRARY else layoutMode
     val collections by controller.collections.all.collectAsStateWithLifecycle()
     // the Emulators tab adds a filter per console after the built-in ones, before the collections
     val filters = remember(collections, tab, library) {
         val base = homeFilters(collections)
-        if (tab == SourceTab.EMULATION) base.take(HomeFilter.entries.size) + systemFilters(library) + base.drop(HomeFilter.entries.size) else base
+        when (tab) {
+            SourceTab.EMULATION -> base.take(HomeFilter.entries.size) + systemFilters(library) + base.drop(HomeFilter.entries.size)
+            SourceTab.ROMM -> rommFilters(library)
+            else -> base
+        }
     }
     // Settings > Start-up > Starting filter
     var filterKey by rememberSaveable { mutableStateOf(startFilterKey(deps.preferences.homeStartFilter.value)) }
     // a collection removed while it was the filter: All games
-    val filter = filters.firstOrNull { it.key == filterKey } ?: HomeFilter.ALL
+    val filter = filters.firstOrNull { it.key == filterKey } ?: if (tab == SourceTab.ROMM) RomMPlatforms else HomeFilter.ALL
     val filterIndex = filters.indexOf(filter)
 
     /** The filter's place now (quick L2 / R2 presses come before the recomposition that would update [filterIndex]). */
@@ -402,7 +520,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     var filterFlash by remember { mutableIntStateOf(0) }
     // the side the last filter change went to (Selene's PlayFilterSwitch slides the new row in from it)
     var filterStep by remember { mutableIntStateOf(0) }
-    val inTabCount = remember(views, tab) { views.count { tab.matches(it.entry) } }
+    val inTabCount = remember(views, tab, offHomeIds, pinnedApps) { views.count { tab.shows(it.entry, pinnedApps) && (tab != SourceTab.ALL || it.id !in offHomeIds) } }
     val spotlightOrder by deps.preferences.spotlightOrder.collectAsStateWithLifecycle()
     val collectionOrder by deps.preferences.collectionOrder.collectAsStateWithLifecycle()
     val gamePins by deps.preferences.gamePins.collectAsStateWithLifecycle()
@@ -415,23 +533,24 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     var droppedMove by remember { mutableStateOf<RowMove?>(null) }
     LaunchedEffect(gamePins, cardOrder) { droppedMove = null }
     // (collections too: a collection's filter stays the same row whatever it holds, but its games change)
-    val rowGames = remember(views, tab, mode, filter, collections, spotlightOrder, collectionOrder, gamePins) {
-        val inTab = views.filter { tab.matches(it.entry) && filter.matches(it) }
-        filter.order(homeOrder(if (tab == SourceTab.ALL) oneCopyPerSteamGame(inTab) else inTab, mode, spotlightOrder, collectionOrder, gamePins))
+    val rowGames = remember(views, tab, mode, filter, collections, spotlightOrder, collectionOrder, gamePins, offHomeIds, pinnedApps) {
+        val inTab = views.filter { tab.shows(it.entry, pinnedApps) && filter.matches(it) && onHome(it.id, tab, filter, offHomeIds) }
+        filter.order(homeOrder(if (oneCopyIn(tab)) oneCopyPerGame(inTab) else inTab, mode, spotlightOrder, collectionOrder, gamePins))
     }
     val arranging = rowMove ?: droppedMove
     // the Library layout's tabs: how many games each filter shows in this source
-    val filterCounts = remember(views, tab, filters, collections, mode) {
+    val filterCounts = remember(views, tab, filters, collections, mode, offHomeIds, pinnedApps) {
         if (mode != HomeMode.LIBRARY) {
             emptyList()
         } else {
-            val inTab = views.filter { tab.matches(it.entry) }.let { if (tab == SourceTab.ALL) oneCopyPerSteamGame(it) else it }
-            filters.map { f -> inTab.count(f::matches) }
+            val inTab = views.filter { tab.shows(it.entry, pinnedApps) }.let { if (oneCopyIn(tab)) oneCopyPerGame(it) else it }
+            libraryCounts(filters, inTab) { f, game -> f.matches(game) && onHome(game.id, tab, f, offHomeIds) }
         }
     }
     val games = remember(rowGames, arranging) { arranging?.takeIf { !it.isCard }?.arrange(rowGames) { it.id } ?: rowGames }
     // the Spotlight cards' figures are for the whole library as All shows it, whatever the filter
-    val everyGame = remember(views) { oneCopyPerSteamGame(views) }
+    // (pinned apps aren't games: not in the figures)
+    val everyGame = remember(views, offHomeIds, pinnedApps) { oneCopyPerGame(views.filter { it.id !in offHomeIds && it.id !in pinnedApps }) }
 
     // Selene's section cards lead Spotlight's row in All, whatever the filter (`HomeNav.cs` PassesRowFilter lets them through),
     // those Settings > Spotlight leave on.
@@ -473,7 +592,14 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
         if (searchForPcs) deps.pcHosts.startDiscovery()
         onDispose { if (searchForPcs) deps.pcHosts.stopDiscovery() }
     }
-    val emptyAction = if (games.isEmpty() && inTabCount > 0 && filter != HomeFilter.ALL) {
+    // the RomM tab's Platforms: a tile per console in place of games; A opens its games, B on them comes back
+    val shelves = remember(views, tab, filter) {
+        if (tab == SourceTab.ROMM && filter == RomMPlatforms) rommShelves(views.filter { tab.matches(it.entry) }) else null
+    }
+    val shelfSelection = rememberSaveable { mutableStateOf<String?>(null) }
+    val emptyAction = if (!shelves.isNullOrEmpty()) {
+        null
+    } else if (games.isEmpty() && inTabCount > 0 && filter != HomeFilter.ALL) {
         filterEmptyAction(filter)
     } else {
         when (tab) {
@@ -483,17 +609,22 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     }
 
     fun selectedGame(): GameView? = games.firstOrNull { it.id == selection.value } ?: games.firstOrNull()
+    val shownGame = selectedGame()
+    LaunchedEffect(shownGame) { controller.homeGame = shownGame }
     dev.odinportal.lumen.home.ui.ArtPrefetch(games, selection.value, mode)
 
     fun contentKey(game: GameView): String = HomeKeys.game(mode, game.id)
 
-    fun contentCandidates(): List<String> = if (mode == HomeMode.ART_BOOK) listOf(ART_BOOK_FOCUS_KEY) else
-        listOfNotNull(selectedGame()?.let(::contentKey)) + games.take(3).map(::contentKey) +
+    fun contentCandidates(): List<String> = when {
+        mode == HomeMode.ART_BOOK -> listOf(ART_BOOK_FOCUS_KEY)
+        !shelves.isNullOrEmpty() -> listOfNotNull(shelfSelection.value?.let(HomeKeys::shelf)) + shelves.take(3).map { HomeKeys.shelf(it.systemId) }
+        else -> listOfNotNull(selectedGame()?.let(::contentKey)) + games.take(3).map(::contentKey) +
             listOfNotNull(HomeKeys.EMPTY_ACTION.takeIf { emptyAction != null })
+    }
 
     fun topCandidates(): List<String> = listOf(HomeKeys.tab(tab))
 
-    val hasGames = games.isNotEmpty()
+    val hasGames = games.isNotEmpty() || !shelves.isNullOrEmpty()
     // read here, not in the effect: an older run resuming in the frame before the recomposition that restarts it must not
     // take a newer request with the old row's candidates
     val focusRequest = contentFocusRequest
@@ -598,6 +729,18 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
         // Art Book shows the game in its browse view
         if (chosenMode == HomeMode.ART_BOOK) artBookBrowsing = true
         val game = games.firstOrNull { it.id == id }
+        // a RomM game not on the device is only in the RomM tab: its console's games there
+        val remote = if (game == null) library.firstOrNull { it.id == id }?.takeIf(SourceTab.ROMM::matches) else null
+        val remoteFilter = remote?.launchExtras?.get(Emulation.EXTRA_SYSTEM)?.let { SystemFilter.KEY_PREFIX + it }
+        if (remoteFilter != null) {
+            if (tab != SourceTab.ROMM || filterKey != remoteFilter) {
+                tabName = SourceTab.ROMM.name
+                filterKey = remoteFilter
+            } else {
+                controller.gameShown()
+            }
+            return@LaunchedEffect
+        }
         if (game == null) {
             if (tab != SourceTab.ALL || filter != HomeFilter.ALL) {
                 tabName = SourceTab.ALL.name
@@ -618,6 +761,9 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     fun switchTab(target: HomeTab, keepTopFocus: Boolean) {
         if (target == tab) return
         controller.sounds.play(UiSound.MOVE)
+        // RomM opens on its Platforms; leaving it, its console filter doesn't follow into the other tabs
+        if (target == SourceTab.ROMM) filterKey = RomMPlatforms.key
+        else if (tab == SourceTab.ROMM) filterKey = HomeFilter.ALL.key
         tabName = target.name
         deps.preferences.setLastHomeTab(target.name)
         selection.value = null
@@ -633,6 +779,23 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     fun stepTab(step: Int, keepTopFocus: Boolean) {
         val index = tabs.indexOf(tab).coerceAtLeast(0)
         switchTab(tabs[Math.floorMod(index + step, tabs.size)], keepTopFocus)
+    }
+
+    // the Library grid's letter rail (R3, user 2026-12-08): shown sorted by name; the game focus came from, for B
+    val railLetters = remember(games) { libraryLetters(games) }
+    val railShown = mode == HomeMode.LIBRARY && collectionOrder == CollectionOrder.NAME && shelves == null && railLetters.size >= 2
+    var railReturn by remember { mutableStateOf<String?>(null) }
+
+    /** A trailer playing over the home, whose sound R3 turns on and off. */
+    fun trailerShowing(): Boolean = (controller.trailers.state as? TrailerState.Playing)?.showingFrames == true
+
+    /** Focus on [id]'s tile, the grid scrolled to it first when it isn't drawn. */
+    fun focusGridGame(id: String) {
+        selection.value = id
+        if (!focus.focus(HomeKeys.grid(id))) {
+            rowStart++
+            focusNewRow(HomeKeys.grid(id))
+        }
     }
 
     // the Library layout's sort menu (L3)
@@ -678,6 +841,19 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     // scrolled to it, as switchMode does; the focus saved for the old layout's keys would miss it (QA 2026-12-07). Not
     // while Settings is on top: the home sliding out recomposes with the new layout, and focus asked for there is lost.
     val homeShown = controller.navigator.current === entry
+    // back before the screen on top had covered the home (Details opened and left fast): the home was never rebuilt, so
+    // nothing restores its focus, and when the leaving screen's focused element goes Android hands focus to the first
+    // tile drawn. The saved game takes it back at once instead.
+    val coveredWhileShown = remember { BooleanArray(1) }
+    LaunchedEffect(homeShown) {
+        if (!homeShown) {
+            coveredWhileShown[0] = true
+            return@LaunchedEffect
+        }
+        if (!coveredWhileShown[0]) return@LaunchedEffect
+        coveredWhileShown[0] = false
+        if (!focus.hasFocus && !contentFocusPending) entry.focusKey?.let { focus.focus(it) }
+    }
     LaunchedEffect(chosenMode, homeShown) {
         if (!homeShown || chosenMode == seenMode) return@LaunchedEffect
         seenMode = chosenMode
@@ -693,11 +869,11 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     // Art Book: its sections, its selection (kept while browsing one), and the way in and out of the browse view
     val artBook = rememberArtBookState()
     val artBookSettings = uiSettings.artBook
-    val artSections = remember(views, platforms, chosenMode, collectionOrder, artBookSettings) {
+    val artSections = remember(views, platforms, chosenMode, collectionOrder, artBookSettings, pinnedApps) {
         if (chosenMode != HomeMode.ART_BOOK) return@remember emptyList()
         // Game art on every panel: no panel leaves its game's picture to the others for the theme's own
         val shipped = if (artBookSettings.panelArt == dev.odinportal.lumen.core.settings.ArtBookPanelArt.GAMES) emptySet() else ArtBookAssets.art
-        artBookSections(views, platforms, shipped, collectionOrder, sources = artBookSettings.sources, systems = artBookSettings.systems)
+        artBookSections(views, platforms, shipped, collectionOrder, sources = artBookSettings.sources, systems = artBookSettings.systems, pinnedApps = pinnedApps)
     }
     val artEntries = remember(artSections) { artSections.map { it.entry } }
     val artGames = remember(artSections) { artSections.associate { it.entry.key to it.games } }
@@ -713,7 +889,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     val artActions = remember(controller) {
         ArtBookGameActions(
             play = { controller.launch(it.entry) },
-            details = { if (controller.isRunning(it.entry)) controller.closeRunningGame() else controller.navigate(Destination.Details(it.id)) },
+            details = { if (controller.isRunning(it.entry)) controller.closeGame(it.entry) else controller.navigate(Destination.Details(it.id)) },
             options = { controller.navigate(Destination.GameOptions(it.id)) },
             closed = { controller.sounds.play(UiSound.BACK) },
             sound = { controller.sounds.play(it) },
@@ -722,6 +898,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
     val artExtras = remember(controller) {
         ArtBookGameExtras(
             sourcePackage = controller.deps.sourceApps::packageName,
+            isRunning = { controller.isRunning(it.entry) },
             achievements = { game, modifier -> LibraryAchievements(controller, game, modifier) },
             trailer = { game -> ArtBookTrailer(controller, game) },
         )
@@ -765,6 +942,8 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
 
     /** L2 / R2 (or a tap on the filter strip): [target]'s row, gliding in from the side of [step]. */
     fun changeFilter(target: RowFilter, step: Int) {
+        // back on RomM's Platforms, the console just left is the one focused
+        if (tab == SourceTab.ROMM) (filter as? SystemFilter)?.let { shelfSelection.value = it.systemId }
         filterKey = target.key
         filterFlash++
         filterStep = step
@@ -775,6 +954,16 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
         focusNewRow()
         controller.sounds.play(UiSound.MOVE)
     }
+
+    /** A on one of RomM's Platforms: its games, as its filter on L2 / R2. */
+    fun openShelf(shelf: RomMShelf) {
+        shelfSelection.value = shelf.systemId
+        val index = filters.indexOfFirst { (it as? SystemFilter)?.systemId == shelf.systemId }
+        if (index >= 0) changeFilter(filters[index], 1)
+    }
+
+    /** B on a RomM console's games: back to the Platforms, on that console. */
+    fun closeShelf() = changeFilter(RomMPlatforms, -1)
 
     /** [key]'s place in the row as it is without a move (cards first, then games); -1 when it isn't in the row. */
     fun restingIndexOf(key: String?): Int {
@@ -882,7 +1071,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
             return@ScreenInput true
         }
         // Art Book's carousel takes everything but the home's own buttons (menu, layout, settings, search)
-        if (mode == HomeMode.ART_BOOK && action !in ART_BOOK_PASS_THROUGH) return@ScreenInput artBook.handle(action, isRepeat, artEntries, ::openArtBook, artGames, artActions, collectionOrder)
+        if (mode == HomeMode.ART_BOOK && action !in ART_BOOK_PASS_THROUGH) return@ScreenInput artBook.handle(action, isRepeat, artEntries, ::openArtBook, artGames, artActions, collectionOrder, isRunning = { controller.isRunning(it.entry) })
         if (artBookBrowsing && action == InputAction.BACK && !sortOpen) {
             if (!isRepeat) closeArtBook()
             return@ScreenInput true
@@ -900,6 +1089,53 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                     }
                 }
                 true
+            }
+            // R3: the letter rail, at the focused game's letter; R3 again goes back as B does. While a trailer shows, R3 is
+            // its sound (the hint says so), as it is everywhere else
+            action == InputAction.STICK_PRESS && railShown && !trailerShowing() &&
+                (HomeKeys.isGame(key) || key?.startsWith(HomeKeys.RAIL_PREFIX) == true) -> {
+                if (!isRepeat) {
+                    if (key?.startsWith(HomeKeys.RAIL_PREFIX) == true) {
+                        railReturn?.let(::focusGridGame)
+                        railReturn = null
+                    } else {
+                        val id = key?.substringAfter(':') ?: selection.value
+                        val game = games.firstOrNull { it.id == id }
+                        if (game != null) {
+                            railReturn = game.id
+                            focus.focus(HomeKeys.rail(libraryLetter(game.title)))
+                        }
+                    }
+                }
+                true
+            }
+            key?.startsWith(HomeKeys.RAIL_PREFIX) == true -> {
+                val index = railLetters.indexOfFirst { HomeKeys.rail(it.first) == key }
+                when (action) {
+                    InputAction.UP, InputAction.DOWN -> {
+                        val next = index + if (action == InputAction.DOWN) 1 else -1
+                        railLetters.getOrNull(next)?.let { focus.focus(HomeKeys.rail(it.first)) }
+                        true
+                    }
+                    // A: that letter's first game, as a tap on it
+                    InputAction.CONFIRM -> {
+                        if (!isRepeat) {
+                            railReturn = null
+                            railLetters.getOrNull(index)?.let { focusGridGame(games[it.second].id) }
+                        }
+                        true
+                    }
+                    // B: back to the game focus came from, the preview undone
+                    InputAction.BACK -> {
+                        if (!isRepeat) {
+                            val back = railReturn ?: railLetters.getOrNull(index)?.let { games[it.second].id }
+                            railReturn = null
+                            back?.let(::focusGridGame)
+                        }
+                        true
+                    }
+                    else -> action.isMove
+                }
             }
             action == InputAction.MENU -> { menu.show(); true }
             action == InputAction.SETTINGS -> { controller.navigate(Destination.Settings); true }
@@ -991,6 +1227,32 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                     else -> false
                 }
             }
+            key.startsWith(HomeKeys.SHELF_PREFIX) -> {
+                val all = shelves.orEmpty()
+                val index = all.indexOfFirst { HomeKeys.shelf(it.systemId) == key }
+                when {
+                    action.isMove -> {
+                        val target = libraryGridMove(index, all.size, libraryColumns, action)
+                        if (target != null && !focus.focus(HomeKeys.shelf(all[target].systemId))) {
+                            shelfSelection.value = all[target].systemId
+                            rowStart++
+                            focusNewRow(HomeKeys.shelf(all[target].systemId))
+                        }
+                        true
+                    }
+                    action == InputAction.CONFIRM -> {
+                        if (!isRepeat) all.getOrNull(index)?.let(::openShelf)
+                        true
+                    }
+                    action == InputAction.BACK -> true
+                    else -> false
+                }
+            }
+            // RomM: B on a console's games goes back to the Platforms
+            key.startsWith("grid:") && tab == SourceTab.ROMM && action == InputAction.BACK -> {
+                if (!isRepeat) closeShelf()
+                true
+            }
             key.startsWith("grid:") -> {
                 val index = games.indexOfFirst { HomeKeys.grid(it.id) == key }
                 if (action.isMove) {
@@ -1000,6 +1262,10 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                         selection.value = games[target].id
                         rowStart++
                         focusNewRow(HomeKeys.grid(games[target].id))
+                    } else if (target == null && action == InputAction.UP &&
+                        games.getOrNull(index)?.let { controller.isRunning(it.entry) } == true) {
+                        // top row of a running game: Up lands on its Resume / Close pills in the header
+                        focus.focus(HomeKeys.RUN_RESUME)
                     }
                     true
                 } else {
@@ -1024,11 +1290,26 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
             }
             key.startsWith("cover:") -> handleRowAction(action, key, games, HomeKeys::cover, focus, focusManager, controller) {
                 when (action) {
-                    // the sources on top change with L1 / R1 only; Up stays
-                    InputAction.UP -> true
+                    // Up lands on the running game's Resume / Close pills above; otherwise the sources change with L1 / R1 only, Up stays
+                    InputAction.UP -> {
+                        val g = games.firstOrNull { HomeKeys.cover(it.id) == key }
+                        if (g != null && controller.isRunning(g.entry)) focus.focus(HomeKeys.RUN_RESUME) else true
+                    }
                     InputAction.DOWN, InputAction.BACK -> true
                     else -> false
                 }
+            }
+            key.startsWith("run:") -> when (action) {
+                InputAction.LEFT, InputAction.RIGHT -> {
+                    val i = HomeKeys.RUN_PILLS.indexOf(key) + if (action == InputAction.RIGHT) 1 else -1
+                    HomeKeys.RUN_PILLS.getOrNull(i)?.let(focus::focus)
+                    true
+                }
+                InputAction.DOWN, InputAction.BACK -> focus.focusFirst(contentCandidates())
+                InputAction.UP -> true
+                InputAction.CONFIRM -> focus.activateFocused()
+                InputAction.ALT -> { selectedGame()?.let { controller.navigate(Destination.GameOptions(it.id)) }; true }
+                else -> action.isMove
             }
             key.startsWith("pill:") -> when (action) {
                 InputAction.LEFT, InputAction.RIGHT -> {
@@ -1059,10 +1340,12 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
 
     HomeHints(controller, entry, focus, viewTarget(mode, deps.preferences.otherHomeMode), hasGames, emptyAction, menu, profileMenu, library, moving = rowMove != null, browsing = artBookBrowsing,
         sortHint = false, // the Library shows its sort at the tabs' end (L3)
+        letterHint = railShown,
         artBookHints = artBookHints(
             artBook.gamesOpen,
             artBook.selectedKey?.let { artBook.games.selected(it, artBook.games.shown(it, artGames[it].orEmpty())) },
-            controller.runningGameId,
+            artBook.selectedKey?.let { artBook.games.selected(it, artBook.games.shown(it, artGames[it].orEmpty())) }
+                ?.takeIf { controller.isRunning(it.entry) }?.id ?: controller.runningGameId,
             menu = artBook.games.menuOpen,
         ),
     )
@@ -1120,6 +1403,10 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                 onSortPick = ::pickSort,
                 rowStart = rowStart,
                 settings = uiSettings.gameLibrary,
+                shelves = shelves,
+                shelfSelection = shelfSelection,
+                onShelfOpen = ::openShelf,
+                cards = tab == SourceTab.ROMM,
             )
             HomeMode.ART_BOOK -> ArtBookMode(
                 artEntries,
@@ -1239,6 +1526,7 @@ fun HomeScreen(controller: ShellController, entry: BackStackEntry) {
                             onPick = { switchTab(it, keepTopFocus = false) },
                             onFilterTap = { filterStep(1) },
                             filterLabel = filter.takeIf { it != HomeFilter.ALL }?.label,
+                            logos = uiSettings.sourceLogos,
                         )
                     }
                     if (stripShown.value > 0f) {
@@ -1274,6 +1562,8 @@ private fun HomeHints(
     artBookHints: List<Hint> = emptyList(),
     /** The Library layout: L3 sorts. */
     sortHint: Boolean = false,
+    /** The Library grid sorted by name: R3 goes to the letter rail. */
+    letterHint: Boolean = false,
 ) {
     val key = focus.focusedKey
     // Selene's R3 hint (`HomeHints`, `LibraryStage`): shown while a trailer plays, naming what R3 does next.
@@ -1283,19 +1573,24 @@ private fun HomeHints(
         key == null || key == HomeKeys.HOLD || HomeKeys.isGame(key) ->
             if (hasGames) {
                 val focusedId = key?.substringAfter(':')
-                val running = focusedId != null && focusedId == controller.runningGameId
+                val running = focusedId != null && (focusedId == controller.runningGameId || controller.suspendedGames.any { it.gameId == focusedId })
                 val install = !running && library.firstOrNull { it.id == focusedId }?.installState == InstallState.NOT_INSTALLED
                 soundHint + listOfNotNull(
                     Hint(InputAction.LEFT_STICK_PRESS, "Sort").takeIf { sortHint },
-                    Hint(InputAction.INFO, if (running) "Close game" else "Details"),
+                    Hint(InputAction.STICK_PRESS, "Letters").takeIf { letterHint && trailer == null },
+                    // While running, Resume and Close game live on the focusable pills (press Up), so their hints are
+                    // dropped here (user, 2026-12-08); Game options stays.
+                    if (running) null else Hint(InputAction.INFO, "Details"),
                     Hint(InputAction.ALT, "Game options"),
-                    Hint(InputAction.CONFIRM, if (running) "Resume" else if (library.firstOrNull { it.id == focusedId }?.hostOffline == true) PC_OFFLINE else if (install) "Install" else "Play"),
+                    if (running) null else Hint(InputAction.CONFIRM, if (library.firstOrNull { it.id == focusedId }?.hostOffline == true) PC_OFFLINE else if (install) "Install" else "Play"),
                 )
             } else {
                 emptyList()
             }
+        key.startsWith("run:") -> soundHint + listOf(Hint(InputAction.ALT, "Game options"))
         key.startsWith("shot:") -> listOf(Hint(InputAction.CONFIRM, "View"))
         key.startsWith(HomeKeys.LIBRARY_SORT) -> listOf(Hint(InputAction.BACK, "Close"), Hint(InputAction.CONFIRM, "Select"))
+        key.startsWith(HomeKeys.RAIL_PREFIX) -> listOf(Hint(InputAction.BACK, "Back"), Hint(InputAction.CONFIRM, "Go to letter"))
         key.startsWith("pic:") -> listOf(Hint(InputAction.CONFIRM, "Open"))
         // Selene's card hints: "Y Move · A Open"
         key.startsWith("card:") -> listOf(Hint(InputAction.ALT, "Move"), Hint(InputAction.CONFIRM, "Open"))
@@ -1360,7 +1655,7 @@ private fun handleRowAction(
         InputAction.INFO -> {
             when {
                 game == null -> Unit
-                controller.isRunning(game.entry) -> controller.closeRunningGame()
+                controller.isRunning(game.entry) -> controller.closeGame(game.entry)
                 else -> controller.navigate(Destination.Details(game.id))
             }
             true
@@ -1401,8 +1696,9 @@ internal const val PICKER_STEPS = "choose Use this folder, then Allow."
 internal fun gameNativeExportStep(folder: String) =
     "In GameNative, open Settings > Interface > Frontend Sync and choose ${treeFolderLabel(folder)}."
 
+/** DroidDeck 0.8.0: Frontend files is the unlabelled sync icon in the Games page header, its menu opens DroidDeck's own folder picker. */
 internal fun droidDeckExportStep(folder: String) =
-    "In DroidDeck, press Frontend files at the top of the Games page and choose ${treeFolderLabel(folder)}."
+    "In DroidDeck's Games page, press the sync icon at the top right, then Sync all game files to folder, and pick ${treeFolderLabel(folder)}."
 
 /**
  * A source that reads an export folder (GameNative, DroidDeck), empty. Signed out of Steam: the Steam code first, with the
@@ -1589,6 +1885,7 @@ private fun emptySourceAction(
             ::droidDeckExportStep, controller::pickDroidDeckFolder,
         )
         SourceTab.MOONLIGHT -> moonlightSetup(controller, pc, pcFound, steamSignedIn)
+        SourceTab.ROMM -> EmptyAction("No RomM games", "", "Set up", openGameSources(controller))
         SourceTab.EMULATION -> when {
             folders.roms != null -> EmptyAction(
                 "No emulator games yet",
@@ -1619,6 +1916,7 @@ private fun filterEmptyAction(filter: RowFilter): EmptyAction = when (filter) {
     HomeFilter.INSTALLED -> EmptyAction("Nothing installed here", "", null, null)
     HomeFilter.UNPLAYED -> EmptyAction("You've played them all", "", null, null)
     HomeFilter.ALL -> EmptyAction("No games yet", "", null, null)
+    RomMPlatforms -> EmptyAction("No RomM games", "", null, null)
 }
 
 /**
@@ -1655,7 +1953,7 @@ internal const val HOME_TOP_BAR_TAG = "home:topBar"
 
 /**
  * How many frames a new row gets to compose its first game before focus falls back to the sources: about half a second
- * at 120 Hz. Ten frames was too short on the Odin for Collection's covers (focus fell back to the hidden sources).
+ * at 120 Hz. Ten frames was too short on the device for Collection's covers (focus fell back to the hidden sources).
  */
 private const val CONTENT_FOCUS_FRAMES = 60
 
@@ -1672,3 +1970,43 @@ private const val SNAPSHOT_QUIET_MILLIS = 1_200L
 /** A layout never opened is drawn for its preview once the home has been still this long, and given this long to load its art. */
 private const val OFFSTAGE_QUIET_MILLIS = 3_000L
 private const val OFFSTAGE_SETTLE_MILLIS = 3_500L
+
+/** [games] for the home: without those not installed when [hideNotInstalled] (Settings > Games). */
+internal fun homeLibrary(games: List<GameEntry>, hideNotInstalled: Boolean): List<GameEntry> =
+    if (hideNotInstalled) games.filter { it.installState != InstallState.NOT_INSTALLED } else games
+
+/**
+ * [offHome] with the other copies of those games: a game in several sources is one tile in All, and left off the home its
+ * other copy no longer takes its place there.
+ */
+internal fun offHomeWithCopies(offHome: Collection<String>, games: List<GameEntry>): Set<String> {
+    if (offHome.isEmpty()) return emptySet()
+    val off = offHome.toSet()
+    val ids = HashSet(off)
+    for (group in GameCopies.groups(games)) {
+        if (group.any { it.id in off }) group.mapTo(ids) { it.id }
+    }
+    return ids
+}
+
+/**
+ * Whether [id] is in the home's row: a game left off the home (Game options > Show on home) is out of the All tab, but stays
+ * in its own source tab and platform, in collections, and in Search.
+ */
+internal fun onHome(id: String, tab: HomeTab, filter: RowFilter, offHome: Set<String>): Boolean =
+    tab != SourceTab.ALL || filter is CollectionFilter || id !in offHome
+
+/**
+ * [shown] in the order the player set ([saved], tab names; Settings > Home > Tab order). A tab not in [saved] (a new platform, a
+ * source just installed) goes after the tab it follows as shipped.
+ */
+fun orderedTabs(shown: List<HomeTab>, saved: List<String>): List<HomeTab> {
+    if (saved.isEmpty()) return shown
+    val result = saved.distinct().mapNotNull { name -> shown.firstOrNull { it.name == name } }.toMutableList()
+    shown.forEachIndexed { i, tab ->
+        if (result.any { it.name == tab.name }) return@forEachIndexed
+        val after = shown.subList(0, i).lastOrNull { prev -> result.any { it.name == prev.name } }
+        result.add(if (after == null) 0 else result.indexOfFirst { it.name == after.name } + 1, tab)
+    }
+    return result
+}

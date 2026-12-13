@@ -179,8 +179,8 @@ class HomeFocusSequencesTest(private val mode: HomeMode) {
         press(KeyEvent.KEYCODE_DPAD_RIGHT, idle = false) // held for the new row
         press(KeyEvent.KEYCODE_BUTTON_START, idle = false)
         compose.waitForIdle()
-        press(KeyEvent.KEYCODE_BUTTON_A) // the menu still on its middle item, Achievements (Right didn't move it to Activity)
-        assertEquals(Destination.AchievementsHub, controller.navigator.current.destination)
+        press(KeyEvent.KEYCODE_BUTTON_A) // the menu still on its middle item, Settings (Right didn't move it to Achievements)
+        assertEquals(Destination.Settings, controller.navigator.current.destination)
     }
 
     private fun settle() {
@@ -215,7 +215,7 @@ class HomeFocusSequencesTest(private val mode: HomeMode) {
 
 
     /**
-     * User, 2026-12-05 (seen on the Odin): hiding a game far along the row left the row scrolled there while focus asked
+     * User, 2026-12-05 (seen on the device): hiding a game far along the row left the row scrolled there while focus asked
      * for the first games, which weren't drawn; focus fell to the hidden sources and nothing moved.
      */
     @Test

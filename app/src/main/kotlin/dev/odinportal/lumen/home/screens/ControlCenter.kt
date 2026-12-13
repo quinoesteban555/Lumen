@@ -179,7 +179,7 @@ class ControlCenter(
         // the home's layout is chosen in Settings > Home Screen > Layout only (user, 2026-12-07: not in the menu)
         val layout = layoutTo ?: prefs.homeMode.value
         // (sorting lives with the layouts themselves: the Library's sort button, Settings; not in this menu, user 2026-12-07)
-        // no Power item (user, 2026-12-05): the Odin's own power button sleeps it
+        // no Power item (user, 2026-12-05): the device's own power button sleeps it
         // one Update only: Lumen's own shows when a newer version is out (Settings > Update checks by hand)
         val newer = controller.deps.updates?.available?.value
         if (newer != null) {

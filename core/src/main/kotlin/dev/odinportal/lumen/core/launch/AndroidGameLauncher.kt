@@ -4,12 +4,14 @@ import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.ActivityNotFoundException
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import dev.odinportal.lumen.core.library.Emulation
 import java.io.FileNotFoundException
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.library.PeanutsTitle
 import dev.odinportal.lumen.core.session.SessionTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,28 +26,38 @@ class AndroidGameLauncher(
     private val launchDisplayId: () -> Int? = { null },
     /** Whether a ROM's document can still be read (checked before an emulator is started on it). */
     private val romAccess: (Uri) -> RomAccess = { uri -> RomAccess.of(context, uri) },
+    /** The title ID Peanuts needs for a Switch dump without one in its name ([Emulation.peanutsDumpNeedingTitle]). */
+    private val peanutsTitle: (GameEntry, path: String) -> PeanutsTitle? = { _, _ -> null },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : GameLauncher {
     override fun launch(game: GameEntry): LaunchResult = start(game, resume = false)
 
     override fun resume(game: GameEntry): LaunchResult = start(game, resume = true)
 
+    override fun resume(game: GameEntry, taskId: Int?, quiet: Boolean): LaunchResult = when {
+        taskId != null -> moveTask(game, taskId, quiet)
+        else -> start(game, resume = true, quiet = quiet)
+    }
+
     /** REORDER_TASKS, as the app in front: the task comes back as it was left, nothing is delivered to it. */
-    override fun resumeTask(game: GameEntry, taskId: Int): LaunchResult {
-        val manager = context.getSystemService(ActivityManager::class.java) ?: return resume(game)
+    override fun resumeTask(game: GameEntry, taskId: Int): LaunchResult = moveTask(game, taskId, quiet = false)
+
+    private fun moveTask(game: GameEntry, taskId: Int, quiet: Boolean): LaunchResult {
+        val manager = context.getSystemService(ActivityManager::class.java) ?: return start(game, resume = true, quiet = quiet)
         try {
-            manager.moveTaskToFront(taskId, 0)
+            val options = if (quiet) ActivityOptions.makeCustomAnimation(context, 0, 0).toBundle() else null
+            manager.moveTaskToFront(taskId, 0, options)
         } catch (_: SecurityException) {
-            return resume(game)
+            return start(game, resume = true, quiet = quiet)
         } catch (_: IllegalArgumentException) {
-            return resume(game)
+            return start(game, resume = true, quiet = quiet)
         }
         val resumedAt = clock()
         scope.launch { sessionTracker.onGameResumed(game, resumedAt) }
         return LaunchResult.Started
     }
 
-    private fun start(game: GameEntry, resume: Boolean): LaunchResult {
+    private fun start(game: GameEntry, resume: Boolean, quiet: Boolean = false): LaunchResult {
         // another app's shortcut pinned to Lumen ([PinnedShortcuts]): Android starts it for the home app
         dev.odinportal.lumen.core.library.PinnedShortcuts.shortcutId(game.launchExtras)?.let { shortcutId ->
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
@@ -62,6 +74,15 @@ class AndroidGameLauncher(
             return LaunchResult.Failed(e.message ?: "${game.title} cannot be launched")
         }
         if (game.source == GameSource.EMULATION && !resume) romProblem(game)?.let { return LaunchResult.Failed(it, romUnreadable = true) }
+        Emulation.peanutsDumpNeedingTitle(intent)?.let { path ->
+            when (val title = peanutsTitle(game, path)) {
+                is PeanutsTitle.Found -> intent.putExtra(Emulation.PEANUTS_TITLE_ID, title.id)
+                PeanutsTitle.NotAdded -> return LaunchResult.Failed("Add it in Peanuts first, then play it here.", peanuts = PeanutsFix.ADD_GAME)
+                PeanutsTitle.NoFolder -> return LaunchResult.Failed("Choose Peanuts' folder so Lumen can find this game in it.", peanuts = PeanutsFix.CHOOSE_FOLDER)
+                null -> Unit
+            }
+        }
+        if (quiet) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         try {
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }
             context.startActivity(intent, options)

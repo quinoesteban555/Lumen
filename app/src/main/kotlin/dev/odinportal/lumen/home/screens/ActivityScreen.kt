@@ -92,7 +92,7 @@ fun ActivityScreen(controller: ShellController, entry: BackStackEntry) {
     val deps = controller.deps
     val library by deps.library.games.collectAsStateWithLifecycle()
     val metadata by deps.metadata.all.collectAsStateWithLifecycle()
-    val games = remember(library, metadata) { oneCopyPerSteamGame(library.map { GameView(it, metadata[it.id]) }) }
+    val games = remember(library, metadata) { oneCopyPerGame(library.map { GameView(it, metadata[it.id]) }) }
     val sessionGame = remember(games) { shownGameIdFor(games) }
     val activity by produceState(PlayActivity.EMPTY, controller, sessionGame) { value = deps.activity(sessionGame) }
     val now = System.currentTimeMillis()

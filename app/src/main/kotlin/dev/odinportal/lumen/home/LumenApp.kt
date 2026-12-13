@@ -15,6 +15,7 @@ class LumenApp : Application(), SingletonImageLoader.Factory {
         super.onCreate()
         graph = AppGraph(this)
         graph.crashGuard.installUncaughtHandler()
+        dev.odinportal.lumen.home.launch.StickLightFade.register(this, graph.stickLightFade)
     }
 
     override fun onTrimMemory(level: Int) {
@@ -22,7 +23,7 @@ class LumenApp : Application(), SingletonImageLoader.Factory {
         if (::graph.isInitialized) graph.onTrimMemory(level)
     }
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader = LumenImages.newImageLoader(context)
+    override fun newImageLoader(context: PlatformContext): ImageLoader = LumenImages.newImageLoader(context, graph.romm)
 
     companion object {
         fun graph(context: Context): AppGraph = (context.applicationContext as LumenApp).graph

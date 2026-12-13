@@ -1,4 +1,4 @@
-<p>Lumen is a home launcher you drive with the Odin's controls. It gathers your GameNative, DroidDeck, Moonlight, emulator and Android games in one library, made for the Odin's 1920x1080 screen. No root, no unlocked bootloader and no PC needed.</p>
+<p>Lumen is a home launcher you drive with a controller. It gathers your GameNative, DroidDeck, Moonlight, emulator and Android games in one library, made for handheld screens. No root, no unlocked bootloader and no PC needed.</p>
 
 <ul>
 <li><b>Two home views.</b> Spotlight, one row of your games with the focused game's art, logo, stats and screenshots; and Collection, the whole library at a glance.</li>

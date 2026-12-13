@@ -32,6 +32,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +94,7 @@ import dev.odinportal.lumen.home.ui.HeldLayers
 import dev.odinportal.lumen.home.ui.LText
 import dev.odinportal.lumen.home.ui.LumenIcon
 import dev.odinportal.lumen.home.ui.LumenIconImage
+import dev.odinportal.lumen.home.ui.RunningGameActions
 import dev.odinportal.lumen.home.ui.StatRow
 import dev.odinportal.lumen.home.ui.drawFocusSheen
 import dev.odinportal.lumen.home.ui.lumenGlassPanel
@@ -133,6 +135,8 @@ class ArtBookGameActions(
 /** What the game list shows from the rest of the home: the source apps' logos, achievements, trailers. */
 class ArtBookGameExtras(
     val sourcePackage: (GameSource) -> String? = { null },
+    /** The game playing now, so the list shows Now Playing with Resume / Close game (user, 2026-12-08). */
+    val isRunning: (GameView) -> Boolean = { false },
     /** The focused game's achievements (drawing nothing without data), top right. */
     val achievements: (@Composable (State<GameView?>, Modifier) -> Unit)? = null,
     /** The resting game's trailer, filling the screen behind the list. */
@@ -157,6 +161,10 @@ class ArtBookGamesState(initial: Map<String, String> = emptyMap(), initialViews:
 
     /** The last move came from a held direction. */
     internal var fast by mutableStateOf(false)
+
+    /** The running game's caption pills: 0 the card is focused, 1 Resume, 2 Close. Down enters them, Up leaves. */
+    var pillFocus by mutableIntStateOf(0)
+        internal set
 
     /** The sort and filter menu is up, on row [menuIndex] ([MENU_ORDERS], then Installed only). */
     var menuOpen by mutableStateOf(false)
@@ -269,20 +277,35 @@ class ArtBookGamesState(initial: Map<String, String> = emptyMap(), initialViews:
         games: List<GameView>,
         actions: ArtBookGameActions,
         defaultOrder: CollectionOrder? = null,
+        running: Boolean = false,
     ): Boolean {
         if (menuOpen) return handleMenu(action, isRepeat, section, actions.sound)
+        // the game stopped (or changed under the pills): drop back to the card
+        if (!running && pillFocus != 0) pillFocus = 0
         val game = selected(section, games)
         return when (action) {
             InputAction.LEFT, InputAction.RIGHT -> {
-                if (move(section, games, if (action == InputAction.RIGHT) 1 else -1, held = isRepeat)) actions.sound(UiSound.MOVE)
+                if (pillFocus != 0) {
+                    pillFocus = if (action == InputAction.RIGHT) 2 else 1
+                    actions.sound(UiSound.MOVE)
+                } else if (move(section, games, if (action == InputAction.RIGHT) 1 else -1, held = isRepeat)) {
+                    actions.sound(UiSound.MOVE)
+                }
                 true
             }
             InputAction.UP, InputAction.DOWN -> {
-                if (move(section, games, if (action == InputAction.DOWN) JUMP else -JUMP, held = isRepeat)) actions.sound(UiSound.MOVE)
+                when {
+                    // in the pills: Up steps back to the card, Down stays put
+                    pillFocus != 0 -> { if (action == InputAction.UP) { pillFocus = 0; actions.sound(UiSound.MOVE) } }
+                    // Down from a running game's card drops onto its Resume / Close pills in the caption
+                    running && action == InputAction.DOWN -> { pillFocus = 1; actions.sound(UiSound.MOVE) }
+                    move(section, games, if (action == InputAction.DOWN) JUMP else -JUMP, held = isRepeat) -> actions.sound(UiSound.MOVE)
+                }
                 true
             }
             InputAction.CONFIRM -> {
-                if (!isRepeat && game != null) actions.play(game)
+                // on a pill, A fires that pill (Resume plays, Close ends the game via details); otherwise A plays the card
+                if (!isRepeat && game != null) if (pillFocus == 2) actions.details(game) else actions.play(game)
                 true
             }
             InputAction.INFO -> {
@@ -499,7 +522,7 @@ internal fun ArtBookGameBackdrop(
     val decodeWidth = layout.widthPx.roundToInt().coerceAtLeast(1)
     val fadeMillis = if (reduced) 0 else ArtBookListGeometry.HERO_FADE_MILLIS
 
-    // Settings > Parallax: the art moves a little as the Odin tilts, as on every layout
+    // Settings > Parallax: the art moves a little as the device tilts, as on every layout
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = shown() }.backdropParallax()) {
         for (layer in held.layers) {
             key(layer) {
@@ -577,8 +600,12 @@ internal fun ArtBookTrailer(controller: ShellController, game: State<GameView?>)
     val motion = Lumen.motion
     val owner = remember { Any() }
     val offstage = dev.odinportal.lumen.home.ui.LocalSnapshotRender.current
-    LaunchedEffect(controller) {
+    // the global Play trailers switch gates every layout (user, 2026-12-08)
+    val trailersOn = controller.deps.uiSettings.collectAsStateWithLifecycle().value.playTrailers
+    LaunchedEffect(controller, trailersOn) {
         if (offstage) return@LaunchedEffect
+        controller.trailers.request(owner, null)
+        if (!trailersOn) return@LaunchedEffect
         snapshotFlow { game.value }.collect { shown ->
             val source = shown?.trailer
             controller.trailers.request(owner, if (shown != null && source != null) TrailerRequest(TrailerSlot.LIBRARY_BOX, shown.id, source) else null)
@@ -784,7 +811,13 @@ internal fun ArtBookGameList(
                 modifier = Modifier.offset { IntOffset(layout.anchor.roundToInt(), (layout.cardBottom + layout.heightPx * ArtBookListGeometry.COUNT_GAP).roundToInt()) },
                 label = "artBookCaption",
             ) { game ->
-                if (game != null) CardCaption(game, running = false)
+                if (game != null) CardCaption(
+                    game,
+                    running = extras.isRunning(game),
+                    onResume = { currentPlay(game) },
+                    onClose = currentClose,
+                    highlight = state.pillFocus - 1,
+                )
             }
 
             // the place in the list, small, over the right end of the strip (with the panel's own order, when it has one)
@@ -1018,31 +1051,41 @@ private fun PlaceLine(game: GameView?, number: Int, count: Int, view: ArtBookLis
     }
 }
 
-/** The focused game's name and status under the strip, its genres as chips under them. */
+/**
+ * The focused game's name under the strip, its genres as chips under it. While the game runs, the Now Playing chip and
+ * the Resume / Close game pills sit here (user, 2026-12-08) instead of the plain "Playing" status, which is dropped.
+ */
 @Composable
-private fun CardCaption(game: GameView, running: Boolean) {
+private fun CardCaption(game: GameView, running: Boolean, onResume: () -> Unit = {}, onClose: () -> Unit = {}, highlight: Int = -1) {
     val type = Lumen.typography
+    val genres = game.meta?.genres.orEmpty().take(3)
     Column {
-        Row(verticalAlignment = Alignment.Bottom) {
+        // name with its genres as chips to the right (user, 2026-12-08), the "Playing" status only when not running
+        Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText(game.title, style = type.bodyStrong.copy(color = Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = CAPTION_NAME_SU.su))
-            Spacer(Modifier.width(LumenSpacing.S14.su))
-            BasicText(libraryTileStatus(game, running), style = type.bodySmall.copy(color = Color.White.copy(alpha = 0.6f)), maxLines = 1)
-        }
-        val genres = game.meta?.genres.orEmpty().take(3)
-        if (genres.isNotEmpty()) {
-            Spacer(Modifier.height(LumenSpacing.S8.su))
-            Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S8.su)) {
-                genres.forEach { genre ->
-                    BasicText(
-                        genre,
-                        style = type.caption.copy(color = Color.White.copy(alpha = 0.85f)),
-                        maxLines = 1,
-                        modifier = Modifier
-                            .background(Color.White.copy(alpha = 0.12f), Lumen.shapes.circle)
-                            .padding(horizontal = 12.su, vertical = 4.su),
-                    )
+            if (genres.isNotEmpty()) {
+                Spacer(Modifier.width(LumenSpacing.S14.su))
+                Row(horizontalArrangement = Arrangement.spacedBy(LumenSpacing.S8.su), verticalAlignment = Alignment.CenterVertically) {
+                    genres.forEach { genre ->
+                        BasicText(
+                            genre,
+                            style = type.caption.copy(color = Color.White.copy(alpha = 0.85f)),
+                            maxLines = 1,
+                            modifier = Modifier
+                                .background(Color.White.copy(alpha = 0.12f), Lumen.shapes.circle)
+                                .padding(horizontal = 12.su, vertical = 4.su),
+                        )
+                    }
                 }
             }
+            if (!running) {
+                Spacer(Modifier.width(LumenSpacing.S14.su))
+                BasicText(libraryTileStatus(game, running), style = type.bodySmall.copy(color = Color.White.copy(alpha = 0.6f)), maxLines = 1)
+            }
+        }
+        if (running) {
+            Spacer(Modifier.height(LumenSpacing.S10.su))
+            RunningGameActions(onResume = onResume, onClose = onClose, horizontal = true, highlight = highlight)
         }
     }
 }

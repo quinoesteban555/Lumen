@@ -8,6 +8,11 @@ package dev.odinportal.lumen.home.theme
 object SeleneWallpapers {
     const val ASSET_DIR = "third_party/wallpapers"
 
+    /** Android's own wallpaper (a live one too), seen through Lumen: kept as the background in place of a path. */
+    const val SYSTEM = "android-system"
+
+    fun isSystem(path: String?): Boolean = path == SYSTEM
+
     private val byTheme: Map<String, List<String>> = linkedMapOf(
         "selene" to listOf(),
         "catppuccin-latte" to listOf("catppuccin-latte/1-color-fade.jpg"),
@@ -45,7 +50,7 @@ object SeleneWallpapers {
 
     /** The wallpaper shown for [themeId] with the [chosen] one (null: the theme's own). Unknown paths fall back too. */
     fun resolve(themeId: String, chosen: String?): String? =
-        chosen?.takeIf { path -> isOwn(path) || byTheme.values.any { path in it } } ?: defaultFor(themeId)
+        chosen?.takeIf { path -> path == SYSTEM || isOwn(path) || byTheme.values.any { path in it } } ?: defaultFor(themeId)
 
     /** One of the user's own wallpapers ("Your wallpapers"), kept as its document URI. */
     fun isOwn(path: String): Boolean = path.startsWith("content://")

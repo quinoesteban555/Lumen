@@ -15,6 +15,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -83,6 +84,37 @@ class AndroidLibraryRepositoryTest {
         assertNull(other.lastPlayedAtMillis)
     }
 
+    /** 2026-12-13: each return to Lumen rewrote a RomM server's 20,000 games, busy as a game started. */
+    @Test
+    fun aScanThatFindsTheSameGamesWritesNothing() = runBlocking {
+        var now = 5_000L
+        native.games = listOf(discovered("android:a", "Alpha"), discovered("android:b", "Beta"))
+        val repo = repository(clock = { now })
+        repo.refresh()
+        repo.games.awaitSize(2)
+        now = 9_000L
+        repo.refresh()
+        assertEquals("unchanged: not written again", 5_000L, db.gameDao().get("android:a")!!.updatedAt)
+
+        native.games = listOf(discovered("android:a", "Alpha 2"), discovered("android:b", "Beta"))
+        repo.refresh()
+        assertEquals("changed: written", "Alpha 2", db.gameDao().get("android:a")!!.title)
+    }
+
+    @Test
+    fun aGameTakenOutOfTheLibraryOtherwiseIsWrittenAgainByTheNextScan() = runBlocking {
+        native.games = listOf(discovered("android:a", "Alpha"))
+        val repo = repository()
+        repo.refresh()
+        repo.games.awaitSize(1)
+        // pinned by hand over the found row, then unpinned: the row goes, and the next scan must bring it back
+        db.gameDao().upsertManual(db.gameDao().get("android:a")!!.copy(manual = true))
+        repo.unpinAndroidApp("android:a")
+        assertNull(db.gameDao().get("android:a"))
+        repo.refresh()
+        assertEquals("Alpha", db.gameDao().get("android:a")?.title)
+    }
+
     @Test
     fun uninstalledGameDisappearsButKeepsItsOverrides() = runBlocking {
         native.games = listOf(discovered("android:a", "Alpha"), discovered("android:b", "Beta"))
@@ -144,6 +176,23 @@ class AndroidLibraryRepositoryTest {
         assertEquals(listOf(GameSource.GAMENATIVE), report.failures.map { it.source })
         assertEquals("Lumen lost access to the GameNative Frontend Sync folder.", report.failures.single().error)
         assertEquals(2, repo.games.value.size)
+    }
+
+    /** A folder that reads but holds the wrong files (DroidDeck's one folder down) is reported, not a failure. */
+    @Test
+    fun aSourcesFolderProblemIsReportedBesideItsGames() = runBlocking {
+        val droidDeck = FakeSource(GameSource.DROIDDECK)
+        droidDeck.folderProblem = "DroidDeck's game files are in the droiddeck folder inside this one. Choose that folder."
+        val repo = repository(listOf(native, droidDeck))
+        repo.refresh()
+
+        val result = repo.lastRefresh.value!!.results.single { it.source == GameSource.DROIDDECK }
+        assertNull(result.error)
+        assertEquals(droidDeck.folderProblem, result.folderProblem)
+
+        droidDeck.folderProblem = null
+        repo.refresh()
+        assertNull(repo.lastRefresh.value!!.results.single { it.source == GameSource.DROIDDECK }.folderProblem)
     }
 
     @Test
@@ -282,12 +331,40 @@ class AndroidLibraryRepositoryTest {
         assertEquals(setOf("Alpha", "Portal 2"), games.map { it.title }.toSet())
     }
 
-    private fun repository(sources: List<LibrarySource> = listOf(native, gameNative)) = AndroidLibraryRepository(
+    /** Reddit, 2.0.0: more than one ROM folder. Each added folder is kept with its grant; removing it gives the grant back. */
+    @Test
+    fun moreRomsFoldersAreReadBesideTheRomsFolderAndRemovedWithTheirGrant() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val settings = DataStoreUiSettingsRepository(app)
+        val roms = DocumentsContract.buildTreeDocumentUri(SafLocation.EXTERNAL_STORAGE_AUTHORITY, "primary:ROMs")
+        val switch = DocumentsContract.buildTreeDocumentUri(SafLocation.EXTERNAL_STORAGE_AUTHORITY, "primary:Games/Switch")
+        settings.setRomsTreeUri(roms.toString())
+        try {
+            val repo = repository()
+            repo.addRomsFolder(switch)
+            // the ROMs folder itself isn't read twice
+            repo.addRomsFolder(roms)
+            assertEquals(listOf(switch.toString()), settings.currentAppPreferences().extraRomsTreeUris)
+            assertEquals(listOf(roms.toString(), switch.toString()), settings.currentAppPreferences().romsTreeUris)
+            assertTrue(repo.hasAccess(switch.toString()))
+
+            repo.removeRomsFolder(switch.toString())
+            assertEquals(emptyList<String>(), settings.currentAppPreferences().extraRomsTreeUris)
+            assertFalse(app.contentResolver.persistedUriPermissions.any { it.uri == switch })
+            assertTrue("the ROMs folder keeps its grant", repo.hasAccess(roms.toString()))
+        } finally {
+            app.contentResolver.persistedUriPermissions.toList().forEach { app.contentResolver.releasePersistableUriPermission(it.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            settings.setRomsTreeUri(null)
+            settings.updateExtraRomsTreeUris { emptyList() }
+        }
+    }
+
+    private fun repository(sources: List<LibrarySource> = listOf(native, gameNative), clock: () -> Long = { 5_000L }) = AndroidLibraryRepository(
         context = RuntimeEnvironment.getApplication(),
         database = db,
         scope = scope,
         sources = sources,
-        clock = { 5_000L },
+        clock = clock,
     )
 
     private suspend fun StateFlow<List<GameEntry>>.awaitSize(size: Int): List<GameEntry> =
@@ -305,6 +382,7 @@ class AndroidLibraryRepositoryTest {
             }
         @Volatile var games: List<DiscoveredGame> = emptyList()
         var failure: Exception? = null
+        override var folderProblem: String? = null
 
         override suspend fun discover(): List<DiscoveredGame> {
             failure?.let { throw it }

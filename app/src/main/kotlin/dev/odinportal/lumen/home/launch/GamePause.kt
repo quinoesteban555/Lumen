@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.home.launch
 
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.home.shell.DetachedGame
 import dev.odinportal.lumen.home.shell.GameDeparture
 import dev.odinportal.lumen.home.shell.GameFrontSignals
 import dev.odinportal.lumen.home.shell.GamePausePort
@@ -49,6 +50,8 @@ class GamePause(
     private val mutablePaused = MutableStateFlow(false)
     override val paused: StateFlow<Boolean> = mutablePaused.asStateFlow()
 
+    override val freezesNativeChildren: Boolean get() = gateway.freezesNativeChildren
+
     /** The game Lumen started and still has open; null when none. */
     @Volatile
     var game: Game? = null
@@ -56,6 +59,9 @@ class GamePause(
 
     /** The package this run froze (or may have: a freeze whose reply was lost) and hasn't unfrozen yet. */
     private var frozen: String? = null
+
+    /** Packages handed off this run as background slots ([detach], [suspendForSwitch]): kept frozen, so [sweep] skips them. */
+    private val keptSlots = mutableSetOf<String>()
     private var freezeJob: Job? = null
 
     /** The freeze of this pause found no process of the game: it was gone before Lumen came forward. */
@@ -158,10 +164,23 @@ class GamePause(
         if (mutablePaused.value) onResumeRequested()
     }
 
+    override var openGames: () -> List<dev.odinportal.lumen.home.shell.SwitchTarget> = { emptyList() }
+    override var onSwitchRequested: (String) -> Unit = {}
+    override var runningArt: () -> String? = { null }
+    override var runningGameId: () -> String? = { null }
+
+    /** The quick panel's Switch to: the shell brings that suspended game back once Lumen is in front. */
+    fun requestSwitch(gameId: String) {
+        onSwitchRequested(gameId)
+    }
+
     /** The quick panel's Close game, confirmed by the player: the shell closes the game Lumen started. */
     fun requestClose() {
         if (game != null) onCloseRequested()
     }
+
+    override fun dissolveIntoGame(packageName: String, start: (quiet: Boolean) -> Unit) =
+        GameScreenService.dissolveIntoGame(packageName, start)
 
     /** The game came back to the front some other way while paused: it only needs unfreezing. */
     fun resumeInPlace() {
@@ -222,6 +241,78 @@ class GamePause(
     }
 
     /**
+     * Moves the paused game out of the active slot WITHOUT unfreezing it, so the caller can keep it suspended in the
+     * background (a multi-slot Quick Resume slot) and own unfreezing it later ([releaseSlot]). The package stays written
+     * down in [store] for crash recovery. Returns null (and changes nothing) unless there is a paused game this run has
+     * actually frozen: a game not yet frozen can't be kept suspended reliably, so the caller ends it instead.
+     */
+    override suspend fun detach(): DetachedGame? {
+        val current = game ?: return null
+        val pkg = mutex.withLock {
+            val frozenPkg = frozen ?: return@withLock null
+            if (!mutablePaused.value || game !== current) return@withLock null
+            freezeJob?.cancel()
+            freezeJob = null
+            frozen = null
+            foundNoProcess = false
+            game = null
+            keptSlots += frozenPkg
+            frozenPkg
+        } ?: return null
+        mutablePaused.value = false
+        audio.release()
+        onChanged()
+        return DetachedGame(pkg, current.title)
+    }
+
+    /**
+     * Freezes the watched game now (Lumen is in front, so the game is in the background and safe to freeze) and hands it
+     * off as a background slot without it having been paused first. Mirrors [detach]'s ownership transfer: the package is
+     * written down for crash recovery, [game] is cleared so the next [watch] won't unfreeze it, and the caller unfreezes it
+     * later via [releaseSlot]. Returns null (changing nothing) when there's no game, it isn't freezable, or the freeze is
+     * refused/finds no process.
+     */
+    override suspend fun suspendForSwitch(): DetachedGame? {
+        val current = game ?: return null
+        if (!current.freezable) return null
+        val pkg = mutex.withLock {
+            if (game !== current) return@withLock null
+            freezeJob?.cancel()
+            freezeJob = null
+            val name = current.packageName
+            store.write(store.read() + name)
+            val result = gateway.freezeApp(name)
+            val kept = when (result) {
+                // frozen, or the call failed but may have frozen all the same (unfrozen later on Resume, harmless if not)
+                is FreezeResult.Done, is FreezeResult.Failed -> true
+                FreezeResult.NotRunning, FreezeResult.Refused, is FreezeResult.Unavailable -> {
+                    store.write(store.read() - name)
+                    false
+                }
+            }
+            if (!kept) return@withLock null
+            frozen = null
+            foundNoProcess = false
+            game = null
+            keptSlots += name
+            name
+        } ?: return null
+        mutablePaused.value = false
+        audio.release()
+        onChanged()
+        return DetachedGame(pkg, current.title)
+    }
+
+    /** Unfreezes a background slot's package and crosses it off [store]. Safe if it is already unfrozen or gone. */
+    override suspend fun releaseSlot(packageName: String) {
+        mutex.withLock {
+            keptSlots -= packageName
+            val result = gateway.unfreezeApp(packageName)
+            if (result.isSettled()) store.write(store.read() - packageName)
+        }
+    }
+
+    /**
      * Unfreezes every package an earlier run (or a lost backend) left frozen, except the game paused now: that one is
      * unfrozen by its Resume.
      */
@@ -229,7 +320,7 @@ class GamePause(
         if (store.read().isEmpty()) return
         mutex.withLock {
             val pausedNow = frozen.takeIf { mutablePaused.value }
-            for (pkg in store.read() - setOfNotNull(pausedNow)) {
+            for (pkg in store.read() - setOfNotNull(pausedNow) - keptSlots) {
                 if (gateway.unfreezeApp(pkg).isSettled()) {
                     store.write(store.read() - pkg)
                     if (pkg == frozen) frozen = null

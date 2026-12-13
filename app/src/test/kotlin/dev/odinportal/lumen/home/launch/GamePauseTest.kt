@@ -280,6 +280,44 @@ class GamePauseTest {
     }
 
     @Test
+    fun aGameSuspendedForASwitchStaysFrozenThroughASweepUntilItsSlotIsReleased() = runTest {
+        // Lumen coming back to the front sweeps; a game kept as a background slot must not be thawed by it
+        val pause = pause()
+        pause.watch("com.game", GameSource.EMULATION)
+        val kept = pause.suspendForSwitch()
+        assertEquals("com.game", kept?.packageName)
+        assertEquals(setOf("com.game"), store.packages)
+
+        pause.sweep()
+        assertEquals(listOf("freeze com.game"), gateway.calls)
+        assertEquals(setOf("com.game"), store.packages)
+
+        pause.releaseSlot("com.game")
+        assertEquals(listOf("freeze com.game", "unfreeze com.game"), gateway.calls)
+        assertEquals(emptySet<String>(), store.packages)
+    }
+
+    @Test
+    fun aDetachedSlotStaysFrozenThroughASweep() = runTest {
+        val pause = pause()
+        pause.watch("com.game", GameSource.EMULATION)
+        pause.pause()
+        advanceUntilIdle()
+        assertEquals("com.game", pause.detach()?.packageName)
+
+        pause.sweep()
+        assertEquals(listOf("freeze com.game"), gateway.calls)
+    }
+
+    @Test
+    fun aStreamIsNeverSuspendedForASwitch() = runTest {
+        val pause = pause()
+        pause.watch("com.stream", GameSource.MOONLIGHT)
+        assertNull(pause.suspendForSwitch())
+        assertTrue(gateway.calls.isEmpty())
+    }
+
+    @Test
     fun sweepKeepsWhatItCouldNotUnfreeze() = runTest {
         store.packages = setOf("com.left")
         gateway.unfreezeResult = FreezeResult.Unavailable(PrivilegedState.Connecting)

@@ -135,6 +135,45 @@ internal fun StoreBrowse(
             Modifier.align(Alignment.TopEnd).padding(end = (margin * k).su).testTag(STORE_SORT_LABEL_TAG),
             color = colors.ink82,
         )
+        if (items.isEmpty()) {
+            LText("Nothing here right now.", type.body.copy(fontSize = scale.sp(23f * k)), Modifier.align(Alignment.Center), color = colors.ink60)
+        } else {
+            val row = cell / BROWSE_COLUMNS
+            val target = -maxOf(0, row - 1) * rowPitch
+            val shift = remember(set, sort) { Animatable(target) }
+            LaunchedEffect(target) { shift.animateTo(target, tween(220, easing = LumenEasing.CubicOut)) }
+            val ringRoom = 24f
+            Box(
+                Modifier
+                    .padding(top = ((GRID_TOP - ringRoom) * k).su)
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                    .storeFade(k, 12f)
+                    .swipeSteps(horizontal = false, stepPx = scale.px(rowPitch * k), onStep = onPageStep),
+            ) {
+                val rows = (items.size + BROWSE_COLUMNS - 1) / BROWSE_COLUMNS
+                for (r in maxOf(0, row - 2)..minOf(rows - 1, row + 3)) {
+                    for (c in 0 until BROWSE_COLUMNS) {
+                        val i = r * BROWSE_COLUMNS + c
+                        val item = items.getOrNull(i) ?: break
+                        key(item.store + ":" + item.id) {
+                            val on = focused && !sortFocused && i == cell
+                            Box(
+                                Modifier
+                                    .offset(x = ((margin + c * pitch) * k).su, y = ((ringRoom + r * rowPitch) * k).su)
+                                    .graphicsLayer { translationY = shift.value * k * scale.pxPerSu }
+                                    .testTag("$STORE_GRID_TAG:$i")
+                                    .tapToFocus(on, onFocus = { onTapCell(i) }),
+                            ) {
+                                StoreCard(item, tile * k, on, k, small = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // last, so it sits above the grid, which takes swipes over the whole page
         val button = SORT_SIZE * k
         Box(
             Modifier
@@ -148,44 +187,6 @@ internal fun StoreBrowse(
             contentAlignment = Alignment.Center,
         ) {
             Image(painterResource(R.drawable.ic_sym_sort), null, Modifier.size((34f * k).su), colorFilter = ColorFilter.tint(colors.ink))
-        }
-        if (items.isEmpty()) {
-            LText("Nothing here right now.", type.body.copy(fontSize = scale.sp(23f * k)), Modifier.align(Alignment.Center), color = colors.ink60)
-            return@Box
-        }
-        val row = cell / BROWSE_COLUMNS
-        val target = -maxOf(0, row - 1) * rowPitch
-        val shift = remember(set, sort) { Animatable(target) }
-        LaunchedEffect(target) { shift.animateTo(target, tween(220, easing = LumenEasing.CubicOut)) }
-        val ringRoom = 24f
-        Box(
-            Modifier
-                .padding(top = ((GRID_TOP - ringRoom) * k).su)
-                .fillMaxSize()
-                .clipToBounds()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .storeFade(k, 12f)
-                .swipeSteps(horizontal = false, stepPx = scale.px(rowPitch * k), onStep = onPageStep),
-        ) {
-            val rows = (items.size + BROWSE_COLUMNS - 1) / BROWSE_COLUMNS
-            for (r in maxOf(0, row - 2)..minOf(rows - 1, row + 3)) {
-                for (c in 0 until BROWSE_COLUMNS) {
-                    val i = r * BROWSE_COLUMNS + c
-                    val item = items.getOrNull(i) ?: break
-                    key(item.store + ":" + item.id) {
-                        val on = focused && !sortFocused && i == cell
-                        Box(
-                            Modifier
-                                .offset(x = ((margin + c * pitch) * k).su, y = ((ringRoom + r * rowPitch) * k).su)
-                                .graphicsLayer { translationY = shift.value * k * scale.pxPerSu }
-                                .testTag("$STORE_GRID_TAG:$i")
-                                .tapToFocus(on, onFocus = { onTapCell(i) }),
-                        ) {
-                            StoreCard(item, tile * k, on, k, small = true)
-                        }
-                    }
-                }
-            }
         }
     }
 }

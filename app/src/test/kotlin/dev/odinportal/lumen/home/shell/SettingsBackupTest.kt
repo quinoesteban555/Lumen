@@ -67,11 +67,22 @@ class SettingsBackupTest {
         assertEquals(true, SettingsBackup.fromJson(old, paused).downloads?.paused)
     }
 
+    /** Second screen is backed up; a backup from before it keeps what is set now. */
+    @Test
+    fun theSecondScreenSwitchIsBackedUp() {
+        val on = current.copy(ui = UiSettings(secondScreen = true))
+        val off = current.copy(ui = UiSettings(secondScreen = false))
+        assertEquals(false, SettingsBackup.fromJson(off.toJson(), on).ui.secondScreen)
+        assertEquals(true, SettingsBackup.fromJson(on.toJson(), off).ui.secondScreen)
+        assertEquals(false, SettingsBackup.fromJson("""{"lumenBackup":1,"ui":{"oledBlack":true}}""", off).ui.secondScreen)
+    }
+
     @Test
     fun emulatorChoicesAreBackedUpAndAnOlderBackupKeepsThem() {
         val choices = dev.odinportal.lumen.core.library.EmulatorChoices(
             systems = mapOf("psx" to "com.retroarch.aarch64", "psp" to "org.ppsspp.ppssppgold"),
             games = mapOf("rom:psx:primary:ROMs/psx/Crash = Bandicoot.chd" to "com.github.stenzek.duckstation"),
+            runners = mapOf("gamenative:STEAM:1245620" to "com.winlator.cmod"),
         )
         val saved = current.copy(emulators = choices)
         assertEquals(saved, SettingsBackup.fromJson(saved.toJson(), current))

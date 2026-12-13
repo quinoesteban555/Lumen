@@ -76,7 +76,7 @@ class SettingsFocusInViewTest {
         compose.setContent { LumenShell(controller, systemReducedMotion = reduced) }
         compose.waitForIdle()
         press(KeyEvent.KEYCODE_DPAD_DOWN)
-        compose.onNodeWithTag(SettingsGroup.LOOK.key).assertIsFocused()
+        compose.onNodeWithTag(SettingsGroup.LAYOUTS.key).assertIsFocused()
         press(KeyEvent.KEYCODE_DPAD_RIGHT)
         val first = focusedNode().config.getOrNull(SemanticsProperties.TestTag)
         val seen = mutableSetOf<String?>()

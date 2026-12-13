@@ -23,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -73,8 +74,9 @@ class SteamAccountUiTest {
         steam: FakeSteamAccount = FakeSteamAccount(),
         installed: Set<GameSource> = setOf(GameSource.ANDROID_NATIVE, GameSource.GAMENATIVE),
         detection: dev.odinportal.lumen.home.shell.GameNativeDetection = dev.odinportal.lumen.home.shell.NoGameNativeDetection,
+        profiles: dev.odinportal.lumen.home.shell.ProfileStore = dev.odinportal.lumen.home.shell.MemoryProfileStore(),
     ) {
-        shell = FakeShell(games = games, scope = scope, sourceApps = FakeSourceApps(installed), steam = steam, gameNativeDetection = detection)
+        shell = FakeShell(games = games, scope = scope, sourceApps = FakeSourceApps(installed), steam = steam, gameNativeDetection = detection, profileStore = profiles)
         controller = ShellController(shell.deps, startWithOnboarding = false)
         compose.setContent { LumenShell(controller, systemReducedMotion = true) }
         compose.waitForIdle()
@@ -145,6 +147,50 @@ class SteamAccountUiTest {
 
         assertEquals(1, shell.steam.signOuts)
         compose.onNodeWithText("Sign in with Steam").assertExists()
+    }
+
+    private fun twoProfiles() = dev.odinportal.lumen.home.shell.MemoryProfileStore().apply {
+        val mode = dev.odinportal.lumen.home.shell.HomeMode.SPOTLIGHT
+        write(
+            dev.odinportal.lumen.home.shell.ProfileBook(
+                listOf(
+                    dev.odinportal.lumen.home.shell.Profile("p1", "Ana", "selene", emptySet(), mode),
+                    dev.odinportal.lumen.home.shell.Profile("p2", "Ben", "selene", emptySet(), mode),
+                ),
+                activeId = "p1",
+            ),
+        )
+    }
+
+    /** #22: on the shared account, the signed-in profile can sign in to its own; the account follows the profile. */
+    @Test
+    fun aProfileOnTheSharedAccountCanSignInToItsOwn() {
+        start(steam = FakeSteamAccount(SteamAccountState.SignedIn("family", "1", 3)), profiles = twoProfiles())
+        assertEquals("p1", shell.steam.profilesUsed.last())
+        openSettingsRow(SettingsKeys.STEAM_PROFILE_ACCOUNT)
+        compose.onNodeWithText("Steam account for Ana").assertExists()
+
+        compose.runOnUiThread { controller.navigate(Destination.SteamProfileSignIn) }
+        compose.waitForIdle()
+        assertEquals(1, shell.steam.profileQrStarts)
+        compose.onNodeWithText(STEAM_PROFILE_SIGN_IN_NOTE).assertExists()
+        press(InputAction.BACK)
+
+        compose.runOnUiThread { scope.launch { controller.profiles.switchTo("p2") } }
+        compose.waitForIdle()
+        assertEquals("p2", shell.steam.profilesUsed.last())
+        compose.runOnUiThread { scope.launch { controller.profiles.remove("p1") } }
+        compose.waitForIdle()
+        assertEquals(listOf("p1"), shell.steam.profilesForgotten)
+    }
+
+    @Test
+    fun aProfilesOwnAccountHasNoSecondSignInAndSignsOutToTheSharedOne() {
+        start(steam = FakeSteamAccount(SteamAccountState.SignedIn("kid", "2", 1, ownProfile = true)), profiles = twoProfiles())
+        openSettingsRow(SettingsKeys.STEAM_SIGN_OUT)
+        compose.onNodeWithTag(SettingsKeys.STEAM_PROFILE_ACCOUNT).assertDoesNotExist()
+        compose.focusSettingsRow(SettingsKeys.STEAM_SIGN_OUT)
+        compose.onNodeWithText(STEAM_PROFILE_SIGN_OUT_ABOUT).assertExists()
     }
 
     @Test
@@ -223,6 +269,23 @@ class SteamAccountUiTest {
             steamAccountAbout(SteamAccountState.SignedIn(null, "1", 3, syncError = "Steam didn't send your games: HTTP 401 (eresult 8)")),
         )
         assertEquals("Loading your games…", steamAccountAbout(SteamAccountState.SignedIn(null, "1", null, syncing = true)))
+    }
+
+    /** GitHub #7: family games come only with the QR sign-in, and only once installed; Settings says which. */
+    @Test
+    fun theSteamFamilyRowSaysWhyFamilyGamesAreMissing() {
+        val shared = SteamAccountState.SignedIn("gaben", "1", 3, familyGames = 12)
+        val failed = SteamAccountState.SignedIn("gaben", "1", 3, familyError = dev.odinportal.lumen.core.steam.SteamAccountManager.FAMILY_SIGN_IN_AGAIN)
+        assertTrue(showsSteamFamily(shared))
+        assertTrue(showsSteamFamily(failed))
+        assertEquals("no family, no row", false, showsSteamFamily(SteamAccountState.SignedIn("gaben", "1", 3)))
+        assertEquals(false, showsSteamFamily(null))
+        assertEquals(STEAM_FAMILY_ABOUT, steamFamilyAbout(shared))
+        assertEquals(dev.odinportal.lumen.core.steam.SteamAccountManager.FAMILY_SIGN_IN_AGAIN, steamFamilyAbout(failed))
+
+        start(steam = FakeSteamAccount(shared))
+        openSettingsRow(SettingsKeys.STEAM_FAMILY)
+        compose.onNodeWithText("12 games").assertExists()
     }
 
     @Test

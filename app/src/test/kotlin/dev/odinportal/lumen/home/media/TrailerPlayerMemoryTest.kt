@@ -2,6 +2,7 @@ package dev.odinportal.lumen.home.media
 
 import android.app.Application
 import android.widget.FrameLayout
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.SimpleCache
@@ -95,6 +96,32 @@ class TrailerPlayerMemoryTest {
         }
         assertEquals(1, exos.size)
         assertFalse(exos.single().released)
+        player.release()
+    }
+
+    /**
+     * Lumen#6: R3 changes only the volume and the audio focus (re-selecting tracks mid-play froze the picture while the
+     * audio buffered), and unmuting plays a trailer on that a lost audio focus paused.
+     */
+    @Test
+    fun muteKeepsTheAudioTrackAndUnmutingPlaysOn() {
+        val player = exoPlayer()
+        player.play(mp4("a"), muted = true, loop = true)
+        val exo = exos.single()
+        val tracks = exo.trackSelectionParameters
+        assertFalse(C.TRACK_TYPE_AUDIO in tracks.disabledTrackTypes)
+        assertEquals(0f, exo.volume)
+
+        exo.playWhenReady = false
+        player.setMuted(false)
+        assertEquals(tracks, exo.trackSelectionParameters)
+        assertEquals(1f, exo.volume)
+        assertTrue(exo.playWhenReady)
+
+        player.setMuted(true)
+        assertEquals(tracks, exo.trackSelectionParameters)
+        assertEquals(0f, exo.volume)
+        assertTrue(exo.playWhenReady)
         player.release()
     }
 

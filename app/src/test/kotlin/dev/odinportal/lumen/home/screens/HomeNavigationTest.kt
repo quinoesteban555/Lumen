@@ -184,10 +184,8 @@ class HomeNavigationTest {
         assertEquals(Destination.Settings, controller.navigator.current.destination)
     }
 
-    /** The menu opens on Achievements, in the middle; Lumen settings is two to its right, past Activity. */
+    /** The menu opens on Settings, in the middle (user, 2026-12-07). */
     private fun openSettingsFromMenu() {
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
-        press(KeyEvent.KEYCODE_DPAD_RIGHT)
         press(KeyEvent.KEYCODE_BUTTON_A)
     }
 

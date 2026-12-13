@@ -21,7 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * A settings search tile's name (QA 2026-12-05: "RetroAchieveme / nts"): it wraps between words, or steps its size down,
- * but never splits a word over two lines. Real text layout (native graphics), at the Odin's 1920 x 1080.
+ * but never splits a word over two lines. Real text layout (native graphics), at the device's 1920 x 1080.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)

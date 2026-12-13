@@ -66,10 +66,13 @@ class SnapshotAllowlistTest {
         // ADR-0019: a package name, validated inside the service (AppFreezePolicyTest, AppRunStatePolicyTest); never
         // sent to PServer
         val packageNameOps = setOf("freezeApp", "unfreezeApp", "runState", "readRunState", "taskIdOf")
+        // save sync: a path in an emulator's Android/data files folder, checked inside the service (AppDataPolicyTest);
+        // Shizuku only, never sent to PServer
+        val appDataOps = setOf("listAppData", "openAppData", "makeAppDataFolder", "readAppData", "writeAppData")
         for (surface in surfaces) {
             val methods = surface.declaredMethods.filter { !Modifier.isPrivate(it.modifiers) && !it.isSynthetic }
             for (method in methods) {
-                if (surface != PServerTransport::class.java && method.name in packageNameOps) continue
+                if (surface != PServerTransport::class.java && (method.name in packageNameOps || method.name in appDataOps)) continue
                 if (method.parameterTypes.any { it == String::class.java || it == List::class.java }) {
                     fail("${surface.simpleName}.${method.name} accepts a String or List")
                 }
@@ -84,7 +87,9 @@ class SnapshotAllowlistTest {
     fun aidlInterfaceIsTheAllowlist() {
         val methods = ILumenPrivileged::class.java.declaredMethods.map { it.name }.toSet()
         assertEquals(
-            setOf("info", "readSnapshot", "attach", "freezeApp", "unfreezeApp", "runState", "taskIdOf", "enableOwnAccessibilityService", "destroy"),
+            setOf("info", "readSnapshot", "attach", "freezeApp", "unfreezeApp", "runState", "taskIdOf", "enableOwnAccessibilityService", "destroy",
+                "listAppData", "openAppData", "makeAppDataFolder",
+            ),
             methods,
         )
         // D-4: the caller names nothing; the component is computed inside the service

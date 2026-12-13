@@ -7,6 +7,8 @@ import dev.odinportal.lumen.home.ui.LumenTabs
 import dev.odinportal.lumen.home.ui.FieldFrame
 import dev.odinportal.lumen.home.ui.rememberTextEntry
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.odinportal.lumen.core.library.GameIds
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.mutableStateOf
 import dev.odinportal.lumen.home.ui.thinScrollbar
@@ -75,7 +77,7 @@ import dev.odinportal.lumen.home.theme.LumenShapes
 /**
  * Every app on the device, from the menu's Apps, as a console's All apps page (user, 2026-12-05), with no header (user, 2026-12-07):
  * square tiles five across, each filled with the app's own art; the focused tile grows a little, takes the ring and
- * shows the name. A opens an app, Y adds it to the games, B goes back.
+ * shows the name. A opens an app, Y adds it to the games, View pins it to Home (or unpins it), B goes back.
  */
 @Composable
 fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
@@ -97,6 +99,13 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
     val focused = index.coerceIn(0, (list.size - 1).coerceAtLeast(0))
     val rows = (list.size + APPS_COLUMNS - 1) / APPS_COLUMNS
     val first = appsWindowStart(firstRow, focused / APPS_COLUMNS, APPS_FULL_ROWS, rows)
+    // Pin to home (#19): the focused app on Home's All without being a game; none for an app that is a game already
+    val games by controller.deps.library.games.collectAsStateWithLifecycle()
+    val hiddenGames by controller.deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
+    val pinnedApps by controller.deps.preferences.pinnedApps.collectAsStateWithLifecycle()
+    val gameIds = remember(games, hiddenGames) { games.mapTo(HashSet()) { it.id } + hiddenGames.filterNot { it.isRemoved }.map { it.id } }
+    val focusedApp = list.getOrNull(focused)
+    val pinLabel = focusedApp?.let { appPinLabel(it.packageName, gameIds, pinnedApps) }
 
     ScreenInput(controller, entry) { action, _ ->
         when (action) {
@@ -108,6 +117,14 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
             InputAction.CONFIRM -> list.getOrNull(focused)?.let { controller.openApp(it.packageName, it.label) }
             // any app as a game (user, 2026-12-07: a recomp, an emulator), then a platform of its own from its options
             InputAction.INFO -> list.getOrNull(focused)?.let { controller.addAppAsGame(it.packageName, it.label) }
+            InputAction.OPTIONS -> {
+                val app = focusedApp ?: return@ScreenInput false
+                when (pinLabel) {
+                    PIN_TO_HOME -> controller.pinAppToHome(app.packageName, app.label)
+                    UNPIN_FROM_HOME -> controller.unpinAppFromHome(GameIds.android(app.packageName), app.label, app.packageName)
+                    else -> return@ScreenInput false
+                }
+            }
             // Y searches by name, as the PS5's All apps
             InputAction.ALT -> {
                 controller.sounds.play(UiSound.CONFIRM)
@@ -146,6 +163,7 @@ fun AppsScreen(controller: ShellController, entry: BackStackEntry) {
         HintSet(
             left = listOf(Hint(InputAction.BACK, if (searchField.keyboardUp) "Hide keyboard" else if (searching) "End search" else "Back")),
             right = listOfNotNull(
+                pinLabel?.let { Hint(InputAction.OPTIONS, it) },
                 Hint(InputAction.INFO, "Add to games").takeIf { list.isNotEmpty() },
                 Hint(InputAction.ALT, "Search"),
                 Hint(InputAction.CONFIRM, "Open").takeIf { list.isNotEmpty() },
@@ -384,12 +402,22 @@ private fun AppsMark(k: Float) {
 
 internal fun appTileTag(packageName: String) = "appTile:$packageName"
 
+/** The Apps page's pin for [packageName]: Unpin when pinned, nothing for an app that is a game ([gameIds]), else Pin. */
+internal fun appPinLabel(packageName: String, gameIds: Set<String>, pinnedApps: Collection<String>): String? {
+    val id = GameIds.android(packageName)
+    return when {
+        id in pinnedApps -> UNPIN_FROM_HOME
+        id in gameIds -> null
+        else -> PIN_TO_HOME
+    }
+}
+
 internal const val APPS_WINDOW_TAG = "appsWindow"
 internal const val APPS_COLUMNS = 5
 internal const val APPS_FULL_ROWS = 2
 
 // px on a 1080-line screen (× k)
-/** The least margin beside the grid (a near-square panel); the Odin's is far wider, the grid being centred. */
+/** The least margin beside the grid (a near-square panel); the device's is far wider, the grid being centred. */
 private const val APPS_SIDE = 40f
 
 /** The grid's left edge on a [widthPx]-wide screen (× k): centred, never closer to the edge than [APPS_SIDE]. */

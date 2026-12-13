@@ -203,6 +203,16 @@ class StoreLayoutTest {
     }
 
     @Test
+    fun browseReachedByTheTabsShowsEveryGame() {
+        start()
+        // L1 from All wraps round to Browse: the grid was worked out (empty) on All and kept (seen on the device, 12-09)
+        press(KeyEvent.KEYCODE_BUTTON_L1)
+        compose.onNodeWithTag(STORE_SORT_LABEL_TAG).assertExists()
+        compose.onNodeWithText("Nothing here right now.").assertDoesNotExist()
+        compose.onNode(hasText("Alice VR") and hasAnyAncestor(hasTestTag("$STORE_GRID_TAG:0"))).assertExists()
+    }
+
+    @Test
     fun touchTapsFocusThenOpen() {
         start()
         compose.onNodeWithTag(STORE_FEATURED_TAG).performClick()

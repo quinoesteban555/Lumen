@@ -4,6 +4,8 @@ import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.InstallState
+import dev.odinportal.lumen.core.library.PinnedShortcuts
+import dev.odinportal.lumen.core.library.RefreshReport
 
 /** Where an export app (GameNative, DroidDeck) stands: Lumen reads the games it writes to its folder. */
 sealed interface ExportState {
@@ -15,6 +17,9 @@ sealed interface ExportState {
 
     /** The folder is there and readable, with no games in it: the export isn't on in the app yet. */
     data class NotExporting(val folder: String) : ExportState
+
+    /** The folder is readable but can't be the export's: [reason] says why and what to choose instead. */
+    data class WrongFolder(val folder: String, val reason: String) : ExportState
 
     data class Connected(val folder: String, val games: Int) : ExportState
 
@@ -39,13 +44,20 @@ sealed interface RomsState {
     data class Connected(val folder: String, val systems: Int, val games: Int) : RomsState
 }
 
-/** The library's folders as stored (null: not chosen). */
-data class StoredFolders(val library: String?, val gameNative: String?, val droidDeck: String?, val roms: String?)
+/** The library's folders as stored (null: not chosen); [extraRoms] are the other folders read for ROMs. */
+data class StoredFolders(
+    val library: String?,
+    val gameNative: String?,
+    val droidDeck: String?,
+    val roms: String?,
+    val extraRoms: List<String> = emptyList(),
+)
 
 /**
  * Everything the Game sources screen and its Settings row show. [gameNative] / [droidDeck] are null when that app isn't
- * installed. Folder access is [accessNeeded] when DroidDeck is installed or a GameNative folder is set (DroidDeck says
- * which games are installed only through its folder; Lumen finds GameNative's itself); ROMs are always optional.
+ * installed. Folder access is [accessNeeded] when DroidDeck is installed, a GameNative folder is set, or GameNative has
+ * no games without Steam (DroidDeck says which games are installed only through its folder; Lumen finds GameNative's
+ * itself from the owned Steam games); ROMs are always optional.
  */
 data class GameSourcesStatus(
     val accessAllowed: Boolean,
@@ -53,12 +65,14 @@ data class GameSourcesStatus(
     val gameNative: ExportState?,
     val droidDeck: ExportState?,
     val roms: RomsState,
+    /** Each of [StoredFolders.extraRoms], in order. */
+    val extraRoms: List<RomsState> = emptyList(),
 ) {
     val needsAttention: Boolean
         get() = (accessNeeded && !accessAllowed) ||
             // GameNative's folder is optional: only a lost one needs the player
             gameNative == ExportState.AccessLost || (droidDeck != null && droidDeck !is ExportState.Connected) ||
-            roms == RomsState.AccessLost
+            roms == RomsState.AccessLost || RomsState.AccessLost in extraRoms
 
     /**
      * The Settings row's status: "Set up" until a source is connected (or when access is lost), else the one connected source and its games
@@ -73,12 +87,10 @@ data class GameSourcesStatus(
                 when (gameNative) {
                     is ExportState.Connected -> "GameNative" to gameNative.games
                     is ExportState.Automatic -> "GameNative" to gameNative.games
-                    // no sync files: Lumen still finds GameNative's installed games itself
-                    is ExportState.NotExporting -> "GameNative" to 0
                     else -> null
                 },
                 (droidDeck as? ExportState.Connected)?.let { "DroidDeck" to it.games },
-                (roms as? RomsState.Connected)?.let { "ROMs" to it.games },
+                (listOf(roms) + extraRoms).filterIsInstance<RomsState.Connected>().takeIf { it.isNotEmpty() }?.let { found -> "ROMs" to found.sumOf { it.games } },
             )
             return when (connected.size) {
                 0 -> SET_UP
@@ -108,7 +120,9 @@ fun systemsLabel(count: Int): String = if (count == 1) "1 system" else "$count s
 /**
  * Works out [GameSourcesStatus] from the stored [folders], whether Lumen still holds access to a folder ([hasAccess]),
  * the library's games (visible and hidden: an export app's installed games are the files it wrote, a ROM is a game in a
- * system folder) and an ES-DE ROMs folder found on storage ([romsFound]).
+ * system folder), an ES-DE ROMs folder found on storage ([romsFound]), whether Lumen is signed in to Steam
+ * ([steamSignedIn]: GameNative's games without sync files come from the owned list) and what the last DroidDeck scan said
+ * about its folder ([droidDeckProblem]).
  */
 fun gameSourcesStatus(
     installed: Set<GameSource>,
@@ -116,36 +130,48 @@ fun gameSourcesStatus(
     hasAccess: (String) -> Boolean,
     games: List<GameEntry>,
     romsFound: String?,
+    steamSignedIn: Boolean,
+    droidDeckProblem: String? = null,
 ): GameSourcesStatus {
     fun readable(folder: String?) = folder != null && hasAccess(folder)
     fun export(source: GameSource, folder: String?): ExportState? {
         if (source !in installed) return null
         val count = games.count { it.source == source && it.installState == InstallState.INSTALLED }
-        if (folder == null) return if (source == GameSource.GAMENATIVE) ExportState.Automatic(count) else ExportState.NeedsAccess
+        // signed out of Steam, GameNative's games come only from its Frontend Sync files (Reddit, 2026-12-08: "Automatic"
+        // with nothing found hid the sync folder)
+        val needsSync = source == GameSource.GAMENATIVE && !steamSignedIn && count == 0
+        if (folder == null) {
+            return if (source == GameSource.GAMENATIVE && !needsSync) ExportState.Automatic(count) else ExportState.NeedsAccess
+        }
         if (!hasAccess(folder)) return ExportState.AccessLost
-        // GameNative's installed games come from Lumen's own reading of it, a sync folder or not
-        if (source == GameSource.GAMENATIVE) return ExportState.Automatic(count)
+        if (source == GameSource.GAMENATIVE) return if (needsSync) ExportState.NotExporting(folder) else ExportState.Automatic(count)
+        // both apps write `.steam` files, and each clears the folder's files it doesn't know
+        if (folders.gameNative != null && sameFolder(folder, folders.gameNative)) {
+            return ExportState.WrongFolder(folder, DROIDDECK_SHARES_GAMENATIVE_FOLDER)
+        }
+        if (count == 0 && droidDeckProblem != null) return ExportState.WrongFolder(folder, droidDeckProblem)
         return if (count == 0) ExportState.NotExporting(folder) else ExportState.Connected(folder, count)
     }
     val gameNative = export(GameSource.GAMENATIVE, folders.gameNative)
     val droidDeck = export(GameSource.DROIDDECK, folders.droidDeck)
+    fun romsIn(folder: String, romGames: List<GameEntry>): RomsState {
+        if (romGames.isEmpty()) return RomsState.Empty(folder)
+        val systems = romGames.mapNotNull { it.launchExtras[Emulation.EXTRA_SYSTEM] }.toSet().size.coerceAtLeast(1)
+        return RomsState.Connected(folder, systems, romGames.size)
+    }
+    val allRoms = games.filter { it.source == GameSource.EMULATION }
+    // a ROM found in another folder counts there (its document is addressed through that folder's tree)
+    val byExtra = folders.extraRoms.associateWith { folder -> allRoms.filter { it.launchExtras[Emulation.EXTRA_DOCUMENT_URI]?.startsWith("$folder/document/") == true } }
+    val extraRoms = folders.extraRoms.map { folder -> if (!hasAccess(folder)) RomsState.AccessLost else romsIn(folder, byExtra.getValue(folder)) }
     val roms = when {
         folders.roms == null -> romsFound?.let(RomsState::Found) ?: RomsState.NotSet
         !hasAccess(folders.roms) -> RomsState.AccessLost
-        else -> {
-            val romGames = games.filter { it.source == GameSource.EMULATION }
-            if (romGames.isEmpty()) {
-                RomsState.Empty(folders.roms)
-            } else {
-                val systems = romGames.mapNotNull { it.launchExtras[Emulation.EXTRA_SYSTEM] }.toSet().size.coerceAtLeast(1)
-                RomsState.Connected(folders.roms, systems, romGames.size)
-            }
-        }
+        else -> romsIn(folders.roms, allRoms - byExtra.values.flatten().toSet())
     }
     val exportApps = listOfNotNull(gameNative, droidDeck).filter { it !is ExportState.Automatic }
     // a library folder, or (folders chosen one by one before it existed) every export app's folder readable
     val accessAllowed = readable(folders.library) ||
-        (exportApps.isNotEmpty() && exportApps.all { it is ExportState.NotExporting || it is ExportState.Connected }) ||
+        (exportApps.isNotEmpty() && exportApps.all { it is ExportState.NotExporting || it is ExportState.Connected || it is ExportState.WrongFolder }) ||
         (exportApps.isEmpty() && readable(folders.roms))
     return GameSourcesStatus(
         accessAllowed = accessAllowed,
@@ -153,5 +179,27 @@ fun gameSourcesStatus(
         gameNative = gameNative,
         droidDeck = droidDeck,
         roms = roms,
+        extraRoms = extraRoms,
     )
 }
+
+/** Whether two stored folders are one: a granted tree and a folder inside another tree name it by the same document id. */
+private fun sameFolder(a: String, b: String): Boolean {
+    fun documentId(location: String): String {
+        val encoded = location.substringAfterLast("/document/", missingDelimiterValue = location.substringAfterLast("/tree/"))
+        return java.net.URLDecoder.decode(encoded, Charsets.UTF_8).trimEnd('/')
+    }
+    return documentId(a) == documentId(b)
+}
+
+internal const val DROIDDECK_SHARES_GAMENATIVE_FOLDER ="GameNative uses this folder. Choose another one for DroidDeck."
+
+/** Other apps' home screen shortcuts as games: [games] of them, and whether Lumen is the home app they reach. */
+data class ShortcutsState(val lumenIsHome: Boolean, val games: Int)
+
+fun shortcutsState(lumenIsHome: Boolean, games: List<GameEntry>): ShortcutsState =
+    ShortcutsState(lumenIsHome, games.count { PinnedShortcuts.shortcutId(it.launchExtras) != null })
+
+/** What the last scan found wrong with DroidDeck's folder (its files one folder down), or null. */
+fun droidDeckFolderProblem(report: RefreshReport?): String? =
+    report?.results?.firstOrNull { it.source == GameSource.DROIDDECK }?.folderProblem

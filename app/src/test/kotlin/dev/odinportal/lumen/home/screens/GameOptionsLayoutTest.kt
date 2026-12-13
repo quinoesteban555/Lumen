@@ -34,7 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Game options at the Odin's 1920 x 1080 (QA 2026-12-05): the eight rows of a Steam game not installed fit, so none is
+ * Game options at the device's 1920 x 1080 (QA 2026-12-05): the eight rows of a Steam game not installed fit, so none is
  * ever cut off under the title; a longer list scrolls a whole row at a time, never leaving one half shown at its top.
  */
 @RunWith(RobolectricTestRunner::class)
@@ -111,8 +111,8 @@ class GameOptionsLayoutTest {
     @Test
     fun nineRowsUseTheHeightAndNoneIsCutUnderTheTitle() {
         start()
-        assertEquals(10, rows().size)
-        // the list takes the room down to the hint bar, not just Selene's 680: on the Odin its rows fit in it
+        assertEquals(12, rows().size)
+        // the list takes the room down to the hint bar, not just Selene's 680: on the device its rows fit in it
         val perSu = compose.onRoot().fetchSemanticsNode().size.height / 1080f
         val list = compose.onNodeWithTag(GAME_OPTIONS_LIST_TAG, useUnmergedTree = true).fetchSemanticsNode()
         assertTrue("the list is ${list.size.height} px high", list.size.height > 680f * perSu)

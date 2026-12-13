@@ -84,7 +84,7 @@ val STEAM_SIGN_IN_STEPS = listOf(
     "Tap Scan a QR code and point it here",
 )
 
-/** The code's white card on the sign-in screen (400 px on the Odin) and on an empty tab (330 px). */
+/** The code's white card on the sign-in screen (400 px on the device) and on an empty tab (330 px). */
 private const val QR_CARD_SU = 380f // the RetroAchievements and SteamGridDB codes' size (user, 2026-12-07: Steam's looked small)
 internal const val INLINE_QR_CARD_SU = 264f
 private const val QR_PADDING_SU = 24f
@@ -122,7 +122,7 @@ fun qrImageBitmap(matrix: BitMatrix, dark: Color, light: Color): ImageBitmap {
  * badge, the right side names the account and follows the games coming in, and the screen goes back by itself.
  */
 @Composable
-fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
+fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry, forProfile: Boolean = false) {
     val steam = controller.deps.steam
     val qr by steam.qrState.collectAsStateWithLifecycle()
     val account by steam.state.collectAsStateWithLifecycle()
@@ -135,13 +135,13 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
     val gamesIn = approved && signedIn != null && !signedIn.syncing && signedIn.gameCount != null && signedIn.syncError == null
 
     LifecycleStartEffect(steam) {
-        steam.startQrSignIn()
+        steam.startQrSignIn(forProfile)
         onStopOrDispose { steam.cancelQrSignIn() }
     }
 
     fun retry() {
         controller.sounds.play(UiSound.CONFIRM)
-        steam.startQrSignIn()
+        steam.startQrSignIn(forProfile)
     }
 
     fun done() {
@@ -236,7 +236,7 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
                     }
                     Spacer(Modifier.height(LumenSpacing.S34.su))
                     LText(
-                        "The sign-in stays encrypted on this device and is used only to list your games.",
+                        if (forProfile) STEAM_PROFILE_SIGN_IN_NOTE else "The sign-in stays encrypted on this device and is used only to list your games.",
                         type.caption,
                         maxLines = 3,
                     )
@@ -245,6 +245,9 @@ fun SteamSignInScreen(controller: ShellController, entry: BackStackEntry) {
         } }
     }
 }
+
+/** The note under a profile's own sign-in: who uses it. */
+const val STEAM_PROFILE_SIGN_IN_NOTE = "Only this profile uses this sign-in. It stays encrypted on this device."
 
 /** The code the card showed last, kept behind the "approve on your phone" veil after the scan. */
 @Composable
@@ -498,7 +501,7 @@ fun SteamQrInline(
 /** The two steps beside the code on an empty tab. */
 internal val INLINE_SIGN_IN_STEPS = listOf("Open Steam on your phone", "Steam Guard > Scan a QR code")
 
-/** The code card, the gap and the words beside it: Lumen's sizes on the Odin, narrower on a 4:3 or near-square panel. */
+/** The code card, the gap and the words beside it: Lumen's sizes on the device, narrower on a 4:3 or near-square panel. */
 internal class SignInFit(val qr: Float, val gap: Float, val words: Float)
 
 /** The sign-in screen's fit, or with [inline] an empty tab's (a smaller code, a narrower text column). */

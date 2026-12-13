@@ -70,10 +70,10 @@ class ControlCenterTest {
 
     /**
      * User, 2026-12-07: no Search in the menu (View is Search); Captures, Achievements and Activity instead, nine items,
-     * opening on Achievements in the middle. No Power.
+     * opening on Settings in the middle. No Power.
      */
     @Test
-    fun theMenuOpensOnAchievementsInTheMiddleWithNoSearchOrPower() {
+    fun theMenuOpensOnSettingsInTheMiddleWithNoSearchOrPower() {
         start()
         press(KeyEvent.KEYCODE_BUTTON_START)
         compose.onNodeWithText("Achievements").assertExists()
@@ -81,12 +81,12 @@ class ControlCenterTest {
         compose.onNodeWithText("Power").assertDoesNotExist()
         val menu = ControlCenter(controller)
         assertEquals(
-            listOf("profile", "editProfile", "apps", "captures", "achievements", "activity", "settings", "theme", "sound"),
+            listOf("profile", "editProfile", "apps", "captures", "settings", "achievements", "activity", "theme", "sound"),
             menu.items().map { it.key },
         )
         assertEquals(4, menu.openIndex(menu.items()))
         press(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(Destination.AchievementsHub, controller.navigator.current.destination)
+        assertEquals(Destination.Settings, controller.navigator.current.destination)
     }
 
     /** User, 2026-12-07: the layout is chosen in Settings > Home Screen > Layout only, never from the menu. */
@@ -134,15 +134,16 @@ class ControlCenterTest {
     fun eachMenuItemPlaysExactlyOneSound() {
         start()
         shell.systemActions.apps = (1..12).map { dev.odinportal.lumen.home.shell.InstalledApp("App $it", "pkg.app$it") }
-        // the menu opens on Achievements (index 4 of profile, edit, apps, captures, achievements, activity, settings, theme, sound)
+        // the menu opens on Settings (index 4 of profile, edit, apps, captures, settings, achievements, activity, theme, sound);
+        // a screen opens with Confirm, a card with the panel sound (user, 2026-12-07)
         val expected = linkedMapOf(
-            -4 to UiSound.OPEN_PANEL, // Switch profile: who's playing
-            -3 to UiSound.OPEN_PANEL, // Edit profile (no profile yet: who's playing)
+            -4 to UiSound.CONFIRM, // Switch profile: who's playing
+            -3 to UiSound.CONFIRM, // Edit profile (no profile yet: who's playing)
             -2 to UiSound.CONFIRM, // Apps
-            -1 to UiSound.OPEN_PANEL, // Captures
-            0 to UiSound.OPEN_PANEL, // Achievements
-            1 to UiSound.OPEN_PANEL, // Activity
-            2 to UiSound.OPEN_PANEL, // Lumen settings
+            -1 to UiSound.CONFIRM, // Captures
+            0 to UiSound.CONFIRM, // Lumen settings
+            1 to UiSound.CONFIRM, // Achievements
+            2 to UiSound.CONFIRM, // Activity
             3 to UiSound.CONFIRM, // Theme
             4 to UiSound.OPEN_PANEL, // the Sound card
         )
@@ -153,6 +154,7 @@ class ControlCenterTest {
             val key = if (offset < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
             repeat(kotlin.math.abs(offset)) { press(key) }
             shell.sounds.played.clear()
+            shell.now += 1_000
             press(KeyEvent.KEYCODE_BUTTON_A)
             compose.mainClock.advanceTimeBy(1_000)
             compose.waitForIdle()
@@ -160,23 +162,25 @@ class ControlCenterTest {
         }
     }
 
-    /** Who's playing opens a profile's steps (Y) or a new one's (A on Add) with one sound, not Confirm and then theirs. */
+    /** Who's playing opens a profile's steps (Y) or a new one's (A on Add) with one sound: Confirm, as every screen (user, 2026-12-07). */
     @Test
     fun profileStepsFromWhosPlayingPlayOneSound() {
         start()
         compose.runOnUiThread { controller.navigate(Destination.Who()) }
         compose.waitForIdle()
         shell.sounds.played.clear()
+        shell.now += 1_000
         press(KeyEvent.KEYCODE_BUTTON_Y)
         assertTrue(controller.navigator.current.destination is Destination.ProfileEdit)
-        assertEquals(listOf(UiSound.OPEN_PANEL), shell.sounds.played)
+        assertEquals(listOf(UiSound.CONFIRM), shell.sounds.played)
 
         press(KeyEvent.KEYCODE_BUTTON_B)
         press(KeyEvent.KEYCODE_DPAD_RIGHT) // Add
         shell.sounds.played.clear()
+        shell.now += 1_000
         press(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(Destination.ProfileEdit(null), controller.navigator.current.destination)
-        assertEquals(listOf(UiSound.OPEN_PANEL), shell.sounds.played)
+        assertEquals(listOf(UiSound.CONFIRM), shell.sounds.played)
     }
 
     @Test

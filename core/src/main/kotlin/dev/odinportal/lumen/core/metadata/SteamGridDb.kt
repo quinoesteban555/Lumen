@@ -3,7 +3,16 @@ package dev.odinportal.lumen.core.metadata
 import org.json.JSONObject
 import java.net.URLEncoder
 
-data class SgdbImage(val url: String, val width: Int, val height: Int, val mime: String?, val score: Int, val language: String? = null) {
+data class SgdbImage(
+    val url: String,
+    val width: Int,
+    val height: Int,
+    val mime: String?,
+    val score: Int,
+    val language: String? = null,
+    /** SteamGridDB's small copy, for a list of them. */
+    val thumb: String? = null,
+) {
     val english: Boolean get() = EnglishMedia.isEnglishImage(language)
 }
 
@@ -70,6 +79,7 @@ object SteamGridDb {
                     mime = item.optStringOrNull("mime"),
                     score = item.optInt("upvotes") - item.optInt("downvotes"),
                     language = item.optStringOrNull("language"),
+                    thumb = item.optStringOrNull("thumb"),
                 )
             }
             ?.sortedWith(

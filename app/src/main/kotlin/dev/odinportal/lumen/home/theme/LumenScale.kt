@@ -49,7 +49,7 @@ class LumenScale(
     fun strokeDp(su: Float): Dp = (strokePx(su) / density).dp
 
     /**
-     * A horizontal measure (a margin, a column) that is [wide] on a canvas as wide as the Odin's (16:9 at the default UI
+     * A horizontal measure (a margin, a column) that is [wide] on a canvas as wide as the device's (16:9 at the default UI
      * size, [WIDE_CANVAS_SU]) and tightens linearly to [narrow] on the narrowest (a near-square or 4:3 panel at a large
      * UI size, [NARROW_CANVAS_SU]); wider canvases keep [wide], narrower ones [narrow].
      */
@@ -61,7 +61,7 @@ class LumenScale(
     companion object {
         const val CANVAS_HEIGHT_SU = 1080f
 
-        /** The Odin's canvas width at the default UI size (1920 px at 1.25 px/su). */
+        /** The device's canvas width at the default UI size (1920 px at 1.25 px/su). */
         const val WIDE_CANVAS_SU = 1536f
 
         /** What the hint bar ([LumenSpacing.HINT_BAR_HEIGHT]) measures in Selene's px at the default UI size (104 / 0.8). */
@@ -72,17 +72,17 @@ class LumenScale(
         const val NARROW_CANVAS_SU = 880f
 
         /**
-         * The panel height (inches) the UI sizes are tuned for: a 6" 16:9 panel such as the Odin 3's, 2.94" tall. On a
+         * The panel height (inches) the UI sizes are tuned for: a 6" 16:9 panel such as the device's, 2.94" tall. On a
          * shorter panel everything would shrink with it, so the UI size grows by the shortfall ([uiScaleFor]).
          */
         const val REFERENCE_PANEL_HEIGHT_INCHES = 2.9f
 
-        /** The largest UI scale the layouts are designed for (UI size Large on the Odin: a 720-su-tall canvas). */
+        /** The largest UI scale the layouts are designed for (UI size Large on the device: a 720-su-tall canvas). */
         const val MAX_UI_SCALE = 1.5f
 
         /**
          * The UI scale for the UI size setting's [chosen] scale on a panel [panelHeightInches] tall: unchanged on the
-         * reference panel and taller ones (the Odin keeps Selene's look), grown in proportion on shorter ones (a 3.9"
+         * reference panel and taller ones (the device keeps Selene's look), grown in proportion on shorter ones (a 3.9"
          * Retroid Pocket Mini or the Thor's lower screen) so letters keep about the same physical size, up to
          * [MAX_UI_SCALE]. A chosen scale above that is kept as it is. Null (the display doesn't say) changes nothing.
          */

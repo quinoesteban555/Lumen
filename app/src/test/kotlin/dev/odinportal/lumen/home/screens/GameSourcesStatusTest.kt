@@ -22,7 +22,9 @@ class GameSourcesStatusTest {
         lost: Set<String> = emptySet(),
         games: List<dev.odinportal.lumen.core.library.GameEntry> = emptyList(),
         romsFound: String? = null,
-    ) = gameSourcesStatus(installed, folders, { it !in lost }, games, romsFound)
+        steamSignedIn: Boolean = true,
+        droidDeckProblem: String? = null,
+    ) = gameSourcesStatus(installed, folders, { it !in lost }, games, romsFound, steamSignedIn, droidDeckProblem)
 
     @Test
     fun nothingSetNeedsFolderAccessForDroidDeckOnly() {
@@ -94,6 +96,27 @@ class GameSourcesStatusTest {
         assertEquals("ROMs · 3 games", s.summary)
     }
 
+    /** Reddit, 2.0.0: more than one ROM folder; each says its own games, and a lost one needs the player. */
+    @Test
+    fun otherRomsFoldersCountTheirOwnGames() {
+        val switch = "content://x/tree/primary%3AGames%2FSwitch"
+        fun rom(n: Int, tree: String, system: String) = fakeGame(n, GameSource.EMULATION).copy(
+            launchExtras = mapOf("system" to system, "document_uri" to "$tree/document/primary%3A$n"),
+        )
+        val games = listOf(rom(1, roms, "nes"), rom(2, roms, "psx"), rom(3, switch, "switch"), rom(4, switch, "switch"))
+        val folders = StoredFolders(null, null, null, roms, listOf(switch))
+        val s = status(installed = emptySet(), folders = folders, games = games)
+        assertEquals(RomsState.Connected(roms, systems = 2, games = 2), s.roms)
+        assertEquals(listOf(RomsState.Connected(switch, systems = 1, games = 2)), s.extraRoms)
+        assertEquals("ROMs · 4 games", s.summary)
+        assertFalse(s.needsAttention)
+
+        val lost = status(installed = emptySet(), folders = folders, games = games, lost = setOf(switch))
+        assertEquals(listOf(RomsState.AccessLost), lost.extraRoms)
+        assertTrue(lost.needsAttention)
+        assertEquals(listOf<RomsState>(RomsState.Empty(switch)), status(installed = emptySet(), folders = folders).extraRoms)
+    }
+
     @Test
     fun severalConnectedSourcesSumTheirGames() {
         val games = listOf(fakeGame(1, GameSource.GAMENATIVE), fakeGame(2, GameSource.DROIDDECK), fakeGame(3, GameSource.DROIDDECK))
@@ -146,5 +169,52 @@ class GameSourcesStatusTest {
         val found = status(installed, games = games)
         assertEquals(ExportState.Automatic(2), found.gameNative)
         assertEquals("GameNative · 2 games", found.summary)
+    }
+
+    /** Reddit, 2026-12-08: "No front end sync option shows up". Signed out of Steam, Frontend Sync is GameNative's only way in. */
+    @Test
+    fun gameNativeSignedOutOfSteamWithNoGamesAsksForItsFrontendSyncFolder() {
+        val installed = setOf(GameSource.GAMENATIVE)
+        val none = status(installed, steamSignedIn = false)
+        assertEquals(ExportState.NeedsAccess, none.gameNative)
+        assertTrue(none.accessNeeded)
+        assertTrue(none.needsAttention)
+        assertEquals("Set up", none.summary)
+
+        val empty = status(installed, StoredFolders(lib, gn, null, null), steamSignedIn = false)
+        assertEquals(ExportState.NotExporting(gn), empty.gameNative)
+        assertEquals("an empty sync folder isn't a connected source", "Set up", empty.summary)
+
+        val synced = status(installed, StoredFolders(lib, gn, null, null), steamSignedIn = false, games = listOf(fakeGame(1, GameSource.GAMENATIVE)))
+        assertEquals(ExportState.Automatic(1), synced.gameNative)
+        assertEquals("GameNative · 1 game", synced.summary)
+    }
+
+    @Test
+    fun droidDeckSharingGameNativesFolderIsTheWrongFolder() {
+        // the same folder reached as a tree or as a folder inside one
+        val gnTree = "content://x/tree/primary%3ALumen%2Fgamenative"
+        val s = status(folders = StoredFolders(lib, gn, gnTree, null))
+        assertEquals(ExportState.WrongFolder(gnTree, DROIDDECK_SHARES_GAMENATIVE_FOLDER), s.droidDeck)
+        assertTrue(s.needsAttention)
+        assertTrue("the folder itself is readable", s.accessAllowed)
+    }
+
+    @Test
+    fun droidDeckFilesOneFolderDownAreSaidUntilItHasGames() {
+        val problem = "DroidDeck's game files are in the droiddeck folder inside this one. Choose that folder."
+        assertEquals(ExportState.WrongFolder(dd, problem), status(folders = StoredFolders(lib, gn, dd, null), droidDeckProblem = problem).droidDeck)
+        assertEquals(
+            ExportState.Connected(dd, 1),
+            status(folders = StoredFolders(lib, gn, dd, null), droidDeckProblem = problem, games = listOf(fakeGame(1, GameSource.DROIDDECK))).droidDeck,
+        )
+    }
+
+    @Test
+    fun shortcutsCountOtherAppsShortcutsAndSayWhetherLumenIsHome() {
+        val shortcut = fakeGame(1).copy(launchExtras = mapOf(dev.odinportal.lumen.core.library.PinnedShortcuts.EXTRA_SHORTCUT_ID to "uuid-1"))
+        val games = listOf(shortcut, fakeGame(2))
+        assertEquals(ShortcutsState(lumenIsHome = false, games = 1), shortcutsState(false, games))
+        assertEquals(ShortcutsState(lumenIsHome = true, games = 0), shortcutsState(true, listOf(fakeGame(2))))
     }
 }

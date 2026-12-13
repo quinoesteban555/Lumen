@@ -26,7 +26,7 @@ class HostIdContinuityTest {
         assertEquals(mapOf("new" to "old"), HostIdContinuity.remap(listOf(incoming("new", "Meccha Chameleon")), known))
     }
 
-    /** What the Odin already had: the new id came in as its own game; the older one, with the history, wins. */
+    /** What the device already had: the new id came in as its own game; the older one, with the history, wins. */
     @Test
     fun aSplitThatAlreadyHappenedGoesBackToTheOlderGame() {
         val known = listOf(KnownHostGame("old", "Detroit: Become Human", 100), KnownHostGame("new", "Detroit: Become Human", 900))

@@ -99,7 +99,7 @@ class OverlayGameCloser(
         main.postDelayed({
             val appInfo = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
-            if (runCatching { context.startActivity(appInfo) }.isFailure) {
+            if (runCatching { context.startActivity(appInfo, dev.odinportal.lumen.home.display.MainDisplayLaunch.options()) }.isFailure) {
                 leaving = true
                 onDone(false)
                 return@postDelayed

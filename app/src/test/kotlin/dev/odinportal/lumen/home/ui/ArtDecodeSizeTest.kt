@@ -12,7 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Art is never decoded smaller than it is drawn on the Odin's 1920 x 1080 panel, focus zoom included (else it blurs). */
+/** Art is never decoded smaller than it is drawn on the device's 1920 x 1080 panel, focus zoom included (else it blurs). */
 class ArtDecodeSizeTest {
     private val scales = UiSize.entries.map { LumenScale.from(1920, 1080, 2.30625f, it.scale, 1f) }
 

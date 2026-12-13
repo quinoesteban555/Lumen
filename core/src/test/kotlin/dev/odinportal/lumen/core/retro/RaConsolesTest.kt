@@ -35,8 +35,10 @@ class RaConsolesTest {
 
     @Test
     fun everyLumenSystemHasAConsole() {
-        // (RetroAchievements has no Switch)
-        Emulation.systems.filter { it.id != "switch" }.forEach { assertTrue(it.id, RaConsoles.forSystem(it.id, "x.bin") != null) }
+        // RetroAchievements has none of these: their games simply have no achievements
+        val notOnRa = setOf("xbox360", "xbox", "windows", "ps3", "switch", "switch2", "wiiu")
+        Emulation.systems.filter { it.id !in notOnRa }.forEach { assertTrue(it.id, RaConsoles.forSystem(it.id, "x.bin") != null) }
+        notOnRa.forEach { assertNull(it, RaConsoles.forSystem(it, "Game.iso")) }
         assertNull(RaConsoles.forSystem("unknown", "x.bin"))
     }
 

@@ -72,7 +72,7 @@ fun SurpriseScreen(controller: ShellController, entry: BackStackEntry) {
     val kids = controller.profiles.activeKids
     val library = androidx.compose.runtime.remember(allGames, kids) { dev.odinportal.lumen.home.shell.KidsRules.visible(allGames, kids) }
     val metadata by deps.metadata.all.collectAsStateWithLifecycle()
-    val all = remember(library, metadata) { oneCopyPerSteamGame(library.map { GameView(it, metadata[it.id]) }) }
+    val all = remember(library, metadata) { oneCopyPerGame(library.map { GameView(it, metadata[it.id]) }) }
     var pool by remember {
         mutableIntStateOf(if (rememberedPool >= 0) rememberedPool else if (all.any { it.entry.installState == InstallState.INSTALLED }) 0 else 2)
     }

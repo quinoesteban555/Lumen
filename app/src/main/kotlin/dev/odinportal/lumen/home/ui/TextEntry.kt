@@ -90,7 +90,7 @@ class TextEntry internal constructor(
     /**
      * Where the focus sits while the field is chosen but not typed in, on a screen that puts [holder] on the field's
      * frame (`focusRequester(holder)` + `onFocusChanged { holderFocused = it.isFocused }` + `focusable()`): the text
-     * field itself never takes the focus from the D-pad. A focused text field starts an input session, and on the Odin
+     * field itself never takes the focus from the D-pad. A focused text field starts an input session, and on the device
      * the system then brings its keyboard up whatever `showKeyboardOnFocus` says (QA 2026-12-05), so only [open] (A, a
      * tap) moves the focus into it.
      */

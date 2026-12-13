@@ -1,6 +1,7 @@
 package dev.odinportal.lumen.home.screens
 
 import dev.odinportal.lumen.home.ui.label
+import dev.odinportal.lumen.core.library.PcRunners
 import dev.odinportal.lumen.home.shell.LocalInputDispatch
 import dev.odinportal.lumen.home.shell.swipeSteps
 import dev.odinportal.lumen.home.shell.tapToFocus
@@ -67,6 +68,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.odinportal.lumen.core.library.Emulation
+import dev.odinportal.lumen.core.library.GameCopies
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.home.ui.LumenIconImage
@@ -109,8 +111,11 @@ private class GameOption(
 /** Selene's game options levels (`GameOptionsScreen.Level`): the main list, and the lists its rows open. */
 internal enum class OptionLevel(val title: String) {
     MAIN("Game options"),
+    ARTWORK("Artwork"),
     METADATA("Metadata source"),
     EMULATOR("Play with"),
+    RUNNER("Play with"),
+    SOURCES("Play on"),
     COLLECTIONS("Collections and platform"),
     PLATFORM("Platform"),
     PLATFORM_ICON("Icon"),
@@ -134,12 +139,14 @@ internal fun optionTitle(gameTitle: String, levels: List<OptionLevel>): String =
  * (a switch flips in place, a row with a chevron opens its level), B steps back a level, then leaves.
  */
 @Composable
-fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId: String, playWith: Boolean = false) {
+fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId: String, playWith: Boolean = false, playOn: Boolean = false) {
     val deps = controller.deps
     val games by deps.library.games.collectAsStateWithLifecycle()
     val hidden by deps.libraryActions.hiddenGames.collectAsStateWithLifecycle()
     val game = games.firstOrNull { it.id == gameId } ?: hidden.firstOrNull { it.id == gameId }
     val emulatorChoices by deps.libraryActions.emulatorChoices.collectAsStateWithLifecycle()
+    val offHome by deps.preferences.offHomeGames.collectAsStateWithLifecycle()
+    val userArt by deps.metadata.userArt.collectAsStateWithLifecycle()
 
     LaunchedEffect(game == null) {
         if (game == null && controller.navigator.current == entry) controller.navigator.back()
@@ -154,14 +161,25 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
             save = { list -> list.map { it.name } },
             restore = { names -> mutableStateListOf(*names.map(OptionLevel::valueOf).toTypedArray()) },
         ),
-    ) { if (playWith && game.source == GameSource.EMULATION) mutableStateListOf(OptionLevel.MAIN, OptionLevel.EMULATOR) else mutableStateListOf(OptionLevel.MAIN) }
+    ) {
+        when {
+            playOn -> mutableStateListOf(OptionLevel.MAIN, OptionLevel.SOURCES)
+            playWith && game.source == GameSource.EMULATION -> mutableStateListOf(OptionLevel.MAIN, OptionLevel.EMULATOR)
+            else -> mutableStateListOf(OptionLevel.MAIN)
+        }
+    }
     // each level keeps its own row, as Selene's Level.Index does (back from a level lands on the row that opened it)
     val indices = remember { mutableStateMapOf<OptionLevel, Int>() }
     val level = levels.last()
     val options = when (level) {
-        OptionLevel.MAIN -> gameOptions(controller, game, emulatorChoices.games[game.id]) { levels.add(it) }
+        OptionLevel.MAIN -> GameCopies.copiesOf(game, games).let { copies ->
+            gameOptions(controller, game, emulatorChoices.games[game.id], copies.any { it.id in offHome }, copies.size) { levels.add(it) }
+        }
+        OptionLevel.ARTWORK -> artworkOptions(controller, game, userArt[game.id].orEmpty())
         OptionLevel.METADATA -> metadataOptions(controller, game)
         OptionLevel.EMULATOR -> emulatorOptions(controller, game, emulatorChoices.games[game.id])
+        OptionLevel.RUNNER -> emulatorChoices.runners.let { runnerOptions(controller, game, games) }
+        OptionLevel.SOURCES -> sourceOptions(controller, game, games)
         OptionLevel.COLLECTIONS -> collectionOptions(controller, game, collections) + platformOptions(controller, game, platforms) { levels.add(it) }
         OptionLevel.PLATFORM -> platformOptions(controller, game, platforms) { levels.add(it) }
         OptionLevel.PLATFORM_ICON -> platformIconOptions(controller, game, platforms)
@@ -264,7 +282,7 @@ fun GameOptionsScreen(controller: ShellController, entry: BackStackEntry, gameId
                         }
                     }
                 }
-                // the list takes the height down to the hint bar (Selene's 680 left a few su short on the Odin, so seven rows
+                // the list takes the height down to the hint bar (Selene's 680 left a few su short on the device, so seven rows
                 // that fit scrolled, the first half under the title: QA 2026-12-05) and scrolls a whole row at a time to keep
                 // the chosen row in view, never leaving a row cut off at its top
                 // touch: a tap focuses a row (the next tap is A), a drag steps the focus as Up / Down
@@ -375,17 +393,17 @@ private fun emulatorsFor(controller: ShellController, game: GameEntry): List<Str
     return controller.deps.libraryActions.installedEmulators(system, Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]))
 }
 
-private fun gameOptions(controller: ShellController, game: GameEntry, emulatorChoice: String?, open: (OptionLevel) -> Unit): List<GameOption> = buildList {
+private fun gameOptions(controller: ShellController, game: GameEntry, emulatorChoice: String?, offHome: Boolean, copies: Int, open: (OptionLevel) -> Unit): List<GameOption> = buildList {
     val back = { if (controller.navigator.current.destination is Destination.GameOptions) controller.navigator.back() }
     if (controller.isRunning(game)) {
-        add(GameOption("Resume", null, LumenIcon.PLAY) { back(); controller.launch(game) })
-        add(GameOption("Close game", "Unsaved progress is lost.", LumenIcon.CLOSE) { back(); controller.closeRunningGame() })
+        add(GameOption("Resume", null, LumenIcon.PLAY) { back(); controller.launch(game, askSource = false) })
+        add(GameOption("Close game", "Unsaved progress is lost.", LumenIcon.CLOSE) { back(); controller.closeGame(game) })
     } else if (game.installState == InstallState.NOT_INSTALLED) {
-        add(GameOption("Install", "Opens ${game.source.label()} to install it.", LumenIcon.INSTALL) { back(); controller.launch(game) })
+        add(GameOption("Install", "Opens ${game.source.label()} to install it.", LumenIcon.INSTALL) { back(); controller.launch(game, askSource = false) })
     } else {
-        add(GameOption("Play", null, LumenIcon.PLAY) { back(); controller.launch(game) })
+        add(GameOption("Play", null, LumenIcon.PLAY) { back(); controller.launch(game, askSource = false) })
     }
-    // PULSE owns CPU, GPU and fan on the Odin (Lumen only observes it): per-game performance is set there
+    // PULSE owns CPU, GPU and fan on the device (Lumen only observes it): per-game performance is set there
     if (controller.deps.systemActions.hasApp(Integrations.PULSE_PACKAGE)) {
         add(GameOption("Performance in PULSE", "CPU, GPU and fan profile for this game.", LumenIcon.PERFORMANCE) {
             back()
@@ -403,6 +421,14 @@ private fun gameOptions(controller: ShellController, game: GameEntry, emulatorCh
         val current = emulatorChoice?.takeIf { it in emulators }?.let { Emulation.emulatorLabel(it, emulators) } ?: SYSTEM_DEFAULT
         add(GameOption("Play with…", current, LumenIcon.EMULATION, opens = true) { open(OptionLevel.EMULATOR) })
     }
+    // a PC game pinned from Winlator or GameHub: which runner Play starts it in (issue 18)
+    val runnerCopies = GameCopies.copiesOf(game, controller.deps.library.games.value).filter { PcRunners.runnerOf(it) != null }
+    if (runnerCopies.isNotEmpty()) {
+        val current = controller.runnerCopy(game)?.let(PcRunners::runnerOf)?.let(PcRunners::name) ?: ASK_EACH_TIME
+        add(GameOption("Play with…", current, LumenIcon.PLAY, opens = true) { open(OptionLevel.RUNNER) })
+    }
+    // a game in more than one source: which one starts it
+    if (copies > 1) add(GameOption("Play on…", null, LumenIcon.PLAY, opens = true) { open(OptionLevel.SOURCES) })
     add(GameOption("Favourite", null, LumenIcon.FAVOURITE, toggle = game.isFavourite) {
         controller.setFavourite(game, !game.isFavourite, sound = null)
     })
@@ -418,10 +444,19 @@ private fun gameOptions(controller: ShellController, game: GameEntry, emulatorCh
     add(GameOption("Hidden", "Hidden games stay out of your lists.", LumenIcon.HIDDEN, toggle = game.isHidden) {
         controller.setHidden(game, !game.isHidden, sound = null)
     })
+    if (game.id in controller.deps.preferences.pinnedApps.value) {
+        // an app pinned from Apps: on the home only for that, so it comes off it here too
+        add(GameOption(UNPIN_FROM_HOME, null, LumenIcon.HOME) { back(); controller.unpinAppFromHome(game.id, game.title, game.packageName) })
+    } else if (!game.isHidden) {
+        add(GameOption("Show on home", "Off: out of All, still in its own tab.", LumenIcon.HOME, toggle = !offHome) {
+            controller.setShownOnHome(game, offHome)
+        })
+    }
     // Selene's Metadata source level; Lumen can fetch a game's art and screenshots again (with media downloads on)
     if (controller.deps.mediaStorage.downloads.value?.allowed == true) {
         add(GameOption("Metadata source", null, LumenIcon.REFRESH, opens = true) { open(OptionLevel.METADATA) })
     }
+    add(GameOption("Artwork", null, LumenIcon.COLLECTION, opens = true) { open(OptionLevel.ARTWORK) })
     // Selene's last two rows, each asking first. Remove takes any game out of the lists (a rescan doesn't bring it back;
     // Settings > Hidden games does); Android's own games uninstall through Android.
     add(GameOption("Remove from library", null, LumenIcon.CLOSE, warn = true) { askRemove(controller, game) })
@@ -444,11 +479,40 @@ private fun metadataOptions(controller: ShellController, game: GameEntry): List<
 )
 
 internal const val SYSTEM_DEFAULT = "System default"
+internal const val PIN_TO_HOME = "Pin to home"
+internal const val UNPIN_FROM_HOME = "Unpin from home"
+internal const val ASK_EACH_TIME = "Ask each time"
 
-/** Play with: the system's default, then each installed emulator; the one chosen is switched on. */
+/** Play with for a PC game: Ask each time, then each runner it's pinned from; the one chosen is switched on. */
+private fun runnerOptions(controller: ShellController, game: GameEntry, library: List<GameEntry>): List<GameOption> {
+    val chosen = controller.runnerCopy(game)?.let(PcRunners::runnerOf)
+    val runners = GameCopies.copiesOf(game, library).mapNotNull(PcRunners::runnerOf)
+    return listOf(
+        GameOption(ASK_EACH_TIME, null, LumenIcon.PLAY, toggle = chosen == null) {
+            if (chosen != null) controller.setGameRunner(game, null)
+        },
+    ) + runners.map { pkg ->
+        GameOption(PcRunners.name(pkg).orEmpty(), null, LumenIcon.PLAY, toggle = chosen == pkg) {
+            if (chosen != pkg) controller.setGameRunner(game, pkg)
+        }
+    }
+}
+
+/**
+ * Play with: the system's default, then each installed emulator; the one chosen is switched on. With one chosen, Use for
+ * all makes it the system's default (Settings > Emulators) and this game follows it.
+ */
 private fun emulatorOptions(controller: ShellController, game: GameEntry, emulatorChoice: String?): List<GameOption> {
     val emulators = emulatorsFor(controller, game)
     val chosen = emulatorChoice?.takeIf { it in emulators }
+    val systemName = game.launchExtras[Emulation.EXTRA_SYSTEM]?.let(Emulation::system)?.name
+    val forAll = if (chosen != null && systemName != null) {
+        listOf(GameOption("Use for all $systemName games", Emulation.emulatorLabel(chosen, emulators), LumenIcon.EMULATION) {
+            controller.useGameEmulatorForSystem(game, chosen)
+        })
+    } else {
+        emptyList()
+    }
     return listOf(
         GameOption(SYSTEM_DEFAULT, null, LumenIcon.EMULATION, toggle = chosen == null) {
             if (chosen != null) controller.setGameEmulator(game, null)
@@ -457,7 +521,7 @@ private fun emulatorOptions(controller: ShellController, game: GameEntry, emulat
         GameOption(Emulation.emulatorLabel(pkg, emulators), null, LumenIcon.EMULATION, toggle = chosen == pkg) {
             if (chosen != pkg) controller.setGameEmulator(game, pkg)
         }
-    }
+    } + forAll
 }
 /** A checklist of the player's collections (A puts the game in or takes it out), then New collection. */
 private fun collectionOptions(controller: ShellController, game: GameEntry, collections: List<dev.odinportal.lumen.home.shell.GameCollection>): List<GameOption> =
@@ -659,3 +723,42 @@ private const val OPTIONS_FADE_SU = 64f
 /** The game's logo in place of its name on the main list: at most this tall and wide. */
 private const val LOGO_HEIGHT_SU = 96f
 private const val LOGO_WIDTH_SU = 480f
+
+/** Play on: each source the game is in, the best place to play first; A starts that copy. */
+private fun sourceOptions(controller: ShellController, game: GameEntry, library: List<GameEntry>): List<GameOption> =
+    GameCopies.copiesOf(game, library).map { copy ->
+        val note = when {
+            copy.installState == InstallState.NOT_INSTALLED -> "Not installed"
+            copy.hostOffline -> "PC is off"
+            else -> null
+        }
+        GameOption(PcRunners.runnerOf(copy)?.let(PcRunners::name) ?: copy.source.label(), note, LumenIcon.PLAY) {
+            controller.navigator.back()
+            controller.launch(copy, askSource = false)
+        }
+    }
+
+/**
+ * Artwork: a picture of the player's own for the cover, tile, background or logo (from the device), or one of SteamGridDB's
+ * chosen from a grid or the next of them (with media downloads on); [chosen] are the kinds already the player's. Use
+ * automatic art gives them all up.
+ */
+private fun artworkOptions(controller: ShellController, game: GameEntry, chosen: Set<dev.odinportal.lumen.core.metadata.ArtKind>): List<GameOption> = buildList {
+    val online = controller.deps.mediaStorage.downloads.value?.allowed == true
+    dev.odinportal.lumen.core.metadata.ArtKind.entries.forEach { kind ->
+        add(GameOption("${kind.label} from device", if (kind in chosen) "Your picture" else null, LumenIcon.FOLDER) { controller.chooseGameArt(game, kind) })
+    }
+    if (online) {
+        dev.odinportal.lumen.core.metadata.ArtKind.entries.forEach { kind ->
+            add(GameOption("Choose ${kind.label.lowercase()} from SteamGridDB", null, LumenIcon.APPS, opens = true) {
+                controller.navigate(Destination.ArtworkPicker(game.id, kind))
+            })
+        }
+        dev.odinportal.lumen.core.metadata.ArtKind.entries.forEach { kind ->
+            add(GameOption("Next ${kind.label.lowercase()} from SteamGridDB", null, LumenIcon.REFRESH) { controller.nextProviderArt(game, kind) })
+        }
+    }
+    if (chosen.isNotEmpty()) {
+        add(GameOption("Use automatic art", "Gives up your pictures for this game.", LumenIcon.CLOSE, warn = true) { controller.useAutomaticArt(game) })
+    }
+}

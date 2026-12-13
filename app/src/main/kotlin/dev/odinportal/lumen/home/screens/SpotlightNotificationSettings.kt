@@ -154,7 +154,7 @@ internal fun spotlightItems(
             onToggle = { on -> change { it.copy(screenshots = on) } },
         ),
     )
-    // no Idle screen row: the screensaver is off (user, 2026-12-05; the Odin's screen goes off after a minute)
+    // no Idle screen row: the screensaver is off (user, 2026-12-05; the device's screen goes off after a minute)
     SpotlightCard.entries.filter(cardAvailable).forEach { card ->
         add(
             SettingsItem.Toggle(
@@ -444,6 +444,8 @@ internal fun changedSpotlightAndNotifications(settings: UiSettings): Set<String>
     if (a.systems != ad.systems) add(ArtBookSettingsKeys.SYSTEMS)
     if (settings.steamAutoSync != ui.steamAutoSync) add(SettingsKeys.STEAM_AUTO_SYNC)
     if (settings.storeHideOwned != ui.storeHideOwned) add(SettingsKeys.STORE_HIDE_OWNED)
+    if (settings.hideNotInstalled != ui.hideNotInstalled) add(SettingsKeys.HIDE_NOT_INSTALLED)
+    if (settings.secondScreen != ui.secondScreen) add(SettingsKeys.SECOND_SCREEN)
     if (settings.storeArtBackground != ui.storeArtBackground) add(SettingsKeys.STORE_ART_BACKGROUND)
     val n = settings.notifications
     val nd = ui.notifications

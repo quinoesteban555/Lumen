@@ -39,7 +39,7 @@ data class Panel(
         // The README's tested sizes (ScreenSweep): window sizes at the densities such devices report.
         /** A 720p handheld at 320 dpi (Retroid Pocket 4 Pro / Odin Lite class): 4.6" 1280x720. */
         val SWEEP_720P = Panel("1280x720", 1280, 720, 4.59f, 320)
-        /** The 1080p reference at 400 dpi (Retroid Pocket 5 class; the Odin 3 renders are ScreenshotTest's own). */
+        /** The 1080p reference at 400 dpi (Retroid Pocket 5 class; the device renders are ScreenshotTest's own). */
         val SWEEP_1080P = Panel("1920x1080", 1920, 1080, 5.5f, 400)
         /** A 4:3 handheld at 320 dpi: 5" 1280x960. */
         val SWEEP_4_3 = Panel("1280x960", 1280, 960, 5.0f, 320)

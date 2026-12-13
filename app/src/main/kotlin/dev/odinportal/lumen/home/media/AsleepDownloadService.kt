@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.collectLatest
 import dev.odinportal.lumen.core.metadata.IngestPolicy
 
 /**
- * Keeps the game media downloads going while the Odin sleeps (user, 2026-12-07): a data-sync foreground service holding a
+ * Keeps the game media downloads going while the device sleeps (user, 2026-12-07): a data-sync foreground service holding a
  * partial wake lock, which also keeps network access through Doze. Started when Lumen leaves the screen because the
  * screen went off with downloads under way; it stops itself when the downloads finish or pause (a game, battery saver,
  * offline, the player's Pause), when Lumen is back in front, or when Android's daily data-sync allowance runs out.
@@ -56,7 +56,7 @@ class AsleepDownloadService : Service() {
             watch = scope.launch {
                 state.collectLatest { now ->
                     if (now !is IngestState.Running) {
-                        // only a real end stops it: Wi-Fi dropping for a moment as the Odin sleeps pauses the queue as
+                        // only a real end stops it: Wi-Fi dropping for a moment as the device sleeps pauses the queue as
                         // "offline" until its retry, and a pass ends between batches; stopping then let go of the wake
                         // lock and the downloads never came back (user 2026-12-07)
                         val offline = now is IngestState.Paused && now.reason == IngestPolicy.PAUSE_OFFLINE

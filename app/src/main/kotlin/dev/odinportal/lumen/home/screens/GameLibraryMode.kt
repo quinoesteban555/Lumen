@@ -3,6 +3,7 @@ package dev.odinportal.lumen.home.screens
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.home.shell.tapAction
 import dev.odinportal.lumen.home.ui.DownloadBadge
+import dev.odinportal.lumen.home.ui.RunningGameActions
 import dev.odinportal.lumen.home.ui.StatRow
 import dev.odinportal.lumen.home.ui.LocalChrome
 import dev.odinportal.lumen.home.ui.ButtonGlyph
@@ -145,6 +146,17 @@ internal const val LIBRARY_SORT_MENU_TAG = "library:sortMenu"
 internal const val LIBRARY_ART_TAG = "library:art"
 internal fun libraryTileNameTag(gameId: String) = "library:name:$gameId"
 
+/** Whether a focused tile's caption names the game: not over a made-up cover, which prints the name already. */
+internal fun libraryCaptionShowsTitle(game: GameView): Boolean = game.tileArt != null
+
+/** A tile drawn as a Spotlight-style card (the RomM tab): its focus key. */
+internal fun libraryCardTag(key: String) = "library:card:$key"
+
+
+/** Whether a tile's art is dimmed: a game not on the device, unless the tiles are cards (RomM's, none on the device). */
+internal fun libraryTileDimmed(game: GameView, dimNotInstalled: Boolean, card: Boolean): Boolean =
+    dimNotInstalled && !card && game.entry.installState == InstallState.NOT_INSTALLED
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun LibraryGridContent(
@@ -163,6 +175,12 @@ internal fun LibraryGridContent(
     onSortPick: (CollectionOrder) -> Unit,
     rowStart: Int,
     settings: GameLibrarySettings = GameLibrarySettings(),
+    /** The RomM tab's Platforms: one tile per console in place of the games (null: the games). */
+    shelves: List<RomMShelf>? = null,
+    shelfSelection: androidx.compose.runtime.MutableState<String?> = remember { mutableStateOf(null) },
+    onShelfOpen: (RomMShelf) -> Unit = {},
+    /** Spotlight's card look for the games (the RomM tab): round corners, the art never dimmed. */
+    cards: Boolean = false,
 ) {
     val scale = Lumen.scale
     val colors = Lumen.colors
@@ -187,7 +205,13 @@ internal fun LibraryGridContent(
         Column(Modifier.padding(start = layout.leftSu.su, top = LumenSpacing.TOP_BAR_HEIGHT.su, end = GRID_SIDE_SU.su)) {
             // the focused game in place of a "Library" title (user, 2026-12-07 draft): its logo, then its figures
             Row {
-                Box(Modifier.weight(1f)) { LibraryHeader(settledGame.value, controller) }
+                Box(Modifier.weight(1f)) {
+                    if (shelves != null) {
+                        ShelfHeader(shelves.firstOrNull { it.systemId == shelfSelection.value } ?: shelves.firstOrNull())
+                    } else {
+                        LibraryHeader(settledGame.value, controller, focus)
+                    }
+                }
                 // the focused game's achievements at the right, as Art Book and Shelf show them (user 2026-12-07)
                 LibraryAchievements(controller, settledGame, Modifier.padding(top = LumenSpacing.S10.su))
             }
@@ -216,10 +240,13 @@ internal fun LibraryGridContent(
             }
         }
         // an empty source or filter: the home's empty hero takes the space instead
-        if (games.isEmpty()) return@Box
+        if (games.isEmpty() && shelves.isNullOrEmpty()) return@Box
 
         // the selected game's row composed first (a layout switch, back from a game), so focus can land on it
-        fun selectedIndex(): Int = maxOf(0, games.indexOfFirst { it.id == selection.value })
+        fun selectedIndex(): Int = maxOf(
+            0,
+            if (shelves != null) shelves.indexOfFirst { it.systemId == shelfSelection.value } else games.indexOfFirst { it.id == selection.value },
+        )
         val gridState = rememberLazyGridState(initialFirstVisibleItemIndex = selectedIndex() / layout.columns * layout.columns)
         LaunchedEffect(rowStart) { if (rowStart > 0) gridState.scrollToItem(selectedIndex() / layout.columns * layout.columns) }
         // focus keeps the focused row clear of the grid's edges, so the next row is always partly drawn (composed) and
@@ -275,7 +302,11 @@ internal fun LibraryGridContent(
                     horizontalArrangement = Arrangement.spacedBy(GRID_GAP_SU.su),
                     verticalArrangement = Arrangement.spacedBy(GRID_GAP_SU.su),
                 ) {
-                    items(games, key = { it.id }, contentType = { GRID_TILE }) { game ->
+                    if (shelves != null) {
+                        items(shelves, key = { it.systemId }, contentType = { GRID_TILE }) { shelf ->
+                            ShelfTile(shelf, layout.tileSu, focus, glide, onActivate = { onShelfOpen(shelf) }, onFocused = { shelfSelection.value = shelf.systemId })
+                        }
+                    } else items(games, key = { it.id }, contentType = { GRID_TILE }) { game ->
                         LibraryTile(
                             game = game,
                             tileSu = layout.tileSu,
@@ -288,17 +319,32 @@ internal fun LibraryGridContent(
                             dimNotInstalled = settings.dimNotInstalled,
                             sourcePackage = if (mixedSources) controller.deps.sourceApps.packageName(game.entry.source) else null,
                             sourceBadge = mixedSources,
+                            card = cards,
                         )
                     }
                 }
-                if (order == CollectionOrder.NAME) {
+                if (order == CollectionOrder.NAME && shelves == null) {
                     LetterRail(
                         games,
                         selectedGame.value,
-                        onPick = { index ->
-                            railScope.launch { gridState.scrollToItem(index / layout.columns * layout.columns) }
+                        focus,
+                        onPreview = { index ->
+                            // the letter's first game shows in the header and the grid while focus stays on the rail
                             selection.value = games[index].id
-                            focus.focus(HomeKeys.grid(games[index].id))
+                            railScope.launch { gridState.animateScrollToItem(index / layout.columns * layout.columns) }
+                        },
+                        onPick = { index ->
+                            val picked = games[index].id
+                            selection.value = picked
+                            // the letter's first game takes focus once the scroll has composed its tile (user, 2026-12-08:
+                            // the game before stayed selected, as the tile wasn't there yet to be focused)
+                            railScope.launch {
+                                gridState.scrollToItem(index / layout.columns * layout.columns)
+                                repeat(RAIL_FOCUS_FRAMES) {
+                                    androidx.compose.runtime.withFrameNanos { }
+                                    if (focus.focus(HomeKeys.grid(picked))) return@launch
+                                }
+                            }
                         },
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -378,12 +424,14 @@ private fun LibraryTile(
     dimNotInstalled: Boolean = true,
     sourcePackage: String? = null,
     sourceBadge: Boolean = false,
+    card: Boolean = false,
 ) {
     val colors = Lumen.colors
     val type = Lumen.typography
     val scale = Lumen.scale
     val motion = Lumen.motion
     var focused by remember { mutableStateOf(false) }
+    val look = if (card) remember(scale) { cardLook(scale) } else null
     // the name fades and rises in when focus lands and fades out when it leaves (user, 2026-12-07: it popped)
     val captionState = animateFloatAsState(
         when (names) {
@@ -401,7 +449,8 @@ private fun LibraryTile(
     Box(
         Modifier
             .size(tileSu.su)
-            .glideTarget(glide, game.id, focused)
+            .glideTarget(glide, game.id, focused, look)
+            .then(if (card) Modifier.testTag(libraryCardTag(HomeKeys.grid(game.id))).clip(Lumen.shapes.spotlightCardFace) else Modifier)
             .lumenFocusable(
                 focus,
                 HomeKeys.grid(game.id),
@@ -414,7 +463,7 @@ private fun LibraryTile(
             ),
     ) {
         val px = decodePx(scale, tileSu, 1f)
-        val notInstalled = dimNotInstalled && game.entry.installState == InstallState.NOT_INSTALLED
+        val notInstalled = libraryTileDimmed(game, dimNotInstalled, card)
         ArtOrGeneratedCover(
             game,
             game.tileArt,
@@ -449,7 +498,8 @@ private fun LibraryTile(
                     .background(Brush.verticalGradient(listOf(Color.Transparent, colors.scrimAt(TILE_SHADE))))
                     .padding(start = LumenSpacing.S16.su, end = LumenSpacing.S16.su, top = LABEL_FADE_SU.su, bottom = LumenSpacing.S14.su),
             ) {
-                LText(game.title, type.bodyStrong, maxLines = 2, color = colors.ink)
+                // a made-up cover already prints the name large: the caption doesn't say it twice
+                if (libraryCaptionShowsTitle(game)) LText(game.title, type.bodyStrong, maxLines = 2, color = colors.ink)
                 LText(libraryTileStatus(game, running), type.bodySmall, color = colors.ink70)
             }
         }
@@ -502,13 +552,19 @@ private const val TILE_BADGE_INSET_SU = 10f
 private const val SOURCE_BADGE_SU = 34f
 private const val RAIL_LETTER_SU = 26f
 
+/** How many frames a picked letter waits for its game's tile to be composed before giving up on focusing it. */
+private const val RAIL_FOCUS_FRAMES = 4
+
+/** The focus ring round a rail letter while the rail has focus (R3). */
+private const val RAIL_RING_SU = 2f
+
 
 /**
  * The focused game over the grid: its logo (its name where it has none) and its figures, the source among them. It
  * follows the settled selection and crossfades, so a held direction doesn't flash every game past.
  */
 @Composable
-private fun LibraryHeader(game: GameView?, controller: ShellController) {
+private fun LibraryHeader(game: GameView?, controller: ShellController, focus: ScreenFocus) {
     val type = Lumen.typography
     val scale = Lumen.scale
     val motion = Lumen.motion
@@ -525,7 +581,18 @@ private fun LibraryHeader(game: GameView?, controller: ShellController) {
                 }
             }
             Spacer(Modifier.height(LumenSpacing.S10.su))
-            StatRow(spotlightStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), null))
+            if (controller.isRunning(shown.entry)) {
+                RunningGameActions(
+                    onResume = { controller.launch(shown.entry) },
+                    onClose = { controller.closeGame(shown.entry) },
+                    horizontal = true,
+                    focus = focus,
+                    resumeKey = HomeKeys.RUN_RESUME,
+                    closeKey = HomeKeys.RUN_CLOSE,
+                )
+            } else {
+                StatRow(spotlightStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), null))
+            }
         }
     }
 }
@@ -552,29 +619,45 @@ internal fun libraryLetter(title: String): Char {
     return if (c in 'A'..'Z') c else '#'
 }
 
+/** The letters the games sorted by name start with, each with its first game's index ([LetterRail]'s letters). */
+internal fun libraryLetters(games: List<GameView>): List<Pair<Char, Int>> {
+    val out = LinkedHashMap<Char, Int>()
+    games.forEachIndexed { i, g -> out.getOrPut(libraryLetter(g.title)) { i } }
+    return out.toList()
+}
+
 /**
  * The letters of the games sorted by name, right of the grid (user, 2026-12-07 draft); the focused game's letter is
- * lit, and a tap goes to that letter's first game.
+ * lit, and a tap goes to that letter's first game. R3 brings focus here (user, 2026-12-08): Up / Down [onPreview] a
+ * letter's first game (the header and grid follow), A picks it as a tap does, B goes back to the game before.
  */
 @Composable
-private fun LetterRail(games: List<GameView>, focused: GameView?, onPick: (Int) -> Unit, modifier: Modifier) {
+private fun LetterRail(games: List<GameView>, focused: GameView?, focus: ScreenFocus, onPick: (Int) -> Unit, onPreview: (Int) -> Unit, modifier: Modifier) {
     val colors = Lumen.colors
     val type = Lumen.typography
-    val firsts = remember(games) {
-        val out = LinkedHashMap<Char, Int>()
-        games.forEachIndexed { i, g -> out.getOrPut(libraryLetter(g.title)) { i } }
-        out.toList()
-    }
+    val firsts = remember(games) { libraryLetters(games) }
     if (firsts.size < 2) return
     val lit = focused?.let { libraryLetter(it.title) }
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceEvenly) {
         firsts.forEach { (letter, index) ->
             val on = letter == lit
+            var railFocused by remember { mutableStateOf(false) }
             Box(
                 Modifier
                     .size(RAIL_LETTER_SU.su)
                     .background(if (on) colors.ink else Color.Transparent, Lumen.shapes.circle)
-                    .tapAction(InputAction.CONFIRM) { onPick(index) },
+                    .then(if (railFocused) Modifier.border(RAIL_RING_SU.su, colors.focus, Lumen.shapes.circle) else Modifier)
+                    .lumenFocusable(
+                        focus,
+                        HomeKeys.rail(letter),
+                        onActivate = { onPick(index) },
+                        onFocusChanged = {
+                            railFocused = it
+                            // arriving at the game's own letter (R3) keeps the grid where it is (user, 2026-12-08: it
+                            // jumped to the letter's first game); another letter shows its first game
+                            if (it && letter != lit) onPreview(index)
+                        },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 LText(letter.toString(), type.microCapsBold, color = if (on) colors.scrim.copy(alpha = 1f) else colors.ink55)
@@ -582,3 +665,99 @@ private fun LetterRail(games: List<GameView>, focused: GameView?, onPick: (Int) 
         }
     }
 }
+
+/**
+ * One console in the RomM tab's Platforms (NeoStation's platform list, in Lumen's grid): its games on the RomM server
+ * that aren't on the device, and one of them whose cover stands for it.
+ */
+@androidx.compose.runtime.Immutable
+data class RomMShelf(val systemId: String, val name: String, val count: Int, val cover: GameView?)
+
+/** The RomM tab's consoles in Lumen's console order, each with the first of its games that has a cover. */
+internal fun rommShelves(games: List<GameView>): List<RomMShelf> {
+    val bySystem = games.groupBy { it.entry.launchExtras[dev.odinportal.lumen.core.library.Emulation.EXTRA_SYSTEM] }
+    return dev.odinportal.lumen.core.library.Emulation.systems.mapNotNull { system ->
+        val held = bySystem[system.id]?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+        RomMShelf(system.id, system.name, held.size, held.firstOrNull { it.tileArt != null })
+    }
+}
+
+/**
+ * A console's card, as Spotlight's game cards (user, 2026-12-07: "more similar to game cards under emulator"): round
+ * corners, one of its covers in full, the console's badge top-left, and its name and how many games at the foot.
+ */
+@Composable
+private fun ShelfTile(shelf: RomMShelf, tileSu: Float, focus: ScreenFocus, glide: GlideHighlight, onActivate: () -> Unit, onFocused: () -> Unit) {
+    val colors = Lumen.colors
+    val type = Lumen.typography
+    val scale = Lumen.scale
+    var focused by remember { mutableStateOf(false) }
+    val look = remember(scale) { cardLook(scale) }
+    Box(
+        Modifier
+            .size(tileSu.su)
+            .glideTarget(glide, shelf.systemId, focused, look)
+            .testTag(libraryCardTag(HomeKeys.shelf(shelf.systemId)))
+            .lumenFocusable(
+                focus,
+                HomeKeys.shelf(shelf.systemId),
+                onActivate,
+                tapActivatesUnfocused = false,
+                onFocusChanged = {
+                    focused = it
+                    if (it) onFocused()
+                },
+            ),
+    ) {
+        val px = decodePx(scale, tileSu, 1f)
+        val shape = Lumen.shapes.spotlightCardFace
+        Box(Modifier.fillMaxSize().clip(shape).background(colors.glass86)) {
+            shelf.cover?.let { ArtOrGeneratedCover(it, it.tileArt, Modifier.fillMaxSize(), px, px) }
+            dev.odinportal.lumen.home.ui.systemBadge(shelf.systemId)?.let { badge ->
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(TILE_BADGE_INSET_SU.su)
+                        .background(colors.scrimAt(SHELF_BADGE_SHADE), Lumen.shapes.pill)
+                        .padding(horizontal = LumenSpacing.S10.su, vertical = LumenSpacing.S6.su),
+                ) {
+                    dev.odinportal.lumen.home.ui.SystemStatLogo(badge, SHELF_BADGE_SU)
+                }
+            }
+            Column(
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, colors.scrimAt(TILE_SHADE))))
+                    .padding(start = LumenSpacing.S16.su, end = LumenSpacing.S16.su, top = LABEL_FADE_SU.su, bottom = LumenSpacing.S14.su),
+            ) {
+                LText(shelf.name, type.bodyStrong, maxLines = 2, color = colors.ink)
+                LText(gamesLabel(shelf.count), type.bodySmall, color = colors.ink70)
+            }
+        }
+    }
+}
+
+/** The focused console over the RomM tab's Platforms: its name and how many games, as a game's header. */
+@Composable
+private fun ShelfHeader(shelf: RomMShelf?) {
+    val type = Lumen.typography
+    val motion = Lumen.motion
+    Crossfade(shelf, Modifier.height(HEADER_SU.su).fillMaxWidth(), animationSpec = motion.tween(motion.focus), label = "shelfHeader") { shown ->
+        if (shown == null) return@Crossfade
+        Column {
+            Box(Modifier.height(HEADER_LOGO_SU.su), contentAlignment = Alignment.CenterStart) {
+                LText(shown.name, type.screenTitle, maxLines = 1)
+            }
+            Spacer(Modifier.height(LumenSpacing.S10.su))
+            LText(gamesLabel(shown.count), type.body, color = Lumen.colors.ink70)
+        }
+    }
+}
+
+/** The focus outline round a card: Spotlight's corner. */
+private fun cardLook(scale: dev.odinportal.lumen.home.theme.LumenScale) =
+    dev.odinportal.lumen.home.ui.GlideLook(cornerPx = scale.px(dev.odinportal.lumen.home.theme.LumenShapes.SPOTLIGHT_CARD_SU))
+
+private const val SHELF_BADGE_SHADE = 0.6f
+private const val SHELF_BADGE_SU = 24f

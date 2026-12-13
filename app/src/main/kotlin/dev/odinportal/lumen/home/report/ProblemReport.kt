@@ -127,6 +127,7 @@ object ProblemReport {
 
     private fun backgroundKind(wallpaper: String?): String = when {
         wallpaper == null -> "theme"
+        wallpaper == dev.odinportal.lumen.home.theme.SeleneWallpapers.SYSTEM -> "android"
         wallpaper.startsWith("content:") || wallpaper.startsWith("file:") || wallpaper.startsWith("/") -> "own"
         else -> "bundled"
     }

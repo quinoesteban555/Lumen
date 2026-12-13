@@ -18,6 +18,9 @@ interface LibrarySource {
     val providerPackage: String?
 
     suspend fun discover(): List<DiscoveredGame>
+
+    /** What the last [discover] found wrong with the folder the player chose, said to them; null when nothing. */
+    val folderProblem: String? get() = null
 }
 
 object GameIds {

@@ -348,7 +348,7 @@ internal fun EntryField(
             .fillMaxWidth()
             .testTag(tag)
             // the D-pad focuses the frame, never the text field: a focused text field starts an input session and the
-            // Odin then shows the keyboard whatever showKeyboardOnFocus says (QA 2026-12-05); A or a tap opens it
+            // Android then shows the keyboard whatever showKeyboardOnFocus says (QA 2026-12-05); A or a tap opens it
             .focusRequester(field.holder)
             .onFocusChanged { field.holderFocused = it.isFocused }
             .focusable()
