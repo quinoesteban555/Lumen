@@ -11,6 +11,7 @@ import dev.odinportal.lumen.core.library.Emulation
 import java.io.FileNotFoundException
 import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.GameSource
+import dev.odinportal.lumen.core.library.PeanutsTitle
 import dev.odinportal.lumen.core.session.SessionTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +26,8 @@ class AndroidGameLauncher(
     private val launchDisplayId: () -> Int? = { null },
     /** Whether a ROM's document can still be read (checked before an emulator is started on it). */
     private val romAccess: (Uri) -> RomAccess = { uri -> RomAccess.of(context, uri) },
+    /** The title ID Peanuts needs for a Switch dump without one in its name ([Emulation.peanutsDumpNeedingTitle]). */
+    private val peanutsTitle: (GameEntry, path: String) -> PeanutsTitle? = { _, _ -> null },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : GameLauncher {
     override fun launch(game: GameEntry): LaunchResult = start(game, resume = false)
@@ -71,6 +74,14 @@ class AndroidGameLauncher(
             return LaunchResult.Failed(e.message ?: "${game.title} cannot be launched")
         }
         if (game.source == GameSource.EMULATION && !resume) romProblem(game)?.let { return LaunchResult.Failed(it, romUnreadable = true) }
+        Emulation.peanutsDumpNeedingTitle(intent)?.let { path ->
+            when (val title = peanutsTitle(game, path)) {
+                is PeanutsTitle.Found -> intent.putExtra(Emulation.PEANUTS_TITLE_ID, title.id)
+                PeanutsTitle.NotAdded -> return LaunchResult.Failed("Add it in Peanuts first, then play it here.", peanuts = PeanutsFix.ADD_GAME)
+                PeanutsTitle.NoFolder -> return LaunchResult.Failed("Choose Peanuts' folder so Lumen can find this game in it.", peanuts = PeanutsFix.CHOOSE_FOLDER)
+                null -> Unit
+            }
+        }
         if (quiet) intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION)
         try {
             val options = launchDisplayId()?.let { ActivityOptions.makeBasic().setLaunchDisplayId(it).toBundle() }

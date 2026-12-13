@@ -42,12 +42,18 @@ enum class SaveEmulator(
     val extension: String,
     internal val serverName: String?,
     val appData: Boolean = false,
+    /** Its saves are only ever in its own Android/data folder: no folder to pick. */
+    val appDataOnly: Boolean = false,
 ) {
     RETROARCH("RetroArch", "folder", "on", "srm", null),
     PPSSPP("PPSSPP", "folder.ppsspp", "on.ppsspp", "zip", "ppsspp", appData = true),
     MELONDS("melonDS", "folder.melonds", "on.melonds", "sav", "melonds"),
     EDEN("Eden", "folder.eden", "on.eden", "zip", "eden", appData = true),
+    PEANUTS("Peanuts", "folder.peanuts", "on.peanuts", "zip", "peanuts", appData = true, appDataOnly = true),
     ;
+
+    /** Its saves are a Switch game's, named after the title ID. */
+    internal val switch: Boolean get() = this == EDEN || this == PEANUTS
 
     companion object {
         /** The emulator [packageName] is, if its saves can be synced. */
@@ -56,6 +62,7 @@ enum class SaveEmulator(
             packageName.startsWith("org.ppsspp.") -> PPSSPP
             packageName.startsWith("me.magnum.melon") -> MELONDS
             packageName.startsWith("dev.eden.eden_emulator") || packageName.startsWith("dev.legacy.eden_emulator") || packageName == "dev.igawa6.edenduo" -> EDEN
+            packageName == "dev.nxnative.android.peanuts" -> PEANUTS
             else -> null
         }
     }
@@ -128,11 +135,18 @@ class RomMSaveSync(
     private val idOf: (SaveEmulator, GameEntry) -> String? = { _, _ -> null },
     /** Whether Shizuku reaches an installed [SaveEmulator]'s Android/data folder now. */
     private val appDataReach: suspend (SaveEmulator) -> Boolean = { false },
+    /** The games Eden started and when (title ID to epoch ms), from its own record; null when it can't be read. */
+    private val edenLaunches: suspend (packageName: String) -> Map<String, Long>? = { null },
+    /** A Switch dump's title ID from Peanuts' build of it ([dev.odinportal.lumen.core.library.PeanutsBuilds]); null when unknown. */
+    private val peanutsTitle: (GameEntry) -> String? = { null },
     /** This device's id on the server ([RomMPlaySync.deviceId]). */
     private val device: (key: String, api: RomMPlayServer) -> String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val lock = Mutex()
+
+    /** When Lumen started each game whose Eden title ID isn't known yet (by game id): Eden's record says which it then started. */
+    private val startedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val mutable = MutableStateFlow(stored())
 
     private fun stored(): Map<SaveEmulator, String> =
@@ -159,6 +173,9 @@ class RomMSaveSync(
     /** Whether Lumen reaches [emulator]'s own Android/data folder now (Shizuku running and allowed, the emulator installed). */
     suspend fun reachesAppData(emulator: SaveEmulator): Boolean = emulator.appData && withContext(Dispatchers.IO) { appDataReach(emulator) }
 
+    /** The Switch title ID learnt from Eden for the game [gameId] (an XCI without it in its name), or null. */
+    fun learntTitle(gameId: String): String? = prefs.getString(TITLE_PREFIX + gameId, null)
+
     /** Whether [game]'s saves are synced: a game from the ROMs folder, in an emulator whose save sync is on. */
     fun covers(game: GameEntry): Boolean {
         val emulator = SaveEmulator.of(game.packageName) ?: return false
@@ -168,6 +185,7 @@ class RomMSaveSync(
     /** Before [game] starts: brings the server's save down if it changed and the device's didn't. */
     suspend fun beforeLaunch(game: GameEntry): SaveCheck = withContext(Dispatchers.IO) {
         lock.withLock {
+            if (SaveEmulator.of(game.packageName) == SaveEmulator.EDEN && covers(game) && nameOf(SaveEmulator.EDEN, game) == null) startedAt[game.id] = clock()
             val ctx = target(game) ?: return@withLock SaveCheck.Ready()
             try {
                 val newest = newest(ctx)
@@ -215,10 +233,22 @@ class RomMSaveSync(
         }
     }
 
-    /** After [games] were played: each one's save goes up if it changed. A save that can't go now goes after the next play. */
-    suspend fun afterPlay(games: List<GameEntry>): Unit = withContext(Dispatchers.IO) {
+    /**
+     * After [games] were played: each one's save goes up if it changed. A save that can't go now goes after the next play.
+     * Returns the linked games whose saves are in an Android/data folder Lumen can't reach now (Shizuku not running).
+     */
+    suspend fun afterPlay(games: List<GameEntry>): List<GameEntry> = withContext(Dispatchers.IO) {
         lock.withLock {
+            val unreached = ArrayList<GameEntry>()
             for (game in games) {
+                val emulator = SaveEmulator.of(game.packageName)
+                if (emulator != null && emulator.appData && folders.value[emulator] == APP_DATA && covers(game) &&
+                    romIdFor(game.source.name, game.launchExtras) != null && !appDataReach(emulator)
+                ) {
+                    unreached += game
+                    continue
+                }
+                startedAt.remove(game.id)?.let { learnEdenTitle(game, it) }
                 val ctx = target(game) ?: continue
                 try {
                     val local = ctx.saves.find(ctx.name) ?: continue
@@ -227,6 +257,7 @@ class RomMSaveSync(
                     LumenLog.w(TAG, "Save not sent", e.message)
                 }
             }
+            unreached
         }
     }
 
@@ -241,9 +272,27 @@ class RomMSaveSync(
         val emulator = SaveEmulator.of(game.packageName) ?: return null
         val saves = folders.value[emulator]?.let { folderFor(emulator, it, game.packageName) } ?: return null
         val romId = romIdFor(game.source.name, game.launchExtras) ?: return null
-        val name = (if (emulator == SaveEmulator.PPSSPP || emulator == SaveEmulator.EDEN) idOf(emulator, game) else romBase(game)) ?: return null
+        val name = nameOf(emulator, game) ?: return null
         val (key, api) = server() ?: return null
         return Target(key, api, romId, saves, name, emulator)
+    }
+
+    /**
+     * What [game]'s saves are named after: its ROM's name, PPSSPP's disc ID, or Eden's title ID (read from the file, else
+     * learnt from Eden's record of what it started, for an XCI without the ID in its name).
+     */
+    private fun nameOf(emulator: SaveEmulator, game: GameEntry): String? = when (emulator) {
+        SaveEmulator.PPSSPP -> idOf(emulator, game)
+        SaveEmulator.PEANUTS -> idOf(emulator, game) ?: learntTitle(game.id) ?: peanutsTitle(game)
+        SaveEmulator.EDEN -> idOf(emulator, game) ?: prefs.getString(TITLE_PREFIX + game.id, null)
+        else -> romBase(game)
+    }
+
+    /** The title Eden started within moments of Lumen starting [game] at [at]; kept as the game's from then on. */
+    private suspend fun learnEdenTitle(game: GameEntry, at: Long) {
+        val launches = edenLaunches(game.packageName) ?: return
+        val title = EdenLaunches.startedWith(launches, at) ?: return
+        prefs.edit().putString(TITLE_PREFIX + game.id, title).apply()
     }
 
     /** The server's newest save of the game from this emulator. */
@@ -279,6 +328,7 @@ class RomMSaveSync(
 
         /** The folder value for saves in the emulator's own Android/data folder ([SaveEmulator.appData]). */
         const val APP_DATA = "appdata"
+        private const val TITLE_PREFIX = "eden.title."
         const val MAX_SAVE_BYTES = 64 * 1024 * 1024
 
         /** The ROM's name without its type, which RetroArch and melonDS name saves after; null for a game without a file. */
@@ -293,6 +343,7 @@ class RomMSaveSync(
             gateway: PrivilegedGateway,
             deviceName: String,
             clientVersion: String,
+            peanutsTitle: (GameEntry) -> String? = { null },
         ): RomMSaveSync {
             val playPrefs = context.getSharedPreferences(RomMPlaySync.PREFS, Context.MODE_PRIVATE)
             val ids = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -312,6 +363,7 @@ class RomMSaveSync(
                         when (emulator) {
                             SaveEmulator.PPSSPP -> PspSaveFolder(it)
                             SaveEmulator.EDEN -> SwitchSaveFolder(it)
+                            SaveEmulator.PEANUTS -> PeanutsSaveFolder(it)
                             else -> FileSaveFolder(it, emulator.extension)
                         }
                     }
@@ -321,7 +373,16 @@ class RomMSaveSync(
                     AppDataPolicy.PACKAGES.filter { SaveEmulator.of(it) == emulator && installed(context, it) }
                         .any { gateway.listAppData(AppDataPolicy.filesOf(it)) != null }
                 },
+                edenLaunches = { packageName ->
+                    if (packageName !in AppDataPolicy.PACKAGES) {
+                        null
+                    } else {
+                        gateway.readAppData("${AppDataPolicy.filesOf(packageName)}/cache/launched.json", 1024 * 1024)
+                            ?.let { EdenLaunches.parse(it.toString(Charsets.UTF_8)) }
+                    }
+                },
                 device = { key, api -> RomMPlaySync.deviceId(playPrefs, key, api, deviceName, clientVersion) },
+                peanutsTitle = peanutsTitle,
             )
         }
 
@@ -338,12 +399,12 @@ class RomMSaveSync(
             val key = "${emulator.name}|$uri"
             cache[key]?.let { return it }
             val fileName = Emulation.fileNameOf(game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]) ?: return null
-            if (emulator == SaveEmulator.EDEN) SwitchTitleId.fromName(fileName)?.let { return it.also { cache[key] = it } }
+            if (emulator.switch) SwitchTitleId.fromName(fileName)?.let { return it.also { cache[key] = it } }
             val id = try {
                 context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { fd ->
                     java.io.FileInputStream(fd.fileDescriptor).channel.use {
                         val source = PspDiscId.ChannelSource(it)
-                        if (emulator == SaveEmulator.EDEN) SwitchTitleId.of(fileName, source) else PspDiscId.of(fileName, source)
+                        if (emulator.switch) SwitchTitleId.of(fileName, source) else PspDiscId.of(fileName, source)
                     }
                 }
             } catch (e: IOException) {

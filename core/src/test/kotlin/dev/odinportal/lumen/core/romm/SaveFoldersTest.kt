@@ -124,6 +124,35 @@ class SwitchSavesTest {
     }
 
     @Test
+    fun aPeanutsSaveIsItsTitlesFolderZippedLikeEdens() {
+        val tree = MemoryTree()
+        tree.put("saves/0100DCA0064A6000/LM1Ahotel.save", byteArrayOf(1), at = 9)
+        tree.put("saves/0100DCA0064A6000.work/LM1Ahotel.save", byteArrayOf(9))
+        tree.put("saves/0100E870163CA000/BmGame/SaveData/Save0.sgd", byteArrayOf(2))
+        val save = PeanutsSaveFolder(tree).find("0100DCA0064A6000")!!
+        assertEquals("only the saved copy, not the one in play", listOf("0100DCA0064A6000/LM1Ahotel.save" to listOf<Byte>(1)), unzipSave(save.bytes, depth = 8).map { it.first to it.second.toList() })
+        assertEquals(9L, save.modifiedAt)
+        assertNull(PeanutsSaveFolder(tree).find("0100A5C00D162000"))
+    }
+
+    @Test
+    fun aSaveFromTheServerGoesIntoPeanutsCopyAndItsWorkCopy() {
+        val tree = MemoryTree()
+        tree.put("saves/0100DCA0064A6000.work/LM1Ahotel.save", byteArrayOf(9))
+        val zip = zipSave(listOf("0100DCA0064A6000/LM1Ahotel.save" to byteArrayOf(1), "0100E870163CA000/x" to byteArrayOf(2)))
+        PeanutsSaveFolder(tree).write(null, "0100DCA0064A6000.zip", zip)
+        assertArrayEquals(byteArrayOf(1), tree.files["saves/0100DCA0064A6000/LM1Ahotel.save"])
+        assertArrayEquals(byteArrayOf(1), tree.files["saves/0100DCA0064A6000.work/LM1Ahotel.save"])
+        assertEquals("only its own title", 2, tree.files.size)
+
+        // a game Peanuts hasn't played: no work copy made
+        val fresh = MemoryTree()
+        PeanutsSaveFolder(fresh).write(null, "0100DCA0064A6000.zip", zip)
+        assertEquals(setOf("saves/0100DCA0064A6000/LM1Ahotel.save"), fresh.files.keys)
+        assertEquals(SaveEmulator.PEANUTS, SaveEmulator.of("dev.nxnative.android.peanuts"))
+    }
+
+    @Test
     fun aTitleIdComesFromTheNameElseFromTheNspsTicket() {
         assertEquals("0100A5C00D162000", SwitchTitleId.of("Cuphead__0100A5C00D162000(axekin.fr).nsp", null))
         assertEquals("the update's game", "0100E870163CA000", SwitchTitleId.of("Batman [0100E870163CA800][v65536].nsp", null))

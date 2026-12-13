@@ -443,6 +443,7 @@ class AndroidLibraryActions(
     private val repository: AndroidLibraryRepository,
     settings: DataStoreUiSettingsRepository,
     scope: CoroutineScope,
+    private val peanuts: dev.odinportal.lumen.core.library.PeanutsTitles? = null,
 ) : LibraryActions {
     override val hiddenGames: StateFlow<List<GameEntry>> = repository.hiddenGames
     override val removedGames: StateFlow<List<GameEntry>> = repository.removedGames
@@ -479,6 +480,9 @@ class AndroidLibraryActions(
     override suspend fun clearGameNativeSyncFolder() = repository.clearGameNativeSyncFolder()
 
     override suspend fun setDroidDeckFolder(treeUri: String) = repository.setDroidDeckFolder(Uri.parse(treeUri))
+    override suspend fun setPeanutsFolder(treeUri: String) {
+        withContext(Dispatchers.IO) { peanuts?.setFolder(treeUri) }
+    }
 
     override suspend fun clearDroidDeckFolder() = repository.clearDroidDeckFolder()
 

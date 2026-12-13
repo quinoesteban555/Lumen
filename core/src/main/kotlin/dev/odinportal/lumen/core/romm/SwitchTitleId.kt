@@ -48,3 +48,28 @@ object SwitchTitleId {
     private fun le32(b: ByteArray, at: Int) =
         (b[at].toInt() and 0xFF) or ((b[at + 1].toInt() and 0xFF) shl 8) or ((b[at + 2].toInt() and 0xFF) shl 16) or ((b[at + 3].toInt() and 0xFF) shl 24)
 }
+
+/**
+ * Eden's record of the games it started (`cache/launched.json`: each title ID with the time, in seconds, it last
+ * started). It tells which title an XCI is, when its name doesn't: the one Eden started just after Lumen started it.
+ */
+object EdenLaunches {
+    /** Eden starts the game within moments of Lumen asking; a minute leaves room for a slow first start. */
+    private const val BEFORE_MILLIS = 5_000L
+    private const val AFTER_MILLIS = 60_000L
+
+    /** Title ID to start time (epoch ms); null when [json] isn't Eden's record. */
+    fun parse(json: String): Map<String, Long>? = try {
+        val root = org.json.JSONObject(json)
+        root.keys().asSequence().mapNotNull { id ->
+            val at = root.optJSONObject(id)?.optLong("timestamp", 0L) ?: 0L
+            SwitchTitleId.fromName(id)?.takeIf { at > 0 }?.let { it to at * 1000 }
+        }.toMap()
+    } catch (e: org.json.JSONException) {
+        null
+    }
+
+    /** The one title started from just before [at] to a minute after; null when none, or more than one, was. */
+    fun startedWith(launches: Map<String, Long>, at: Long): String? =
+        launches.filterValues { it in (at - BEFORE_MILLIS)..(at + AFTER_MILLIS) }.keys.singleOrNull()
+}

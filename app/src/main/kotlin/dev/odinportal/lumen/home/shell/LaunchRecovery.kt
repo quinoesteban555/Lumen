@@ -14,7 +14,19 @@ sealed interface LaunchRecovery {
         val storeUrl: String get() = "https://play.google.com/store/apps/details?id=$packageName"
     }
 
+    /** Peanuts hasn't added the Switch dump: Peanuts, to add it. */
+    data object OpenPeanuts : LaunchRecovery
+
+    /** Lumen can't read Peanuts' folder for the dump's title ID: the folder picker, then the game again. */
+    data object ChoosePeanutsFolder : LaunchRecovery
+
     companion object {
+        /** What [fix] offers for a Peanuts launch ([LaunchResult.Failed.peanuts]). */
+        fun of(fix: dev.odinportal.lumen.core.launch.PeanutsFix): LaunchRecovery = when (fix) {
+            dev.odinportal.lumen.core.launch.PeanutsFix.ADD_GAME -> OpenPeanuts
+            dev.odinportal.lumen.core.launch.PeanutsFix.CHOOSE_FOLDER -> ChoosePeanutsFolder
+        }
+
         /**
          * The way out of [game]'s failed launch, or null when there's none: a ROM with no emulator installed gets the
          * system's first emulator's page, one with others installed gets Play with, a missing Android app its page. An

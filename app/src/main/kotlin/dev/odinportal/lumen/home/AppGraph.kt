@@ -106,7 +106,10 @@ class AppGraph(private val app: Application) {
 
     /** Save sync with the RomM server (RetroArch games), off until the player turns it on. */
     val rommSaves: dev.odinportal.lumen.core.romm.RomMSaveSync by lazy {
-        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, privilegedGateway, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME)
+        dev.odinportal.lumen.core.romm.RomMSaveSync.create(app, database, romm, privilegedGateway, android.os.Build.MODEL.ifBlank { "Android" }, BuildConfig.VERSION_NAME) { game ->
+            val path = game.launchExtras[dev.odinportal.lumen.core.library.Emulation.EXTRA_DOCUMENT_ID]?.let(dev.odinportal.lumen.core.library.Emulation::storagePath)
+            (path?.let { peanutsTitles.of(game, it) } as? dev.odinportal.lumen.core.library.PeanutsTitle.Found)?.id
+        }
     }
 
     /** Which owned Steam games GameNative has installed, as Lumen worked out itself (device state: no backup). */
@@ -178,7 +181,14 @@ class AppGraph(private val app: Application) {
     val sessionTracker: RoomSessionTracker by lazy { RoomSessionTracker(database, UsageAccess.create(app)) }
     /** The display Lumen is on (the Thor has two): where games open and whether the launch cover can show. */
     val lumenDisplay = dev.odinportal.lumen.home.display.LumenDisplay()
-    val gameLauncher: AndroidGameLauncher by lazy { AndroidGameLauncher(app, sessionTracker, launchDisplayId = lumenDisplay::gameDisplayId) }
+    /** Peanuts' folder and the title IDs of the Switch dumps it built ([dev.odinportal.lumen.core.library.PeanutsBuilds]). */
+    val peanutsTitles: dev.odinportal.lumen.core.library.PeanutsTitles by lazy {
+        dev.odinportal.lumen.core.library.PeanutsTitles(app) { rommSaves.learntTitle(it.id) }
+    }
+
+    val gameLauncher: AndroidGameLauncher by lazy {
+        AndroidGameLauncher(app, sessionTracker, launchDisplayId = lumenDisplay::gameDisplayId, peanutsTitle = peanutsTitles::of)
+    }
     val uiSettingsRepository: DataStoreUiSettingsRepository by lazy { DataStoreUiSettingsRepository(app) }
     val uiSettings: StateFlow<UiSettings> by lazy {
         uiSettingsRepository.settings.stateIn(mainScope, SharingStarted.Eagerly, UiSettings())
@@ -270,7 +280,7 @@ class AppGraph(private val app: Application) {
         )
     }
     val libraryActions: AndroidLibraryActions by lazy {
-        AndroidLibraryActions(libraryRepository, uiSettingsRepository, mainScope)
+        AndroidLibraryActions(libraryRepository, uiSettingsRepository, mainScope, peanutsTitles)
     }
     val avatarPictures: AndroidAvatarPictures by lazy { AndroidAvatarPictures(app, SteamMetadataRepository.userAgent(app)) }
     val ownWallpapers: AndroidOwnWallpapers by lazy { AndroidOwnWallpapers(app, uiSettingsRepository, mainScope) }

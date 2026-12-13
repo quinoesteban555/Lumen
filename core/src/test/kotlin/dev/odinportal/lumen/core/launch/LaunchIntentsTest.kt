@@ -9,6 +9,7 @@ import dev.odinportal.lumen.core.library.GameEntry
 import dev.odinportal.lumen.core.library.Emulation
 import dev.odinportal.lumen.core.library.GameSource
 import dev.odinportal.lumen.core.library.MoonlightSource
+import dev.odinportal.lumen.core.library.PeanutsTitle
 import dev.odinportal.lumen.core.session.SessionTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -256,6 +257,38 @@ class LaunchIntentsTest {
         assertEquals(clear, launch.flags and clear)
         assertEquals(null, launch.data)
         assertEquals(0, LaunchIntents.resume(shortcut, app.packageManager).flags and clear)
+    }
+
+    /** Luigi's Mansion 3 in Peanuts: an XCI without its title ID in its name got Peanuts' "plaintext only" refusal. */
+    @Test
+    fun aSwitchDumpWithoutItsTitleIdGetsItForPeanutsOrSaysWhatsMissing() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply { packageName = "dev.nxnative.android.peanuts" })
+        val luigi = game(
+            GameSource.EMULATION,
+            "dev.nxnative.android.peanuts",
+            extras = mapOf(
+                Emulation.EXTRA_SYSTEM to "switch",
+                Emulation.EXTRA_EMULATOR to "dev.nxnative.android.peanuts",
+                Emulation.EXTRA_DOCUMENT_ID to "A60D-BCE9:ROMs/switch/Luigi's Mansion 3 (World).xci",
+                Emulation.EXTRA_DOCUMENT_URI to "content://com.android.externalstorage.documents/document/A60D-BCE9%3AROMs%2Fswitch%2FLuigi.xci",
+            ),
+        )
+        var asked: String? = null
+        fun launcher(title: PeanutsTitle) = AndroidGameLauncher(
+            app, RecordingTracker(), CoroutineScope(Dispatchers.Unconfined), romAccess = { RomAccess.READABLE },
+            peanutsTitle = { _, path -> asked = path; title },
+        ) { 42L }
+
+        assertEquals(LaunchResult.Started, launcher(PeanutsTitle.Found("0100DCA0064A6000")).launch(luigi))
+        assertEquals("/storage/A60D-BCE9/ROMs/switch/Luigi's Mansion 3 (World).xci", asked)
+        assertEquals("0100DCA0064A6000", shadowOf(app).nextStartedActivity.getStringExtra("title_id"))
+
+        val notAdded = launcher(PeanutsTitle.NotAdded).launch(luigi) as LaunchResult.Failed
+        assertEquals(PeanutsFix.ADD_GAME, notAdded.peanuts)
+        val noFolder = launcher(PeanutsTitle.NoFolder).launch(luigi) as LaunchResult.Failed
+        assertEquals(PeanutsFix.CHOOSE_FOLDER, noFolder.peanuts)
+        assertEquals("Peanuts isn't started on nothing", null, shadowOf(app).nextStartedActivity)
     }
 
     /** Nova the Squirrel opened RetroArch on a black screen; a ROM Lumen can't read now fails with a reason instead. */

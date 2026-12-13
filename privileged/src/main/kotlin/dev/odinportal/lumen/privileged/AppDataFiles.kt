@@ -11,7 +11,7 @@ data class AppDataEntry(val name: String, val folder: Boolean, val modified: Lon
 object AppDataPolicy {
     const val ROOT = "/storage/emulated/0/Android/data/"
 
-    /** Emulators whose saves live in their own Android/data folder (PPSSPP's default memory stick, Eden's NAND). */
+    /** Emulators whose saves live in their own Android/data folder (PPSSPP's default memory stick, Eden's NAND, Peanuts' saves). */
     val PACKAGES: Set<String> = setOf(
         "org.ppsspp.ppsspp",
         "org.ppsspp.ppssppgold",
@@ -20,6 +20,7 @@ object AppDataPolicy {
         "dev.legacy.eden_emulator",
         "dev.legacy.eden_emulator.nightly",
         "dev.igawa6.edenduo",
+        "dev.nxnative.android.peanuts",
     )
 
     const val MAX_ENTRIES = 4_096

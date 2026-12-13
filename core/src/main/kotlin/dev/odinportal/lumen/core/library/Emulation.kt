@@ -124,11 +124,12 @@ object Emulation {
     )
 
     // Switch games as native ports (android/FRONTENDS.md, peanuts/docs/LAUNCHERS.md): the exported `<package>.Launch` alias
-    // takes the `.nup` (or Peanuts' `.nutshell` entry) by its path in the extra `game`; Peanuts reads both, Banana only `.nup`
+    // takes the `.nup` (or Peanuts' `.nutshell` entry) by its path in the extra `game`; Peanuts reads both, and a dump it
+    // built (direct NSP/XCI) with its title ID ([peanutsDumpTitleId]); Banana only `.nup`
     private const val PEANUTS_NATIVE = "dev.nxnative.android.peanuts"
     private const val BANANA_NATIVE = "dev.bananative.android"
     private val NATIVE_SWITCH = listOf(
-        EmulatorLaunch.Path(PEANUTS_NATIVE, "$PEANUTS_NATIVE.Launch", "game", setOf("nup", "nutshell", "nsp")),
+        EmulatorLaunch.Path(PEANUTS_NATIVE, "$PEANUTS_NATIVE.Launch", "game", setOf("nup", "nutshell", "nsp", "xci")),
         EmulatorLaunch.Path(BANANA_NATIVE, "$BANANA_NATIVE.Launch", "game", setOf("nup", "nsp")),
     )
 
@@ -284,7 +285,7 @@ object Emulation {
         systemChoice: String? = null,
         fileName: String? = null,
     ): EmulatorLaunch? {
-        // only one that opens this file (Eden can't open a native port's .nup, Peanuts not an .xci)
+        // only one that opens this file (Eden can't open a native port's .nup, Banana not an .xci)
         val able = emulatorsOf(system).filter { it.opens(fileName) }
         for (choice in listOfNotNull(gameChoice, systemChoice)) {
             able.firstOrNull { it.packageName == choice && isInstalled(it.packageName) }?.let { return it }
@@ -392,7 +393,9 @@ object Emulation {
                 .putExtra(emulator.extra, path)
             // a Peanuts frontend entry (`<name> [<title ID>].nutshell`) is a game already on its Home: its title ID too, which
             // every version reads (seen on the device: a Peanuts build without .nutshell support took the entry for a dump)
-            nutshellTitleId(path)?.let { intent.putExtra("title_id", it) }
+            // a dump Peanuts built (its direct NSP/XCI import) starts only with its title ID: from the path alone Peanuts
+            // reads the file as a plaintext port and refuses it (seen on the device)
+            (nutshellTitleId(path) ?: peanutsDumpTitleId(emulator.packageName, path))?.let { intent.putExtra(PEANUTS_TITLE_ID, it) }
             if (emulator.clearTask) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             intent
         }
@@ -414,6 +417,21 @@ object Emulation {
     fun nutshellTitleId(path: String): String? {
         if (!path.endsWith(".nutshell", ignoreCase = true)) return null
         return Regex("""\[([0-9A-Fa-f]{16})]""").findAll(path.substringAfterLast('/')).lastOrNull()?.groupValues?.get(1)?.uppercase()
+    }
+
+    /** The extra naming the game's title ID for Peanuts' Launch alias. */
+    const val PEANUTS_TITLE_ID = "title_id"
+
+    /** The dump's path when [intent] starts a Switch dump in Peanuts without its title ID (none in its name), or null. */
+    fun peanutsDumpNeedingTitle(intent: Intent): String? {
+        if (intent.component?.packageName != PEANUTS_NATIVE || intent.hasExtra(PEANUTS_TITLE_ID)) return null
+        return intent.getStringExtra("game")?.takeIf { it.substringAfterLast('.').lowercase() in SWITCH_DUMPS }
+    }
+
+    /** The base title ID in the name of a Switch dump Peanuts opens (`Game [0100E870163CA000].nsp`), or null. */
+    fun peanutsDumpTitleId(packageName: String, path: String): String? {
+        if (packageName != PEANUTS_NATIVE || path.substringAfterLast('.').lowercase() !in SWITCH_DUMPS) return null
+        return dev.odinportal.lumen.core.romm.SwitchTitleId.fromName(path.substringAfterLast('/'))
     }
 
     const val EXTRA_SYSTEM = "system"

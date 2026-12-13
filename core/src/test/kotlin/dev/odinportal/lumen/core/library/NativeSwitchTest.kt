@@ -33,7 +33,8 @@ class NativeSwitchTest {
         assertEquals("dev.eden.eden_emulator", Emulation.resolveEmulator(switch, all, fileName = "Game.nsp")?.packageName)
         assertEquals("dev.nxnative.android.peanuts", Emulation.resolveEmulator(switch, all, fileName = "Game.nup")?.packageName)
         assertEquals("dev.nxnative.android.peanuts", Emulation.resolveEmulator(switch, all, gameChoice = "dev.eden.eden_emulator", fileName = "Game.nup")?.packageName)
-        assertEquals(null, Emulation.resolveEmulator(switch, { it == "dev.nxnative.android.peanuts" }, fileName = "Game.xci"))
+        assertEquals("Peanuts reads a dump it built", "dev.nxnative.android.peanuts", Emulation.resolveEmulator(switch, { it == "dev.nxnative.android.peanuts" }, fileName = "Game.xci")?.packageName)
+        assertEquals(null, Emulation.resolveEmulator(switch, { it == "dev.bananative.android" }, fileName = "Game.xci"))
         assertEquals("Eden", Emulation.emulatorName("dev.eden.eden_emulator"))
     }
 
@@ -70,7 +71,7 @@ class NativeSwitchTest {
 
     @Test
     fun noEmulatorNamesOnlyTheAppsThatOpenTheFile() {
-        assertEquals("No emulator for Nintendo Switch is installed. Install Eden, Eden Duo, Kenji-NX or Skyline.", Emulation.missingEmulatorMessage(switch, "Game.xci"))
+        assertEquals("No emulator for Nintendo Switch is installed. Install Eden, Eden Duo, Kenji-NX, Skyline or Peanuts Native.", Emulation.missingEmulatorMessage(switch, "Game.xci"))
         assertEquals("No emulator for Nintendo Switch is installed. Install Peanuts Native or Banana Native.", Emulation.missingEmulatorMessage(switch, "Game.nup"))
     }
 
@@ -78,6 +79,19 @@ class NativeSwitchTest {
     fun aPeanutsEntryAlsoCarriesItsTitleId() {
         assertEquals("01007EF00011E000", Emulation.nutshellTitleId("/storage/emulated/0/ROMs/switch/Zelda [01007ef00011e000].nutshell"))
         assertEquals(null, Emulation.nutshellTitleId("/storage/emulated/0/ROMs/switch/Zelda [01007EF00011E000].nup"))
+    }
+
+    @Test
+    fun aDumpPeanutsBuiltStartsWithItsTitleId() {
+        val peanuts = Emulation.resolveEmulator(switch, { it == "dev.nxnative.android.peanuts" }, fileName = "Batman [0100E870163CA000].xci")!!
+        val doc = "A60D-BCE9:ROMs/switch/Batman Arkham Asylum [0100E870163CA000][USA][v0].nsp"
+        val intent = Emulation.intent(peanuts, Uri.parse("content://x/document/" + Uri.encode(doc)), doc, "Batman")
+        assertEquals("/storage/A60D-BCE9/ROMs/switch/Batman Arkham Asylum [0100E870163CA000][USA][v0].nsp", intent.getStringExtra("game"))
+        assertEquals("from the path alone Peanuts refuses it", "0100E870163CA000", intent.getStringExtra("title_id"))
+
+        assertEquals("not for a port", null, Emulation.peanutsDumpTitleId("dev.nxnative.android.peanuts", "/x/Batman [0100E870163CA000].nup"))
+        assertEquals("not for Banana", null, Emulation.peanutsDumpTitleId("dev.bananative.android", "/x/Batman [0100E870163CA000].nsp"))
+        assertEquals("no ID in the name", null, Emulation.peanutsDumpTitleId("dev.nxnative.android.peanuts", "/x/Luigi's Mansion 3 (World).xci"))
     }
 
     @Test

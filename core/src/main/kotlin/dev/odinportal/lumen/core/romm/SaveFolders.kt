@@ -284,6 +284,52 @@ class SwitchSaveFolder(private val tree: FileTree) : SaveFolder {
     }
 }
 
+/**
+ * Peanuts' Switch saves: a game's is the folder named after its title ID in `saves/`, beside the `.work` copy Peanuts
+ * plays from. Sent as the same zip as an Eden save (the title ID's folder). One from the server goes into the folder and,
+ * when there is one, its `.work` copy, so Peanuts starts from it whichever it reads.
+ */
+class PeanutsSaveFolder(private val tree: FileTree) : SaveFolder {
+    private fun child(id: String, name: String) = tree.children(id).firstOrNull { it.folder && it.name.equals(name, ignoreCase = true) }
+
+    override fun find(name: String): LocalSave? {
+        val saves = child(tree.rootId, SAVES) ?: return null
+        val game = child(saves.id, name) ?: return null
+        val files = collect(tree, game.id, game.name)
+        if (files.isEmpty()) return null
+        val zip = zipSave(files.map { (path, entry) -> path to tree.read(entry.id) })
+        if (zip.size > RomMSaveSync.MAX_SAVE_BYTES) throw IOException("The save is too big to sync.")
+        return LocalSave(null, "$name.zip", files.maxOf { it.second.modified }, zip)
+    }
+
+    override fun folders(): List<String> = emptyList()
+
+    override fun write(folder: String?, name: String, bytes: ByteArray) {
+        val id = name.substringBeforeLast('.')
+        val entries = unzipSave(bytes, depth = MAX_DEPTH).filter { (path, _) -> path.substringBefore('/').equals(id, ignoreCase = true) }
+        if (entries.isEmpty()) throw IOException("The save from RomM isn't a Switch save.")
+        val saves = tree.folder(tree.rootId, SAVES)
+        val copies = listOf(id) + listOfNotNull(child(saves, "$id.work")?.name)
+        for (copy in copies) {
+            for ((path, data) in entries) {
+                var at = tree.folder(saves, copy)
+                val parts = path.split('/').drop(1)
+                for (dir in parts.dropLast(1)) at = tree.folder(at, dir)
+                tree.write(at, parts.last(), data)
+            }
+        }
+    }
+
+    override fun backUp(save: LocalSave, at: Long) {
+        tree.write(tree.folder(tree.rootId, SAVE_BACKUPS), backupName(save.name, at, "zip"), save.bytes)
+    }
+
+    private companion object {
+        const val SAVES = "saves"
+        const val MAX_DEPTH = 8
+    }
+}
+
 /** Every file under [id], as [prefix]/path, in name order, at most a few folders deep. */
 private fun collect(tree: FileTree, id: String, prefix: String, depth: Int = 0): List<Pair<String, FileTree.Entry>> =
     tree.children(id).sortedBy { it.name }.flatMap { entry ->

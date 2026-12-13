@@ -591,6 +591,9 @@ interface LibraryActions {
     suspend fun clearGameNativeSyncFolder()
     suspend fun setDroidDeckFolder(treeUri: String)
     suspend fun clearDroidDeckFolder()
+
+    /** Peanuts' folder, where Lumen finds the title IDs of the Switch dumps Peanuts built. */
+    suspend fun setPeanutsFolder(treeUri: String) {}
     suspend fun setRomsFolder(treeUri: String)
     suspend fun clearRomsFolder()
     suspend fun addRomsFolder(treeUri: String)
@@ -837,8 +840,8 @@ interface RomMPort {
     /** The player's pick when both saves changed; null when done, else why not. */
     suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean): String? = null
 
-    /** After [games] were played: their saves go to the server if they changed. */
-    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>) = Unit
+    /** After [games] were played: their saves go to the server if they changed. Returns those Lumen couldn't reach (Shizuku off). */
+    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>): List<dev.odinportal.lumen.core.library.GameEntry> = emptyList()
 }
 
 private val NO_SAVE_FOLDERS = kotlinx.coroutines.flow.MutableStateFlow<Map<dev.odinportal.lumen.core.romm.SaveEmulator, String>>(emptyMap())

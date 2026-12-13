@@ -30,6 +30,8 @@ class RomMSaveSyncTest {
     private val melonFolder = FakeFolder("sav")
     private val pspTree = MemoryTree()
     private val edenTree = MemoryTree()
+    private var edenLaunched: Map<String, Long>? = null
+    private var reachesAppData = true
     private val folders = mapOf(SaveEmulator.RETROARCH to folder, SaveEmulator.MELONDS to melonFolder, SaveEmulator.PPSSPP to PspSaveFolder(pspTree), SaveEmulator.EDEN to SwitchSaveFolder(edenTree))
     private val server = FakeServer()
     private var now = 1_000L
@@ -38,9 +40,17 @@ class RomMSaveSyncTest {
         romm = db.rommDao(),
         prefs = prefs,
         server = { "k" to server },
-        romIdFor = { _, extras -> if (extras[Emulation.EXTRA_DOCUMENT_ID]?.endsWith("Zelda.gba") == true) 7 else null },
+        romIdFor = { _, extras -> if (extras[Emulation.EXTRA_DOCUMENT_ID]?.let { it.endsWith("Zelda.gba") || it.endsWith("Zelda.xci") } == true) 7 else null },
         folderFor = { emulator, _, _ -> folders.getValue(emulator) },
-        idOf = { emulator, _ -> if (emulator == SaveEmulator.EDEN) "01007EF00011E000" else "ULUS10041" },
+        idOf = { emulator, game ->
+            when {
+                emulator != SaveEmulator.EDEN -> "ULUS10041"
+                game.launchExtras[Emulation.EXTRA_DOCUMENT_ID]?.endsWith(".xci") == true -> null
+                else -> "01007EF00011E000"
+            }
+        },
+        edenLaunches = { edenLaunched },
+        appDataReach = { reachesAppData },
         device = { _, _ -> "lumen-device" },
         clock = { now },
     )
@@ -242,6 +252,51 @@ class RomMSaveSyncTest {
         assertArrayEquals(byteArrayOf(1), edenTree.files["nand/user/save/0000000000000000/F64B9479FE9A0A69D8962846C5866CCB/01007EF00011E000/0/game_data.sav"])
         sync.afterPlay(listOf(switch))
         assertEquals("what came down isn't sent back", 1, server.uploads.size)
+    }
+
+    @Test
+    fun anXciWithoutItsTitleInItsNameLearnsItFromWhatEdenStarted() = runBlocking {
+        val luigi = zelda.copy(packageName = "dev.eden.eden_emulator.nightly", launchExtras = mapOf(Emulation.EXTRA_DOCUMENT_ID to "primary:ROMs/switch/Zelda.xci"))
+        val here = "nand/user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396"
+        sync.turnOn(SaveEmulator.EDEN, RomMSaveSync.APP_DATA)
+        edenTree.put("$here/0100DCA0064A6000/LM1Ahotel.save", byteArrayOf(5))
+        now = 1_797_131_714_000L
+        assertEquals(SaveCheck.Ready(), sync.beforeLaunch(luigi))
+        // Eden started it a second later; another game long before
+        edenLaunched = mapOf("0100DCA0064A6000" to now + 1_000, "0100A5C00D162000" to now - 3_600_000)
+        sync.afterPlay(listOf(luigi))
+        assertEquals(listOf("eden:0100DCA0064A6000.zip"), server.uploads.map { "${it.first}:${it.second}" })
+
+        // known from then on, without Eden's record
+        edenLaunched = null
+        edenTree.put("$here/0100DCA0064A6000/LM1Ahotel.save", byteArrayOf(6))
+        sync.afterPlay(listOf(luigi))
+        assertEquals(2, server.uploads.size)
+    }
+
+    @Test
+    fun aLinkedGameWhoseSavesLumenCantReachIsReportedAfterPlay() = runBlocking {
+        val switch = zelda.copy(packageName = "dev.eden.eden_emulator.nightly")
+        val unlinked = switch.copy(id = "rom:switch:Other", launchExtras = mapOf(Emulation.EXTRA_DOCUMENT_ID to "primary:ROMs/switch/Other.nsp"))
+        sync.turnOn(SaveEmulator.EDEN, RomMSaveSync.APP_DATA)
+        on()
+        reachesAppData = false
+        assertEquals("Shizuku off: the linked Eden game only", listOf(switch), sync.afterPlay(listOf(switch, unlinked, zelda)))
+        assertTrue(server.uploads.isEmpty())
+        reachesAppData = true
+        edenTree.put("nand/user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396/01007EF00011E000/game.sav", byteArrayOf(1))
+        assertEquals(emptyList<GameEntry>(), sync.afterPlay(listOf(switch)))
+        assertEquals(1, server.uploads.size)
+    }
+
+    @Test
+    fun edensRecordGivesTheOneTitleStartedThen() {
+        val launches = EdenLaunches.parse("""{"0100DCA0064A6000":{"timestamp":1797131715,"launch_count":7},"0100A5C00D162000":{"timestamp":1797021932}}""")!!
+        assertEquals(1_797_131_715_000L, launches["0100DCA0064A6000"])
+        assertEquals("0100DCA0064A6000", EdenLaunches.startedWith(launches, 1_797_131_714_000L))
+        assertNull("nothing started then", EdenLaunches.startedWith(launches, 1_797_200_000_000L))
+        assertNull("two started then: not a guess", EdenLaunches.startedWith(mapOf("0100DCA0064A6000" to 10_000L, "0100A5C00D162000" to 11_000L), 9_000L))
+        assertNull(EdenLaunches.parse("not json"))
     }
 
     private inner class FakeFolder(private val extension: String) : SaveFolder {

@@ -174,6 +174,8 @@ private const val RETROARCH_SYSTEM = "primary:RetroArch/system"
 private const val RETROARCH_SAVES = "primary:RetroArch/saves"
 private const val PPSSPP_FOLDER = "primary:PSP"
 private const val EDEN_FOLDER = "primary:Eden"
+private const val PEANUTS_FOLDER = "primary:Peanuts"
+private const val PEANUTS_PACKAGE = "dev.nxnative.android.peanuts"
 
 /** What Get BIOS says after copying the server's BIOS files, and whether it went wrong. */
 internal fun biosNotice(copy: dev.odinportal.lumen.core.romm.BiosCopy): Pair<String, Boolean> = when {
@@ -1882,9 +1884,12 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             }
         }
 
-    /** "Couldn't start": with a way out when there is one (Play with, or the missing app's store page), else a notice. */
+    /**
+     * "Couldn't start": with a way out when there is one (Play with, the missing app's store page, or what Peanuts needs
+     * first), else a notice.
+     */
     private fun showLaunchFailure(game: GameEntry, result: LaunchResult.Failed) {
-        val recovery = LaunchRecovery.of(
+        val recovery = result.peanuts?.let(LaunchRecovery::of) ?: LaunchRecovery.of(
             game,
             result.romUnreadable,
             installedEmulators = { system, file -> deps.libraryActions.installedEmulators(system, file) },
@@ -1896,12 +1901,18 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         }
         openDialog(
             ShellDialog(
-                icon = if (recovery == LaunchRecovery.PlayWith) LumenIcon.EMULATION else LumenIcon.INSTALL,
+                icon = when (recovery) {
+                    LaunchRecovery.PlayWith, LaunchRecovery.OpenPeanuts -> LumenIcon.EMULATION
+                    LaunchRecovery.ChoosePeanutsFolder -> LumenIcon.FOLDER
+                    is LaunchRecovery.GetApp -> LumenIcon.INSTALL
+                },
                 title = "Couldn't start ${game.title}",
                 body = result.reason,
                 yesLabel = when (recovery) {
                     LaunchRecovery.PlayWith -> "Play with…"
                     is LaunchRecovery.GetApp -> "Get ${recovery.name}"
+                    LaunchRecovery.OpenPeanuts -> "Open Peanuts"
+                    LaunchRecovery.ChoosePeanutsFolder -> "Choose folder"
                 },
                 noLabel = "Close",
                 warning = false,
@@ -1911,6 +1922,11 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
                 onYes = {
                     when (recovery) {
                         LaunchRecovery.PlayWith -> navigate(Destination.GameOptions(game.id, playWith = true))
+                        LaunchRecovery.OpenPeanuts -> openApp(PEANUTS_PACKAGE, "Peanuts")
+                        LaunchRecovery.ChoosePeanutsFolder -> pickFolder(SafLocation.storageFolder(PEANUTS_FOLDER).toString(), refresh = false, sound = false) { treeUri ->
+                            deps.libraryActions.setPeanutsFolder(treeUri)
+                            launch(game, askSource = false)
+                        }
                         is LaunchRecovery.GetApp -> if (!deps.systemActions.openUrl(recovery.storeUrl)) {
                             showNotice("Store", "Not available")
                         }
@@ -2115,7 +2131,11 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     private fun reportEnded(ended: List<EndedSession>, gone: GoneGame?) {
         // the games that ended: their saves go to RomM if they changed (a quick exit wrote nothing new: nothing goes)
         val played = ended.mapNotNull { deps.library.game(it.gameId) }.filter(deps.romm::syncsSave)
-        if (played.isNotEmpty()) deps.scope.launch { deps.romm.savesAfterPlay(played) }
+        if (played.isNotEmpty()) {
+            deps.scope.launch {
+                for (game in deps.romm.savesAfterPlay(played)) showNotice(game.title, SAVE_NEEDS_SHIZUKU, art = tileArtOf(game))
+            }
+        }
         if (!lumenInFront) {
             // ended while the player is elsewhere (GameNative's library): the card waits for Lumen
             endedWhileAway = endedWhileAway + ended
@@ -2922,6 +2942,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             showNotice("${emulator.label} save sync off", "", NoticeKind.DONE)
             return
         }
+        if (emulator.appDataOnly) return useAppDataSaves(emulator)
         if (!deps.romm.appDataPossible(emulator)) return pickSaveFolder(emulator)
         openDialog(
             ShellDialog(
@@ -2958,6 +2979,7 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
             SaveEmulator.PPSSPP -> SafLocation.storageFolder(PPSSPP_FOLDER).toString()
             SaveEmulator.MELONDS -> deps.libraryActions.romsFolder.value?.let(::pickerStart)
             SaveEmulator.EDEN -> SafLocation.storageFolder(EDEN_FOLDER).toString()
+            SaveEmulator.PEANUTS -> null
         }
         val last = deps.romm.lastSaveFolder(emulator)?.takeIf { it != dev.odinportal.lumen.core.romm.RomMSaveSync.APP_DATA }
         pickFolder(last?.let(::pickerStart) ?: suggested, refresh = false, sound = false, successSound = false) { treeUri ->
@@ -3234,6 +3256,9 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
     companion object {
         /** Games kept suspended in the background at once (Xbox-style Quick Resume); the oldest beyond this is released. */
         const val MAX_SUSPENDED = 2
+
+        /** After play, when a linked game's save is in an Android/data folder and Shizuku isn't running. */
+        const val SAVE_NEEDS_SHIZUKU = "Save not synced. Start Shizuku."
 
         /** After asking Shizuku to allow Lumen, Lumen looks this often, this many times, to turn its service on. */
         private const val SHIZUKU_ALLOW_LOOK_MILLIS = 1_500L

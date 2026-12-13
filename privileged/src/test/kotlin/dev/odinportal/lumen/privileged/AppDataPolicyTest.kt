@@ -15,6 +15,7 @@ class AppDataPolicyTest {
         assertTrue(AppDataPolicy.allowed(eden))
         assertTrue(AppDataPolicy.allowed("$eden/nand/user/save/0000000000000000"))
         assertTrue(AppDataPolicy.allowed(AppDataPolicy.filesOf("org.ppsspp.ppsspp") + "/PSP/SAVEDATA/ULUS10041DATA00/DATA.BIN"))
+        assertTrue(AppDataPolicy.allowed(AppDataPolicy.filesOf("dev.nxnative.android.peanuts") + "/saves/0100DCA0064A6000.work/LM1Ahotel.save"))
     }
 
     @Test
