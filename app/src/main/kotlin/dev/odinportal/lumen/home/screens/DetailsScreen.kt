@@ -135,19 +135,22 @@ private const val DESCRIPTION_STICK_TOP_SPEED = 240f
 
 /**
  * RELEASED is omitted without a date, as on Selene's page; ROMM when the game is linked to the RomM server (its play time
- * and saves sync); COMPATIBILITY (GameNative's list) when it's known.
+ * and saves sync); SAVE when its saves sync (the latest, or how far ahead of or behind the server's);
+ * COMPATIBILITY (GameNative's list) when it's known.
  */
 internal fun detailsStats(
     game: GameView,
     sourcePackage: String?,
     compat: dev.odinportal.lumen.core.library.GameNativeVerdict? = null,
     onRomM: Boolean = false,
+    save: dev.odinportal.lumen.core.romm.SaveState? = null,
 ): List<Stat> = listOfNotNull(
     Stat("Playtime", formatPlaytime(game.entry.totalPlayMillis)),
     Stat("Last played", formatLastPlayed(game.entry.lastPlayedAtMillis)),
     game.meta?.releaseDate?.takeIf { it.isNotBlank() }?.let { Stat("Released", releaseDay(it)) },
     sourceStat("Platform", game.entry.source, sourcePackage, game.entry.launchExtras[Emulation.EXTRA_SYSTEM], game.entry.id),
     Stat("RomM", "Linked").takeIf { onRomM },
+    save?.let { Stat("Save", saveStatValue(it)) },
     compatibilityStat(compat),
 )
 
@@ -288,7 +291,11 @@ fun DetailsScreen(controller: ShellController, entry: BackStackEntry, gameId: St
                         Spacer(Modifier.height(LumenSpacing.S26.su))
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             val onRomM = remember(rommState, shown.entry) { controller.deps.romm.isOnRomM(shown.entry) }
-                            StatRow(detailsStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), rememberGameNativeVerdict(controller.deps.gameNativeCompat, shown.id), onRomM))
+                            val saveChanges by controller.deps.romm.saveChanges.collectAsStateWithLifecycle()
+                            val save by produceState<dev.odinportal.lumen.core.romm.SaveState?>(null, shown.entry, saveChanges, rommState) {
+                                value = controller.deps.romm.saveState(shown.entry)
+                            }
+                            StatRow(detailsStats(shown, controller.deps.sourceApps.packageName(shown.entry.source), rememberGameNativeVerdict(controller.deps.gameNativeCompat, shown.id), onRomM, save))
                             achievements?.let { (unlocked, total) -> AchievementsStat(unlocked, total) }
                         }
                         val genres = shown.meta?.genres.orEmpty()
@@ -915,5 +922,33 @@ private fun Modifier.bandSwipe(focus: ScreenFocus, prefix: String, pitchSu: Floa
     val dispatch = LocalInputDispatch.current
     return swipeSteps(horizontal = true, stepPx = Lumen.scale.px(pitchSu)) { step ->
         if (focus.focusedKey?.startsWith(prefix) == true) dispatch(if (step > 0) InputAction.RIGHT else InputAction.LEFT) else focus.focus(prefix + "0")
+    }
+}
+
+/**
+ * The page's Save stat: "Latest", or how far the device's save is ahead of RomM's (plays not sent) and behind it (newer
+ * saves there). With the server not answering, what's known: ahead, else when they last matched.
+ */
+internal fun saveStatValue(state: dev.odinportal.lumen.core.romm.SaveState, nowMillis: Long = System.currentTimeMillis()): String {
+    val ahead = state.ahead
+    val behind = state.behind
+    return when {
+        behind == null && ahead > 0 -> "$ahead ahead of RomM"
+        behind == null -> state.syncedAt?.let { "Synced ${syncedWhen(it, nowMillis)}" } ?: "Not synced"
+        ahead > 0 && behind > 0 -> "$ahead ahead, $behind behind"
+        ahead > 0 -> "$ahead ahead of RomM"
+        behind > 0 -> "$behind behind RomM"
+        else -> "Latest"
+    }
+}
+
+/** "12:46 AM" today, "yesterday", "3 days ago", else the date. */
+private fun syncedWhen(at: Long, nowMillis: Long): String {
+    val day = formatLastPlayed(at, nowMillis)
+    return when {
+        day == "Today" -> java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault()).toLocalTime()
+            .format(java.time.format.DateTimeFormatter.ofLocalizedTime(java.time.format.FormatStyle.SHORT))
+        day == "Yesterday" || day.endsWith(" ago") -> day.lowercase()
+        else -> day
     }
 }

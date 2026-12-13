@@ -811,6 +811,7 @@ class FakeShell(
     val retro: dev.odinportal.lumen.core.retro.RetroAchievements = dev.odinportal.lumen.core.retro.NoRetroAchievements,
     val gameNativeCompat: FakeGameNativeCompat = FakeGameNativeCompat(),
     val pcHosts: dev.odinportal.lumen.core.pchost.PcHosts = dev.odinportal.lumen.core.pchost.NoPcHosts,
+    val romm: dev.odinportal.lumen.home.shell.RomMPort = dev.odinportal.lumen.home.shell.NoRomM,
     val gameNativeDetection: dev.odinportal.lumen.home.shell.GameNativeDetection = dev.odinportal.lumen.home.shell.NoGameNativeDetection,
 ) {
     val systemActions = FakeSystemActions()
@@ -867,6 +868,7 @@ class FakeShell(
         gameNativeCompat = gameNativeCompat,
         pcHosts = pcHosts,
         gameNativeDetection = gameNativeDetection,
+        romm = romm,
     )
 }
 

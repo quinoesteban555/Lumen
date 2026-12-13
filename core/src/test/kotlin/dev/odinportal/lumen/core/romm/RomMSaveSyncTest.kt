@@ -281,12 +281,65 @@ class RomMSaveSyncTest {
         sync.turnOn(SaveEmulator.EDEN, RomMSaveSync.APP_DATA)
         on()
         reachesAppData = false
-        assertEquals("Shizuku off: the linked Eden game only", listOf(switch), sync.afterPlay(listOf(switch, unlinked, zelda)))
+        assertEquals("Shizuku off: the linked Eden game only", SavesSent(needShizuku = listOf(switch)), sync.afterPlay(listOf(switch, unlinked, zelda)))
         assertTrue(server.uploads.isEmpty())
+        assertEquals("one play not sent; its save unread", SaveState(ahead = 1, behind = 0, syncedAt = null), sync.state(switch))
         reachesAppData = true
         edenTree.put("nand/user/save/0000000000000000/A5BF017C06C0648616731DD61EB00396/01007EF00011E000/game.sav", byteArrayOf(1))
-        assertEquals(emptyList<GameEntry>(), sync.afterPlay(listOf(switch)))
+        assertEquals(SavesSent(sent = listOf(switch)), sync.afterPlay(listOf(switch)))
         assertEquals(1, server.uploads.size)
+        assertEquals(SaveState(0, 0, now), sync.state(switch))
+    }
+
+    @Test
+    fun theGamesPageSaysWhetherTheLastSaveReachedTheServer() = runBlocking {
+        on()
+        assertNull("nothing synced yet", sync.state(zelda))
+        val changes = sync.changed.value
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(1)
+        server.down = true
+        assertEquals(SavesSent(failed = listOf(zelda)), sync.afterPlay(listOf(zelda)))
+        assertEquals("the server down: behind unknown", SaveState(1, null, null), sync.state(zelda))
+        assertTrue("the page reads it again", sync.changed.value > changes)
+        server.down = false
+        now = 5_000
+        assertEquals("it goes after the next play", SavesSent(sent = listOf(zelda)), sync.afterPlay(listOf(zelda)))
+        assertEquals("the latest", SaveState(0, 0, 5_001), sync.state(zelda))
+        assertEquals("unchanged: nothing sent, nothing said", SavesSent(), sync.afterPlay(listOf(zelda)))
+        sync.turnOff(SaveEmulator.RETROARCH)
+        assertNull("sync off", sync.state(zelda))
+    }
+
+    @Test
+    fun theGamesPageCountsSavesAheadAndBehind() = runBlocking {
+        // the player asked (2026-12-13): say whether it's the latest save, or how many ahead or behind
+        on()
+        val synced = byteArrayOf(1)
+        serverSave(5, synced, 100)
+        folder.files["mGBA/Zelda.srm"] = synced
+        record(md5(synced), 5)
+        assertEquals(SaveState(0, 0, 0), sync.state(zelda))
+        // another device sent two since
+        serverSave(6, byteArrayOf(2), 200)
+        serverSave(7, byteArrayOf(3), 300)
+        assertEquals("2 behind", SaveState(0, 2, 0), sync.state(zelda))
+        // played here twice with the server down: two ahead as well
+        server.down = true
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(8)
+        sync.afterPlay(listOf(zelda))
+        folder.files["mGBA/Zelda.srm"] = byteArrayOf(9)
+        sync.afterPlay(listOf(zelda))
+        server.down = false
+        assertEquals("2 ahead, 2 behind", SaveState(2, 2, 0), sync.state(zelda))
+    }
+
+    @Test
+    fun aSaveTheServerAlreadyHasIsTheLatestEvenNeverSyncedHere() {
+        val save = RomMSave(5, 7, "Zelda.srm", "srm", null, 100, "a", 1)
+        assertEquals(SaveState(0, 0, null), SaveCompare.of("a", localKnown = true, unsent = 0, last = null, server = listOf(save)))
+        assertEquals("only on the server", SaveState(0, 1, null), SaveCompare.of(null, localKnown = true, unsent = 0, last = null, server = listOf(save)))
+        assertEquals("only here", SaveState(1, 0, null), SaveCompare.of("b", localKnown = true, unsent = 0, last = null, server = emptyList()))
+        assertNull("nothing anywhere", SaveCompare.of(null, localKnown = true, unsent = 0, last = null, server = emptyList()))
     }
 
     @Test
@@ -334,6 +387,7 @@ class RomMSaveSyncTest {
         override fun saveContent(save: RomMSave, maxBytes: Int): ByteArray = saves.getValue(save)
 
         override fun uploadSave(romId: Int, emulator: String, deviceId: String, fileName: String, bytes: ByteArray): RomMSave {
+            if (down) throw java.io.IOException("down")
             uploads += emulator to fileName
             now += 1
             return RomMSave(nextId++, romId, fileName, fileName.substringAfterLast('.'), emulator, now, md5(bytes), bytes.size.toLong()).also { saves[it] = bytes }

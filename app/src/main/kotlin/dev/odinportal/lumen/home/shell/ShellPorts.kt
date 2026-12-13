@@ -840,9 +840,19 @@ interface RomMPort {
     /** The player's pick when both saves changed; null when done, else why not. */
     suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean): String? = null
 
-    /** After [games] were played: their saves go to the server if they changed. Returns those Lumen couldn't reach (Shizuku off). */
-    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>): List<dev.odinportal.lumen.core.library.GameEntry> = emptyList()
+    /** After [games] were played: their saves go to the server if they changed. */
+    suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>): dev.odinportal.lumen.core.romm.SavesSent =
+        dev.odinportal.lumen.core.romm.SavesSent()
+
+    /** [game]'s save as its page shows it; null when it isn't synced. */
+    suspend fun saveState(game: dev.odinportal.lumen.core.library.GameEntry): dev.odinportal.lumen.core.romm.SaveState? = null
+
+    /** Counts changes to games' [saveState]. */
+    val saveChanges: kotlinx.coroutines.flow.StateFlow<Int>
+        get() = NO_SAVE_CHANGES
 }
+
+private val NO_SAVE_CHANGES = kotlinx.coroutines.flow.MutableStateFlow(0)
 
 private val NO_SAVE_FOLDERS = kotlinx.coroutines.flow.MutableStateFlow<Map<dev.odinportal.lumen.core.romm.SaveEmulator, String>>(emptyMap())
 

@@ -118,6 +118,51 @@ sealed interface SaveCheck {
     data class Ask(val deviceAt: Long, val serverAt: Long) : SaveCheck
 }
 
+/** What happened to the saves of the games just played ([RomMSaveSync.afterPlay]). */
+data class SavesSent(
+    /** Their changed save went to the server. */
+    val sent: List<GameEntry> = emptyList(),
+    /** Their changed save couldn't go (the server didn't take it): it goes after the next play. */
+    val failed: List<GameEntry> = emptyList(),
+    /** Their save is in an Android/data folder Lumen can't reach now (Shizuku not running). */
+    val needShizuku: List<GameEntry> = emptyList(),
+)
+
+/**
+ * A game's save against the server's, as its page shows it. A game keeps one save file it overwrites, so how far the
+ * device is ahead is counted in plays whose changed save hasn't reached the server (at least one when it differs);
+ * the server keeps each save sent, so how far behind is the number of its saves newer than the device's.
+ */
+data class SaveState(
+    val ahead: Int,
+    /** Null when the server wasn't asked (it didn't answer). */
+    val behind: Int?,
+    /** When the two last matched (epoch ms); null when never. */
+    val syncedAt: Long?,
+)
+
+/** How a game's save on the device compares with the server's saves ([SaveState]). */
+object SaveCompare {
+    /**
+     * [local]: the device's save's MD5 (null: none, or unknown when not [localKnown], Shizuku off); [unsent]: plays
+     * whose changed save didn't go; [server]: the server's saves of the game from this emulator, null when it didn't
+     * answer. Null when there is nothing to say (never synced and nothing known).
+     */
+    fun of(local: String?, localKnown: Boolean, unsent: Int, last: SaveSyncEntity?, server: List<RomMSave>?): SaveState? {
+        // the server's save the device's is: the same file, else the one it last matched
+        val base = server?.let { saves -> saves.firstOrNull { local != null && it.md5 == local } ?: saves.firstOrNull { it.id == last?.serverSaveId } }
+        val same = local != null && (local == last?.localMd5 || (base != null && base.md5 == local))
+        val ahead = when {
+            !localKnown -> unsent
+            local == null || same -> 0
+            else -> maxOf(unsent, 1)
+        }
+        val behind = server?.let { saves -> if (base == null) saves.size else saves.count { it.updatedAt > base.updatedAt } }
+        if (last == null && local == null && ahead == 0 && (behind ?: 0) == 0) return null
+        return SaveState(ahead, behind, last?.syncedAt)
+    }
+}
+
 /**
  * Save sync with the player's RomM server, off for each emulator until the player turns it on and picks its saves
  * folder. Before a game starts, the server's save comes down if it's newer; after it was played, the device's goes up as
@@ -154,6 +199,39 @@ class RomMSaveSync(
 
     /** Each emulator's saves folder while its save sync is on. */
     val folders: StateFlow<Map<SaveEmulator, String>> = mutable.asStateFlow()
+
+    private val changes = MutableStateFlow(0)
+
+    /** Counts each change to a game's [SaveState], so a page showing one reads it again. */
+    val changed: StateFlow<Int> = changes.asStateFlow()
+
+    /**
+     * [game]'s save against the server's, as its page shows it (the server is asked, and the device's save read); null
+     * when its saves aren't synced or there's nothing to say.
+     */
+    suspend fun state(game: GameEntry): SaveState? = withContext(Dispatchers.IO) {
+        if (!covers(game)) return@withContext null
+        lock.withLock {
+            val unsent = prefs.getInt(UNSENT_PREFIX + game.id, 0)
+            val ctx = target(game)
+            val last = ctx?.let { romm.saveSync(game.id, it.key) } ?: romm.lastSaveSync(game.id)
+            if (ctx == null) return@withLock SaveCompare.of(null, localKnown = false, unsent, last, server = null)
+            val reachable = !(ctx.emulator.appData && folders.value[ctx.emulator] == APP_DATA && !appDataReach(ctx.emulator))
+            val local = if (reachable) runCatching { ctx.saves.find(ctx.name)?.md5 } else null
+            val server = try {
+                serverSaves(ctx)
+            } catch (e: IOException) {
+                null
+            }
+            SaveCompare.of(local?.getOrNull(), localKnown = local?.isSuccess == true, unsent, last, server)
+        }
+    }
+
+    /** A play whose changed save didn't reach the server: the device is one more ahead. */
+    private fun unsent(game: GameEntry) {
+        prefs.edit().putInt(UNSENT_PREFIX + game.id, prefs.getInt(UNSENT_PREFIX + game.id, 0) + 1).apply()
+        changes.value++
+    }
 
     /** The folder picked last time for [emulator] (to start the picker there), on or off. */
     fun lastFolder(emulator: SaveEmulator): String? = prefs.getString(emulator.folderKey, null)
@@ -235,10 +313,11 @@ class RomMSaveSync(
 
     /**
      * After [games] were played: each one's save goes up if it changed. A save that can't go now goes after the next play.
-     * Returns the linked games whose saves are in an Android/data folder Lumen can't reach now (Shizuku not running).
      */
-    suspend fun afterPlay(games: List<GameEntry>): List<GameEntry> = withContext(Dispatchers.IO) {
+    suspend fun afterPlay(games: List<GameEntry>): SavesSent = withContext(Dispatchers.IO) {
         lock.withLock {
+            val sent = ArrayList<GameEntry>()
+            val failed = ArrayList<GameEntry>()
             val unreached = ArrayList<GameEntry>()
             for (game in games) {
                 val emulator = SaveEmulator.of(game.packageName)
@@ -246,18 +325,24 @@ class RomMSaveSync(
                     romIdFor(game.source.name, game.launchExtras) != null && !appDataReach(emulator)
                 ) {
                     unreached += game
+                    unsent(game)
                     continue
                 }
                 startedAt.remove(game.id)?.let { learnEdenTitle(game, it) }
                 val ctx = target(game) ?: continue
                 try {
                     val local = ctx.saves.find(ctx.name) ?: continue
-                    if (SaveDecision.uploadAfterPlay(local.md5, romm.saveSync(game.id, ctx.key))) upload(ctx, game, local)
+                    if (SaveDecision.uploadAfterPlay(local.md5, romm.saveSync(game.id, ctx.key))) {
+                        upload(ctx, game, local)
+                        sent += game
+                    }
                 } catch (e: IOException) {
                     LumenLog.w(TAG, "Save not sent", e.message)
+                    failed += game
+                    unsent(game)
                 }
             }
-            unreached
+            SavesSent(sent, failed, unreached)
         }
     }
 
@@ -296,9 +381,11 @@ class RomMSaveSync(
     }
 
     /** The server's newest save of the game from this emulator. */
-    private fun newest(ctx: Target): RomMSave? = ctx.api.saves(ctx.romId)
+    private fun newest(ctx: Target): RomMSave? = serverSaves(ctx).maxByOrNull { it.updatedAt }
+
+    /** The server's saves of the game from this emulator. */
+    private fun serverSaves(ctx: Target): List<RomMSave> = ctx.api.saves(ctx.romId)
         .filter { it.extension.equals(ctx.emulator.extension, ignoreCase = true) && (ctx.emulator.serverName == null || it.emulator.equals(ctx.emulator.serverName, ignoreCase = true)) }
-        .maxByOrNull { it.updatedAt }
 
     private suspend fun download(ctx: Target, game: GameEntry, save: RomMSave, local: LocalSave?, backUp: Boolean) {
         val bytes = ctx.api.saveContent(save, MAX_SAVE_BYTES)
@@ -319,8 +406,11 @@ class RomMSaveSync(
         record(game, ctx.key, local.md5, sent.id)
     }
 
-    private suspend fun record(game: GameEntry, key: String, localMd5: String?, serverSaveId: Long?) =
+    private suspend fun record(game: GameEntry, key: String, localMd5: String?, serverSaveId: Long?) {
         romm.upsertSaveSync(SaveSyncEntity(game.id, key, localMd5, serverSaveId, clock()))
+        prefs.edit().remove(UNSENT_PREFIX + game.id).apply()
+        changes.value++
+    }
 
     companion object {
         private const val TAG = "LumenRomM"
@@ -329,6 +419,7 @@ class RomMSaveSync(
         /** The folder value for saves in the emulator's own Android/data folder ([SaveEmulator.appData]). */
         const val APP_DATA = "appdata"
         private const val TITLE_PREFIX = "eden.title."
+        private const val UNSENT_PREFIX = "unsent."
         const val MAX_SAVE_BYTES = 64 * 1024 * 1024
 
         /** The ROM's name without its type, which RetroArch and melonDS name saves after; null for a game without a file. */

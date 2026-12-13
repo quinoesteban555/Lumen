@@ -40,6 +40,10 @@ interface RomMDao {
     @Query("SELECT * FROM save_sync WHERE gameId = :gameId AND serverKey = :serverKey")
     suspend fun saveSync(gameId: String, serverKey: String): SaveSyncEntity?
 
+    /** [gameId]'s latest sync with any server. */
+    @Query("SELECT * FROM save_sync WHERE gameId = :gameId ORDER BY syncedAt DESC LIMIT 1")
+    suspend fun lastSaveSync(gameId: String): SaveSyncEntity?
+
     @Upsert
     suspend fun upsertSaveSync(row: SaveSyncEntity)
 

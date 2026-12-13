@@ -2133,7 +2133,10 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
         val played = ended.mapNotNull { deps.library.game(it.gameId) }.filter(deps.romm::syncsSave)
         if (played.isNotEmpty()) {
             deps.scope.launch {
-                for (game in deps.romm.savesAfterPlay(played)) showNotice(game.title, SAVE_NEEDS_SHIZUKU, art = tileArtOf(game))
+                val saves = deps.romm.savesAfterPlay(played)
+                for (game in saves.sent) showNotice(game.title, SAVE_SYNCED, NoticeKind.DONE, art = tileArtOf(game))
+                for (game in saves.failed) showNotice(game.title, SAVE_NOT_SENT, art = tileArtOf(game))
+                for (game in saves.needShizuku) showNotice(game.title, SAVE_NEEDS_SHIZUKU, art = tileArtOf(game))
             }
         }
         if (!lumenInFront) {
@@ -3259,6 +3262,12 @@ class ShellController(val deps: ShellDependencies, startWithOnboarding: Boolean)
 
         /** After play, when a linked game's save is in an Android/data folder and Shizuku isn't running. */
         const val SAVE_NEEDS_SHIZUKU = "Save not synced. Start Shizuku."
+
+        /** After play, when the changed save went to the RomM server. */
+        const val SAVE_SYNCED = "Save synced"
+
+        /** After play, when the server didn't take the changed save. */
+        const val SAVE_NOT_SENT = "Save not synced. It's sent after your next play."
 
         /** After asking Shizuku to allow Lumen, Lumen looks this often, this many times, to turn its service on. */
         private const val SHIZUKU_ALLOW_LOOK_MILLIS = 1_500L

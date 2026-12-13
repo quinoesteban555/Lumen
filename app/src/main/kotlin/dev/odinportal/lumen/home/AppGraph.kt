@@ -407,6 +407,8 @@ class AppGraph(private val app: Application) {
                 override suspend fun saveBeforeLaunch(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.beforeLaunch(game)
                 override suspend fun resolveSave(game: dev.odinportal.lumen.core.library.GameEntry, keepDevice: Boolean) = rommSaves.resolve(game, keepDevice)
                 override suspend fun savesAfterPlay(games: List<dev.odinportal.lumen.core.library.GameEntry>) = rommSaves.afterPlay(games)
+                override suspend fun saveState(game: dev.odinportal.lumen.core.library.GameEntry) = rommSaves.state(game)
+                override val saveChanges get() = rommSaves.changed
             },
             parentalPin = dev.odinportal.lumen.home.shell.SharedPrefsPinStore(app),
             updates = run {
