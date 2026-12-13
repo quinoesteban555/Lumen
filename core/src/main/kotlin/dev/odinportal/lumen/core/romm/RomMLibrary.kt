@@ -91,10 +91,19 @@ class RomMLibrary(
      */
     private val linked = ConcurrentHashMap<String, Int>()
 
+    /** The server's list of games at [at], reused for a while ([LIST_KEPT_MILLIS]) rather than asked for on every refresh. */
+    private class Fetched(val address: String, val at: Long, val roms: List<Pair<EmuSystem, RomMRom>>)
+
+    @Volatile private var fetched: Fetched? = null
+
+    /** Now, in epoch ms (a test sets its own). */
+    internal var clock: () -> Long = System::currentTimeMillis
+
     private fun forget() {
         infos.clear()
         files.clear()
         linked.clear()
+        fetched = null
     }
 
     private suspend fun restoreLinks(cfg: RomMConfig?) {
@@ -198,22 +207,11 @@ class RomMLibrary(
         val cfg = active() ?: return@withContext emptyList()
         val key = serverKey(cfg.address)
         try {
-            val client = clientFor(cfg)
-            val games = client.platforms().flatMap { platform ->
-                val system = RomMApi.systemFor(platform) ?: return@flatMap emptyList()
-                if (platform.romCount == 0) return@flatMap emptyList()
-                client.roms(platform.id)
-                    .onEach { rom ->
-                        infos[rom.id] = rom.info
-                        val saved = RomMApi.savedName(rom.fileName, rom.multipleFiles)
-                        files[fileKey(system.id, saved)] = rom.id
-                        // unpacked, the game keeps the archive's name (or sits in a folder of that name)
-                        if (RomArchives.unpacks(system, saved)) files[fileKey(system.id, saved.substringBeforeLast('.'))] = rom.id
-                    }
-                    // a packed game (several files come as one zip) is unpacked after its download ([RomArchives])
-                    .filter { !RomArchives.isOnDevice(system, RomMApi.savedName(it.fileName, it.multipleFiles), localFiles[system.id].orEmpty()) }
-                    .map { RomMApi.entry(key, it, system, cfg.address) }
-            }
+            val roms = fetched?.takeIf { it.address == cfg.address && clock() - it.at < LIST_KEPT_MILLIS }?.roms ?: fetch(cfg)
+            val games = roms
+                // a packed game (several files come as one zip) is unpacked after its download ([RomArchives])
+                .filter { (system, rom) -> !RomArchives.isOnDevice(system, RomMApi.savedName(rom.fileName, rom.multipleFiles), localFiles[system.id].orEmpty()) }
+                .map { (system, rom) -> RomMApi.entry(key, rom, system, cfg.address) }
             mutable.update { it.copy(games = games.size, error = null) }
             games
         } catch (e: IOException) {
@@ -221,6 +219,25 @@ class RomMLibrary(
             mutable.update { it.copy(error = e.message) }
             emptyList()
         }
+    }
+
+    /** The server's games on platforms Lumen plays, asked for now; kept a while ([fetched]). */
+    private fun fetch(cfg: RomMConfig): List<Pair<EmuSystem, RomMRom>> {
+        val client = clientFor(cfg)
+        val roms = client.platforms().flatMap { platform ->
+            val system = RomMApi.systemFor(platform) ?: return@flatMap emptyList()
+            if (platform.romCount == 0) return@flatMap emptyList()
+            client.roms(platform.id).map { rom ->
+                infos[rom.id] = rom.info
+                val saved = RomMApi.savedName(rom.fileName, rom.multipleFiles)
+                files[fileKey(system.id, saved)] = rom.id
+                // unpacked, the game keeps the archive's name (or sits in a folder of that name)
+                if (RomArchives.unpacks(system, saved)) files[fileKey(system.id, saved.substringBeforeLast('.'))] = rom.id
+                system to rom
+            }
+        }
+        fetched = Fetched(cfg.address, clock(), roms)
+        return roms
     }
 
     /**
@@ -567,6 +584,9 @@ class RomMLibrary(
             MessageDigest.getInstance("SHA-256").digest(address.lowercase().toByteArray()).take(4).joinToString("") { "%02x".format(it) }
 
         private const val TAG = "LumenRomM"
+
+        /** How long the server's list of games is reused: a return to Lumen doesn't ask for thousands of games again. */
+        private const val LIST_KEPT_MILLIS = 10 * 60 * 1000L
 
         /** The validator each partial download came with, by server and game, so it can go on where it stopped. */
         private const val RESUME_PREFS = "romm_downloads"

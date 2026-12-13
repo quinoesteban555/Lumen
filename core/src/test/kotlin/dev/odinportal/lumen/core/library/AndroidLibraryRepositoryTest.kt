@@ -84,6 +84,37 @@ class AndroidLibraryRepositoryTest {
         assertNull(other.lastPlayedAtMillis)
     }
 
+    /** 2026-12-13: each return to Lumen rewrote a RomM server's 20,000 games, busy as a game started. */
+    @Test
+    fun aScanThatFindsTheSameGamesWritesNothing() = runBlocking {
+        var now = 5_000L
+        native.games = listOf(discovered("android:a", "Alpha"), discovered("android:b", "Beta"))
+        val repo = repository(clock = { now })
+        repo.refresh()
+        repo.games.awaitSize(2)
+        now = 9_000L
+        repo.refresh()
+        assertEquals("unchanged: not written again", 5_000L, db.gameDao().get("android:a")!!.updatedAt)
+
+        native.games = listOf(discovered("android:a", "Alpha 2"), discovered("android:b", "Beta"))
+        repo.refresh()
+        assertEquals("changed: written", "Alpha 2", db.gameDao().get("android:a")!!.title)
+    }
+
+    @Test
+    fun aGameTakenOutOfTheLibraryOtherwiseIsWrittenAgainByTheNextScan() = runBlocking {
+        native.games = listOf(discovered("android:a", "Alpha"))
+        val repo = repository()
+        repo.refresh()
+        repo.games.awaitSize(1)
+        // pinned by hand over the found row, then unpinned: the row goes, and the next scan must bring it back
+        db.gameDao().upsertManual(db.gameDao().get("android:a")!!.copy(manual = true))
+        repo.unpinAndroidApp("android:a")
+        assertNull(db.gameDao().get("android:a"))
+        repo.refresh()
+        assertEquals("Alpha", db.gameDao().get("android:a")?.title)
+    }
+
     @Test
     fun uninstalledGameDisappearsButKeepsItsOverrides() = runBlocking {
         native.games = listOf(discovered("android:a", "Alpha"), discovered("android:b", "Beta"))
@@ -328,12 +359,12 @@ class AndroidLibraryRepositoryTest {
         }
     }
 
-    private fun repository(sources: List<LibrarySource> = listOf(native, gameNative)) = AndroidLibraryRepository(
+    private fun repository(sources: List<LibrarySource> = listOf(native, gameNative), clock: () -> Long = { 5_000L }) = AndroidLibraryRepository(
         context = RuntimeEnvironment.getApplication(),
         database = db,
         scope = scope,
         sources = sources,
-        clock = { 5_000L },
+        clock = clock,
     )
 
     private suspend fun StateFlow<List<GameEntry>>.awaitSize(size: Int): List<GameEntry> =

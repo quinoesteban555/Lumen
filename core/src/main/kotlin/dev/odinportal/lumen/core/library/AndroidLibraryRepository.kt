@@ -70,6 +70,13 @@ class AndroidLibraryRepository(
         EmulationSource(context, { settings.currentEmulatorChoices() }, serverGames) { settings.currentAppPreferences().romsTreeUris },
     )
     private val refreshMutex = Mutex()
+
+    /**
+     * What each source's last scan wrote (its games, and whether its app was there). A scan that finds the same writes
+     * nothing: with a RomM server's thousands of games, rewriting them on every return to Lumen kept it busy while a game
+     * started (2026-12-13). Any other change to the games found clears it, so the next scan writes again.
+     */
+    private val written = java.util.concurrent.ConcurrentHashMap<GameSource, Pair<List<DiscoveredGame>, Boolean>>()
     private val refreshRequests = Channel<Unit>(Channel.CONFLATED)
     private val lastRefreshState = MutableStateFlow<RefreshReport?>(null)
 
@@ -414,6 +421,7 @@ class AndroidLibraryRepository(
         return withContext(ioDispatcher) {
             val providerInstalled = Integrations.isInstalled(context.packageManager, Integrations.refreshMoonlightClient(context.packageManager))
             gameDao.upsertManual(discovered.toEntity(installed = providerInstalled, manual = true))
+            written.clear()
             discovered.id
         }
     }
@@ -426,6 +434,7 @@ class AndroidLibraryRepository(
         val discovered = AndroidNativeSource(context).entryFor(packageName) ?: return null
         return withContext(ioDispatcher) {
             if (gameDao.get(discovered.id) == null) gameDao.upsertManual(discovered.toEntity(installed = true, manual = true))
+            written.clear()
             gameDao.setRemoved(discovered.id, false)
             gameDao.setHidden(discovered.id, false)
             discovered.id
@@ -439,6 +448,7 @@ class AndroidLibraryRepository(
     suspend fun unpinAndroidApp(id: String) {
         withContext(ioDispatcher) {
             if (gameDao.deleteManual(id) == 0) gameDao.setRemoved(id, true)
+            written.clear()
         }
     }
 
@@ -460,11 +470,13 @@ class AndroidLibraryRepository(
             val ids = kept.map { it.id }.toSet()
             val gone = hostRows(hostUuid).map { it.id }.filter { it !in ids }
             gameDao.replaceHostRows(kept.map { it.toRow(now) }, gone, hide, hideNow.map { remap[it] ?: it }.toSet())
+            written.clear()
         }
     }
 
     override suspend fun forgetHost(hostUuid: String) {
         withContext(ioDispatcher) { gameDao.markUninstalled(hostRows(hostUuid).map { it.id }) }
+        written.clear()
     }
 
     override fun setOfflineHosts(hostUuids: Set<String>) {
@@ -492,6 +504,7 @@ class AndroidLibraryRepository(
     /** Adds one game a source reported outside a refresh, e.g. an accepted pin request. */
     internal suspend fun upsertDiscoveredGame(game: DiscoveredGame) {
         withContext(ioDispatcher) { gameDao.upsertDiscovered(listOf(game.toRow(clock()))) }
+        written.clear()
     }
 
     /**
@@ -588,9 +601,12 @@ class AndroidLibraryRepository(
         // the PC host's imported apps are Moonlight games too: a rescan of the pins keeps them while Moonlight is there; an
         // imported app the player also pinned is one game (same id) and keeps its host mark
         val games = if (source.source == GameSource.MOONLIGHT && providerInstalled) (importedHostGames() + discovered).distinctBy { it.id } else discovered
+        val result = SourceRefreshResult(source.source, discovered.size, null, source.folderProblem)
+        if (written[source.source] == (games to providerInstalled)) return result
         val now = clock()
         gameDao.replaceDiscovered(source.source.name, games.map { it.toRow(now) }, providerInstalled)
-        return SourceRefreshResult(source.source, discovered.size, null, source.folderProblem)
+        written[source.source] = games to providerInstalled
+        return result
     }
 
     /**

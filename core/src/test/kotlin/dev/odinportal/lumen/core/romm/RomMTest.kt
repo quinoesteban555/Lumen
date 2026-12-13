@@ -157,6 +157,58 @@ class RomMTest {
     }
 
     @Test
+    fun theServersListIsReusedForAWhile() = kotlinx.coroutines.runBlocking {
+        // 2026-12-13: each return to Lumen asked for a server's 20,000 games again, busy as a game started
+        val server = java.net.ServerSocket(0)
+        var asked = 0
+        kotlin.concurrent.thread(isDaemon = true) {
+            while (!server.isClosed) {
+                val socket = runCatching { server.accept() }.getOrNull() ?: break
+                socket.use {
+                    val reader = it.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+                    generateSequence { reader.readLine() }.takeWhile { line -> line.isNotEmpty() }.toList()
+                    asked++
+                    it.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]".toByteArray())
+                }
+            }
+        }
+        val stored = mutableMapOf<String, dev.odinportal.lumen.core.metadata.Sealed>()
+        val store = RomMStore(
+            object : dev.odinportal.lumen.core.metadata.SecretCipher {
+                override fun encrypt(plaintext: ByteArray) = dev.odinportal.lumen.core.metadata.Sealed(ByteArray(0), plaintext)
+                override fun decrypt(sealed: dev.odinportal.lumen.core.metadata.Sealed) = sealed.ciphertext
+            },
+            object : dev.odinportal.lumen.core.metadata.SealedStorage {
+                override suspend fun read(name: String) = stored[name]
+                override suspend fun write(name: String, sealed: dev.odinportal.lumen.core.metadata.Sealed?) {
+                    if (sealed == null) stored.remove(name) else stored[name] = sealed
+                }
+            },
+        )
+        store.save(RomMConfig("http://127.0.0.1:${server.localPort}", "player", "secret"))
+        val library = RomMLibrary(org.robolectric.RuntimeEnvironment.getApplication(), store)
+        var now = 0L
+        library.clock = { now }
+        try {
+            library.discover(emptyMap())
+            assertEquals(1, asked)
+            now = 5 * 60 * 1000L
+            library.discover(emptyMap())
+            assertEquals("5 minutes on: the same list", 1, asked)
+            now = 11 * 60 * 1000L
+            library.discover(emptyMap())
+            assertEquals("after 10 minutes: asked again", 2, asked)
+            library.setEnabled(false)
+            library.setEnabled(true)
+            val before = asked
+            library.discover(emptyMap())
+            assertEquals("turned back on: asked again", before + 1, asked)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun afterARestartAGameStaysLinkedBeforeTheServerAnswers() = kotlinx.coroutines.runBlocking {
         // seen on the device (2026-12-13): just after Lumen restarted, a game's page lost "RomM: Linked" and its save
         // wouldn't have synced until the server's list arrived
